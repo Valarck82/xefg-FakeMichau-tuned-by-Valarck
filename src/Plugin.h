@@ -48,6 +48,7 @@ namespace Plugin
 		std::atomic_bool halfInputs = false;
 		// The final blend is the dll's own, which samples moving textures sharper (shaders/SharpBlend.hlsl). Default network
 		std::atomic_bool sharpBlend = false;
+		std::atomic<int32_t> sharpActive = 0; // Last composition: 0 XeFG's blend, 1 a pass of its own, 2 in the dll's composition. Not persisted
 		// On vkd3d-proton, where its D3D12 has int8 wave matrices or the port's dot products and its Vulkan device the
 		// network port's cooperative matrices, or where the Vulkan device runs the port's int8 dot products: XeFG runs
 		// on a D3D12OnVk device over the Vulkan device (Exports.cpp). Off: on vkd3d-proton's D3D12. Otherwise XeFG runs
@@ -55,6 +56,71 @@ namespace Plugin
 		std::atomic_bool vkd3dVulkan = true;
 		// Not saved
 		std::atomic_bool debugLines = false;
+
+		// This fork's speed-ups. The parts of the default network that may be reused between
+		// evaluations run in full on 1 of every N (1: every time, 2 to 6), see NetworkPort's Reuse. Saved in
+		// OptiScaler.ini; the DLSSG_TO_XEFG_* variables give the values where nothing is saved
+		std::atomic<int32_t> deepReuse = 1;   // the fusion U-Net's layers 2 through 6
+		std::atomic<int32_t> coarseReuse = 1; // the coarse flow net but its head
+		std::atomic<int32_t> refineReuse = 1; // the refinement flow net's deep convs
+		// Each time the camera's turn per frame (averaged over 3 real frames) has changed by this much more against
+		// the last full run, the reused parts come down a step toward running every time (0: off). Ini key
+		// ReuseTurnStep
+		std::atomic<float> reuseMotion = 0.01f;
+		// XeFG writes the generated frame straight into the game's output: 0 off, 1 at 2X, 2 at 2X and a pair's first
+		// generated frame at 3X and up. Off by default like every speed-up: by default this build is the original
+		std::atomic<int32_t> directOutput = 0;
+		// Not saved: GPU time of every dispatch in the log (costs ~40 us per dispatch), XeFG's shaders to files
+		std::atomic_bool profile = false;
+		std::atomic_bool dumpShaders = false;
+		// valarck: the fusion U-Net runs at 0 full, 1 three quarters or 2 half of XeFG's input size per axis, its
+		// input resampled and its output interpolated back (NetworkPort's RecordUNet). Int8 dot products only
+		std::atomic<int32_t> unetScale = 0;
+
+		// Latched once per real frame. Independent of Direct output for the first generated frame.
+		std::atomic_bool mfgCopies = false;
+
+		// The reuses' full runs on different real frames (NetworkPort's Reuse), so that
+		// no frame pays for all of them. Ini key ReuseStagger
+		std::atomic_bool reuseStagger = false;
+
+		// At 4X and up the generated frames away from a pair's middle run the U-Net at 1/2, the middle one at
+		// unetScale (NetworkPort's RecordUNet). Ini key UNetSideHalf. Off by default and left out of the presets
+		std::atomic_bool unetSideHalf = false;
+
+		// Enabled by Apply recommended. The Vulkan path validates each warp/composition pair.
+		std::atomic_bool opticalCompose = false;
+		std::atomic_bool opticalActive = false; // Last composition, not persisted
+
+		// XeFG's warp (42068B) rewritten for RDNA 2 (TunedWarp.inl): the same bytes with about half the
+		// instructions. With opticalCompose none of its images is stored, and the composition blends the colors without the
+		// rounding to 10 bits they had there: up to 1/1023 of difference, towards the exact blend.
+		// Ini key Rdna2Warp, off by default, in Apply recommended and maximum savings.
+		// In the wave size the driver picks
+		std::atomic_bool fastWarp = false;
+		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
+
+		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
+		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
+		// (TunedProducts.h), at any size. Ini key FastNetworks, off by default, in Apply recommended and maximum savings
+		std::atomic_bool fastNetworks = false;
+
+		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
+		// passes and the same bytes. Ini key SkipWaits, off by default, in Apply recommended and maximum savings
+		std::atomic_bool skipWaits = false;
+
+		// XeFG's motion vector splat for games with inverted depth, with half the writes (TunedSplat.inl): the same bytes for
+		// the motion map, the only one that reads it. With opticalCompose and fastWarp. Ini key ColumnSplat, off by default, in Apply
+		// recommended and maximum savings
+		std::atomic_bool columnSplat = false;
+		std::atomic_bool columnSplatActive = false; // Last splat: ours. Not persisted
+
+		// The game's interface, which XeFG gets drawn into
+		// the frames, is found once per real frame (shaders/tuned/TunedHud.comp) and the composition takes neither its copies carried along
+		// with the scene nor a moved one where it is. Changes the image. With opticalCompose and fastWarp. Ini key CleanUi, off by
+		// default and left out of the presets
+		std::atomic_bool cleanUi = false;
+		std::atomic_bool cleanUiActive = false; // Last composition, not persisted
 	};
 
 	inline Options options;
@@ -82,6 +148,22 @@ namespace Plugin
 	inline std::atomic_bool vkd3dVulkanAvailable = false;
 	// The frame generator that ran last is on Vulkan: the tab offers that API's wave matrices
 	inline std::atomic_bool vulkan = false;
+
+	// What the device and the mode of the frame generator that ran last can take of this fork's options: the tab leaves the rest out, and Measure doesn't measure it. Until one has run it
+	// isn't known, and all are there
+	struct Offers
+	{
+		std::atomic_bool defaultNetwork = true; // not the XMX one: Sharper motion
+		std::atomic_bool ownPasses = true;      // Optical warp in composition, Rewritten warp
+		std::atomic_bool columnSplat = true;    // Faster splat, which needs them
+		std::atomic_bool cleanUi = true;        // and Cleaner UI
+		std::atomic_bool ownFailed = false;     // some of these four aren't there because the driver couldn't create their shaders
+		std::atomic_bool fastNetworks = true;
+		std::atomic_bool skipWaits = true;
+		std::atomic_bool reuse = true;          // the network port runs
+		std::atomic_bool unetScale = true;      // on int8 dot products
+	};
+	inline Offers offers;
 
 	// One real frame of the frame generator that ran last
 	struct Status

@@ -44,6 +44,7 @@ private:
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		int32_t model = 0;
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None; // int8 wave matrices for the default network
+		bool ownPasses = false; // native D3D12: the context's descriptor heap has room for this fork's (NetworkPort::OwnPasses)
 
 		bool operator==(const Settings&) const = default;
 	};
@@ -57,7 +58,7 @@ private:
 		ComPtr<ID3D12Resource> mvecs;
 		xefgd_frame_t data{};
 		bool valid = false;
-		bool halved = false;    // depth and mvecs are half-size ones CaptureHalf wrote
+		bool halved = false;    // depth and mvecs are reduced ones CaptureHalf wrote (half, or 80 % of an upscaler's)
 		bool padSplat = false;  // XeFG's motion vector splat is recorded as the dll's padded one
 	};
 
@@ -66,6 +67,15 @@ private:
 		xefgd_handle_t handle = nullptr;
 		ComPtr<ID3D12Resource> outputs[MaxFrames];
 		xefgd_2d_t outputBases[MaxFrames]{};
+		// The array XeFG gets: outputs, with the game's output in place of the frame being generated when XeFG can write
+		// it directly (DLSSG_TO_XEFG_DIRECT_OUTPUT), the same array for every frame of a pair
+		ID3D12Resource* outputPtrs[MaxFrames]{};
+		// A wrapped first output normally belongs to its evaluation. Keep the same object
+		// alive as long as it is present in the pair's immutable ppOutputs.
+		ComPtr<ID3D12Resource> firstOutput;
+		uint32_t publishedCount = 0;
+		uint32_t nextIndex = 0;
+		bool mfgCopies = false; // fixed at index 1
 
 		// The previous and the current real frame, ping-ponged between the first two. A capture into a capture list goes
 		// to the one neither is in: it may run beside the last set's evaluations, which read both (OptiScaler's capture
@@ -76,6 +86,7 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
+		uint64_t pair = 0; // goes up by one with each real frame, across contexts
 
 		~Context();
 	};
@@ -111,18 +122,27 @@ private:
 
 	bool CreateContext();
 	void DrawProgressBar(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* target, uint32_t done, uint32_t total);
-	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, bool besideLastSet);
-	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data) const;
+	bool CopyRealPair(ID3D12GraphicsCommandList* list, ID3D12Resource* src, Frame& frame, ID3D12Resource* real);
+	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, bool besideLastSet,
+		bool batch, ID3D12Resource* real);
+	// valarck: how CaptureHalf can reduce depth and motion vectors: not at all, to half (back buffer sized, upstream's
+	// HalfInputs) or to 80 % per axis (an upscaler's, at its render size: TunedScaledInputs)
+	enum class Reduce { None, Half, Scaled };
+	Reduce HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data) const;
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs, bool depthInverted,
-		Frame& frame);
-	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, D3D12_RESOURCE_DESC outputDesc,
-		uint32_t frameIndex, uint32_t frameCount, float time);
+		Frame& frame, bool scaled);
+	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
+		uint32_t frameIndex, uint32_t frameCount, float time, bool& direct);
+	bool CompatibleOutput(const D3D12_RESOURCE_DESC& desc) const;
+	bool DirectOutputUsable(ID3D12Resource* output, uint32_t frameCount) const;
 
 	ComPtr<ID3D12Device> device;
 	Settings settings;
 	std::shared_ptr<Context> context;
 	Bar bar;
 	HalfPass halfPass;
+	HalfPass copyPass;
+	HalfPass scaledPass; // valarck: the 80 % one
 	GpuTimer timer;
 	bool createFailed = false; // retried when the settings change
 

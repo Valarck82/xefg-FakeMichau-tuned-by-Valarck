@@ -11,9 +11,11 @@
 #include <dxgi.h>
 
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define NGX_EXPORT extern "C" __declspec(dllexport)
@@ -33,6 +35,56 @@ struct FeatureHandle : NGXHandle
 	// CooperativeCapture), they read its copies
 	const FrameGenerator* capturedBy = nullptr;
 };
+
+// valarck: the dll keeps what it holds of the GPU's memory once OptiScaler uses another frame generator, and may never hear of the game
+// again. With no feature left, what D3D12 alone can give back goes after a while, when no frame can be using it: XeFG's contexts, which
+// that other one may share the library with, wait for a call from the game (CreateFeature, Shutdown)
+namespace Idle
+{
+	constexpr auto Wait = std::chrono::seconds(5);
+
+	static std::mutex mutex;
+	static uint32_t features = 0;
+	static uint64_t changes = 0; // features created or released
+	static std::chrono::steady_clock::time_point since;
+
+	static void Created()
+	{
+		std::scoped_lock guard(mutex);
+		if (!features && changes && std::chrono::steady_clock::now() - since >= Wait)
+			DeferredDestroy::Collect(true);
+		features++;
+		changes++;
+	}
+
+	static void Released()
+	{
+		std::scoped_lock guard(mutex);
+		changes++;
+		if (features && --features)
+			return;
+		since = std::chrono::steady_clock::now();
+		PinThisModule(); // the thread runs its code
+		try
+		{
+			std::thread([released = changes]
+				{
+					std::this_thread::sleep_for(Wait);
+					std::scoped_lock guard(mutex);
+					if (changes == released)
+						NetworkPort::Trim();
+				}).detach();
+		}
+		catch (const std::exception&) {} // Shutdown does it, or nothing
+	}
+
+	static void Shutdown()
+	{
+		std::scoped_lock guard(mutex);
+		if (!features)
+			NetworkPort::Trim();
+	}
+} // namespace Idle
 
 // The D3D12OnVk device the Vulkan exports' features run on, and the D3D12 ones' on vkd3d-proton: created by the
 // first CreateFeature, over the game's Vulkan device or vkd3d-proton's
@@ -266,6 +318,7 @@ static bool OnVkd3dVulkan(const FeatureHandle& feature)
 static NGXResult CreateFrameGenerator(ID3D12Device* device, NGXHandle** handle)
 {
 	static std::atomic_uint32_t nextId = 1;
+	Idle::Created();
 
 	// The XeFG context is created on the first evaluation, once the resources are known
 	auto feature = new FeatureHandle{ { nextId++ } };
@@ -294,6 +347,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Init_Ext(unsigned long long, const wchar_t*
 NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 {
 	DeferredDestroy::Collect(true);
+	Idle::Shutdown();
 	ReleaseVulkanDevice();
 	return NGX_SUCCESS;
 }
@@ -346,6 +400,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 	auto feature = static_cast<FeatureHandle*>(handle);
 	DeferredDestroy::Add(std::move(feature->generator));
 	delete feature;
+	Idle::Released();
 
 	return NGX_SUCCESS;
 }

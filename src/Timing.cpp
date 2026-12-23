@@ -1,12 +1,21 @@
 #include "Timing.h"
 #include "Log.h"
+#include "NetworkPort.h"
+#include "Plugin.h"
+#include "Util.h"
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <deque>
+#include <format>
 #include <mutex>
 #include <numeric>
+#include <string>
+#include <utility>
 
 namespace
 {
@@ -25,9 +34,11 @@ namespace
 
 	std::deque<float> window; // GPU ms per real frame
 	uint32_t generated = 0;   // evaluations of the real frame that came in last
+
+#include "TunedMeasure.inl"
 } // namespace
 
-bool Timing::Wanted() { return GetTickCount64() - tabDrawnAt < TabIdleMs; }
+bool Timing::Wanted() { return measure.running || GetTickCount64() - tabDrawnAt < TabIdleMs; }
 
 void Timing::TabDrawn() { tabDrawnAt = GetTickCount64(); }
 
@@ -35,6 +46,7 @@ void Timing::RealFrame()
 {
 	std::scoped_lock lock(mutex);
 	currentFrame++;
+	measure.Step(currentFrame);
 }
 
 uint64_t Timing::CurrentFrame()
@@ -46,6 +58,7 @@ uint64_t Timing::CurrentFrame()
 void Timing::Add(uint64_t frame, float ms)
 {
 	std::scoped_lock lock(mutex);
+	measure.Add(frame, ms);
 	if (openEvaluations && frame != openFrame)
 	{
 		// All evaluations of the open real frame are in
@@ -70,6 +83,27 @@ Timing::Times Timing::Get()
 
 	const float perReal = std::accumulate(window.begin(), window.end(), 0.0f) / float(window.size());
 	return { perReal / float(generated), perReal, generated };
+}
+
+void Timing::StartMeasure() { measure.start = true; }
+
+void Timing::StopMeasure() { measure.stop = true; }
+
+Timing::Measure Timing::MeasureState()
+{
+	return { measure.running || measure.start, measure.done, measure.percent };
+}
+
+D3D12OnVk::Shot Timing::CurrentShot()
+{
+	std::scoped_lock lock(mutex);
+	return measure.shot;
+}
+
+const std::filesystem::path& Timing::MeasureFolder()
+{
+	static const auto folder = ThisModulePath().parent_path() / L"xefg_data";
+	return folder;
 }
 
 bool GpuTimer::Create(ID3D12Device* device)

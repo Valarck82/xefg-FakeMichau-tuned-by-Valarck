@@ -30,6 +30,7 @@ namespace NetworkPort
 	// The replacement's pipeline couldn't be created, XeFG's shader runs: flows aren't scaled from now on
 	void ReplacementFailed();
 
+
 	// XeFG records into list between Begin and End on this thread; path: the wave matrices or dot products the port's
 	// kernels use, None records XeFG's own dispatches. time: the generated frame's interpolation time when it isn't one of those
 	// XeFG's 2X to 4X use, 0 when it is. XeFG's flow nets are only accurate at those, so for any other time they run
@@ -43,6 +44,7 @@ namespace NetworkPort
 	{
 		const void* key = nullptr; // null: every evaluation runs the flow nets
 		bool first = true;
+		uint32_t index = 0, count = 1; // the generated frame's position in its pair (0 based) and the pair's frames
 	};
 
 	//
@@ -51,13 +53,34 @@ namespace NetworkPort
 	//
 	// sharp: the generated frame's final blend is the dll's (shaders/SharpBlend.hlsl), which keeps the detail of moving
 	// textures
+	//
+	// own: this fork's warp and composition on native D3D12 (TunedNative.inl), for a context created inside a HeapScope
+	struct OwnPasses
+	{
+		bool on = false;
+		uint64_t uiPair = 0; // the pair of real frames for Cleaner UI, 0: off
+	};
 	void Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, Pair pair = {}, bool paddedSplat = false,
-		bool sharp = false);
+		bool sharp = false, OwnPasses own = {});
 	void End();
+
+	// While it lives, and with on, the descriptor heap that XeFG creates on this thread has room for the descriptors of OwnPasses
+	class HeapScope
+	{
+	public:
+		HeapScope(ID3D12Device* device, bool on);
+		~HeapScope();
+		HeapScope(const HeapScope&) = delete;
+		HeapScope& operator=(const HeapScope&) = delete;
+	};
 
 	// Drops everything the port holds of device (kernels, buffers, XeFG's pipelines) and waits for the worker to be
 	// done with it: for a device whose owner is about to destroy what it stands on (D3D12OnVk)
 	void Release(ID3D12Device* device);
+
+	// valarck: with no XeFG context left to record, on native D3D12, gives back the buffers and images it has for them, which come again with
+	// the next one. Not its kernels, which can take half a minute to create. The GPU may not be using any of it
+	void Trim();
 
 	// The subgroup size one of the port's SPIR-V kernels (blob) is built for: the dot product kernels' own, 32 for the
 	// others, whose 16x16x16 cooperative matrices are spread over 32 invocations
@@ -66,6 +89,15 @@ namespace NetworkPort
 	// The cooperative matrix self-test found another layout than the kernels', or never answered: XeFG's shaders run
 	// on that device from now on
 	bool MatricesFailed();
+
+	// What of OwnPasses is off because the driver couldn't create one of its kernels: XeFG's passes run in its place from now on
+	struct OwnFailures
+	{
+		bool warps = false; // and all the others, which need them
+		bool splat = false;
+		bool cleanUi = false;
+	};
+	OwnFailures OwnPassesFailed();
 
 	// How many of the network's 3 parts (coarse flow net, refinement flow net, fusion U-Net) the port's kernels ran
 	// when XeFG last recorded them
@@ -80,4 +112,11 @@ namespace NetworkPort
 	};
 
 	KernelProgress Progress();
+
+	// The real frame's camera axes (zero when the game gives none), once per real frame: reuse runs the reused parts
+	// in full again when the camera's rotation per frame changed since their last full run
+	void Camera(const float forward[3], const float right[3]);
+
+	// The next evaluation runs every reused part in full (a reset, a skipped pair, a new XeFG context)
+	void ResetReuse();
 } // namespace NetworkPort

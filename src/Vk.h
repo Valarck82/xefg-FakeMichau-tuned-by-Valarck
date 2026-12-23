@@ -53,6 +53,7 @@
 	X(vkCmdBindDescriptorSets) \
 	X(vkCmdPushConstants) \
 	X(vkCmdDispatch) \
+	X(vkCmdDispatchIndirect) \
 	X(vkCmdPipelineBarrier) \
 	X(vkCmdCopyBuffer) \
 	X(vkCmdCopyImage) \
@@ -60,6 +61,7 @@
 	X(vkCmdCopyImageToBuffer) \
 	X(vkCmdClearColorImage) \
 	X(vkCmdFillBuffer) \
+	X(vkCmdUpdateBuffer) \
 	X(vkCreateQueryPool) \
 	X(vkDestroyQueryPool) \
 	X(vkCmdResetQueryPool) \

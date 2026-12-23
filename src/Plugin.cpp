@@ -6,7 +6,10 @@
 #include "XeFG.h"
 #include "optiscaler_plugin.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <format>
+#include <string_view>
 #include <mutex>
 #include <string>
 
@@ -31,6 +34,36 @@ namespace
 				Plugin::options.shareFlows = setting[0] != '0';
 			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_HALF_INPUTS", setting, sizeof(setting)))
 				Plugin::options.halfInputs = setting[0] != '0';
+
+			// The speed-ups' variables, the same way
+			const auto every = [&](const char* name, std::atomic<int32_t>& option)
+				{
+					if (GetEnvironmentVariableA(name, setting, sizeof(setting)))
+						option = std::clamp(atoi(setting), 1, 6);
+				};
+			every("DLSSG_TO_XEFG_DEEP_REUSE", Plugin::options.deepReuse);
+			every("DLSSG_TO_XEFG_COARSE_REUSE", Plugin::options.coarseReuse);
+			every("DLSSG_TO_XEFG_REFINE_REUSE", Plugin::options.refineReuse);
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_REUSE_MOTION", setting, sizeof(setting)))
+				Plugin::options.reuseMotion = std::clamp(float(atof(setting)), 0.0f, 0.05f);
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_DIRECT_OUTPUT", setting, sizeof(setting)))
+				Plugin::options.directOutput = setting[0] == '0' ? 0 : setting[0] == '1' ? 1 : 2;
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_PROFILE", setting, sizeof(setting)))
+				Plugin::options.profile = setting[0] == '1';
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_DUMP", setting, sizeof(setting)))
+				Plugin::options.dumpShaders = setting[0] == '1';
+			// 75 or 3/4, 50 or 1/2; anything else full
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_UNET_SCALE", setting, sizeof(setting)))
+			{
+				const std::string_view value = setting;
+				Plugin::options.unetScale = value == "75" || value == "3/4" ? 1 : value == "50" || value == "1/2" ? 2 : 0;
+			}
+			// 0 or 1
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_REUSE_STAGGER", setting, sizeof(setting)))
+				Plugin::options.reuseStagger = setting[0] == '1';
+			// 0 or 1
+			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_UNET_SIDE_HALF", setting, sizeof(setting)))
+				Plugin::options.unetSideHalf = setting[0] == '1';
 			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_SHARP", setting, sizeof(setting)))
 				Plugin::options.sharpBlend = setting[0] != '0';
 			return true;
@@ -127,6 +160,7 @@ namespace
 
 	void DrawSettings()
 	{
+		const auto& offers = Plugin::offers;
 		api->Section("Settings");
 
 		const bool noXmx = Plugin::xmx == Plugin::Xmx::Unsupported;
@@ -231,35 +265,59 @@ namespace
 		api->ItemTooltip("Improves performance at 3x and 4x but may introduce artifacting with objects that left\n"
 						 "the screen between the two frames. Always active in 5x, 6x and constant fps mode.");
 
-		// Where it can't apply nothing is halved whatever the setting says
-		const bool halfUsable = Plugin::halfInputsUsable;
-		bool halfInputs = halfUsable && Plugin::options.halfInputs;
-		api->Disabled(!halfUsable);
+		// valarck: "Half-res MVs and depth" is in the Speed-ups section
 
-		if (api->Checkbox("Half-res MVs and depth", &halfInputs))
+		if (offers.defaultNetwork)
 		{
-			Plugin::options.halfInputs = halfInputs;
-			api->SetBool(self, "HalfInputs", halfInputs);
+			bool sharpBlend = Plugin::options.sharpBlend;
+
+			if (api->Checkbox("Sharper motion", &sharpBlend))
+			{
+				Plugin::options.sharpBlend = sharpBlend;
+				api->SetBool(self, "SharpBlend", sharpBlend);
+			}
+
+			api->ItemTooltip("Keeps the detail of moving textures, such as a road at speed, that XeFG blurs. Changes the image,\n"
+							 "and makes every generated frame cost more. Costs the least with Optical warp in composition and\n"
+							 "Rewritten warp on, with UI interpolation on or off. Not for the XMX network.");
+			if (sharpBlend)
+			{
+				const int32_t active = Plugin::options.sharpActive;
+				api->Text(active == 2 ? "Last generated frame: sharper, in the composition" : active ? "Last generated frame: sharper, in a pass "
+					"of its own" : "Last generated frame: not sharper, or pending");
+			}
 		}
-
-		api->ItemTooltip("Only takes effect without upscaling or with native AA.\n"
-						 "Edges of moving objects become less defined.");
-		api->Disabled(false);
-
-		bool sharpBlend = Plugin::options.sharpBlend;
-
-		if (api->Checkbox("Sharper motion", &sharpBlend))
-		{
-			Plugin::options.sharpBlend = sharpBlend;
-			api->SetBool(self, "SharpBlend", sharpBlend);
-		}
-
-		api->ItemTooltip("Keeps the detail of moving textures, such as a road at speed, that XeFG blurs.\n"
-						 "Not for the XMX network.");
 
 		// Without a HUDless image the UI is interpolated whatever the setting says
 		const bool hudlessProvided = Plugin::hudlessProvided;
 		bool uiInterpolation = !hudlessProvided || Plugin::options.uiInterpolation;
+
+		// Grayed out while the UI isn't interpolated, exactly when "UI interpolation" below shows as off. It has nothing
+		// to clean then. The setting stays as it was
+		if (offers.cleanUi)
+		{
+			bool cleanUi = Plugin::options.cleanUi;
+			api->Disabled(!uiInterpolation);
+
+			if (api->Checkbox("Cleaner UI", &cleanUi))
+			{
+				Plugin::options.cleanUi = cleanUi;
+				api->SetBool(self, "CleanUi", cleanUi);
+			}
+
+			api->ItemTooltip(!uiInterpolation
+				? "Not needed: with UI interpolation off the UI isn't moved with the scene, so it leaves no copies to clean."
+				: "Removes the faint copies that the game's UI (crosshair, map, texts) leaves beside it while the camera\n"
+							 "moves, and keeps it sharper. Changes the image and adds a small pass per real frame. Needs Optical\n"
+							 "warp in composition and Rewritten warp. For games without a HUDless image, or with UI interpolation on.\n"
+							 "Not for the XMX network.");
+			api->Disabled(false);
+			if (!uiInterpolation)
+				api->TextDisabled("Not needed: UI interpolation is off");
+			else if (cleanUi)
+				api->Text(Plugin::options.cleanUiActive ? "Last generated frame: UI cleaned" : "Last generated frame: UI not cleaned, or pending");
+		}
+
 		api->Disabled(!hudlessProvided);
 
 		if (api->Checkbox("UI interpolation", &uiInterpolation))
@@ -274,19 +332,356 @@ namespace
 			: "The UI is interpolated together with the scene.\n"
 			  "The game gives no HUDless image to take it from instead.");
 		api->Disabled(false);
+		// valarck: "Debug lines" moved to the Debug section (DrawDebug)
+	}
+
+	// This fork's speed-ups, all of them changeable while the game runs
+	void DrawSpeedups()
+	{
+		const auto& offers = Plugin::offers;
+		api->Section("Speed-ups (may reduce image quality)");
+		api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "Possible image quality loss, use at your own risk");
+
+		// Defaults: every speed-up off, what the original dlssg-to-xefg does. Recommended: only what preserves
+		// the image, with everything of this section off
+		const auto setStagger = [](bool enabled)
+			{
+				Plugin::options.reuseStagger = enabled;
+				api->SetBool(self, "ReuseStagger", enabled);
+			};
+		const auto setInt = [](const char* key, std::atomic<int32_t>& option, int32_t value)
+			{
+				option = value;
+				api->SetInt(self, key, value);
+			};
+		const auto setMfgCopies = [](bool enabled)
+			{
+				Plugin::options.mfgCopies = enabled;
+				api->SetBool(self, "MfgCopies", enabled);
+			};
+		const auto setSideHalf = [](bool enabled)
+			{
+				Plugin::options.unetSideHalf = enabled;
+				api->SetBool(self, "UNetSideHalf", enabled);
+			};
+		const auto setOptical = [](bool enabled)
+			{
+				Plugin::options.opticalActive = false;
+				Plugin::options.opticalCompose = enabled;
+				api->SetBool(self, "OpticalCompose", enabled);
+			};
+		const auto setFastWarp = [](bool enabled)
+			{
+				Plugin::options.fastWarpActive = 0;
+				Plugin::options.fastWarp = enabled;
+				api->SetBool(self, "Rdna2Warp", enabled);
+			};
+		const auto setFastNetworks = [](bool enabled)
+			{
+				Plugin::options.fastNetworks = enabled;
+				api->SetBool(self, "FastNetworks", enabled);
+			};
+		const auto setSkipWaits = [](bool enabled)
+			{
+				Plugin::options.skipWaits = enabled;
+				api->SetBool(self, "SkipWaits", enabled);
+			};
+		const auto setColumnSplat = [](bool enabled)
+			{
+				if (Plugin::options.columnSplat.exchange(enabled) != enabled)
+					Log::Info("Faster splat: turned {} in the menu", enabled ? "on" : "off");
+				Plugin::options.columnSplatActive = false;
+				api->SetBool(self, "ColumnSplat", enabled);
+			};
+
+		if (api->Button("Apply recommended"))
+		{
+			setInt("DeepReuse", Plugin::options.deepReuse, 1);
+			setInt("CoarseReuse", Plugin::options.coarseReuse, 1);
+			setInt("RefineReuse", Plugin::options.refineReuse, 1);
+			setInt("UNetScale", Plugin::options.unetScale, 0);
+			setMfgCopies(true);
+			setInt("DirectOutput", Plugin::options.directOutput, 2);
+			// The camera turn guard at its default, for whoever turns a reuse on by hand
+			Plugin::options.reuseMotion = 0.01f;
+			api->SetFloat(self, "ReuseTurnStep", 0.01f);
+			Plugin::options.halfInputs = false;
+			api->SetBool(self, "HalfInputs", false);
+			setStagger(false);
+			setSideHalf(false);
+			setOptical(true);
+			setFastWarp(true);
+			setFastNetworks(true);
+			setSkipWaits(true);
+			setColumnSplat(true);
+		}
+		api->ItemTooltip("Only the speed-ups that preserve image quality: Direct output, Optimize MFG copies, optical\n"
+						 "warp in composition, rewritten warp, faster networks, skip unneeded waits and faster splat.\n"
+						 "Turns off the ones that may reduce it.");
+		api->SameLine();
+		// The most saving of each option. The camera turn guard stays at its default: without it
+		// reuses of 1 of every 6 doubled characters in fast turns
+		if (api->Button("Apply maximum savings"))
+		{
+			setInt("DeepReuse", Plugin::options.deepReuse, 6);
+			setInt("CoarseReuse", Plugin::options.coarseReuse, 6);
+			setInt("RefineReuse", Plugin::options.refineReuse, 6);
+			setInt("UNetScale", Plugin::options.unetScale, 2);
+			setMfgCopies(true);
+			setInt("DirectOutput", Plugin::options.directOutput, 2);
+			Plugin::options.reuseMotion = 0.01f;
+			api->SetFloat(self, "ReuseTurnStep", 0.01f);
+			Plugin::options.halfInputs = true;
+			api->SetBool(self, "HalfInputs", true);
+			setStagger(true);
+			setOptical(true); // the rewritten warp saves the most with it
+			setFastWarp(true);
+			setFastNetworks(true);
+			setSkipWaits(true);
+			setColumnSplat(true);
+		}
+		api->ItemTooltip("Reuses 1 of every 6 (staggered), U-Net 1/2, Direct output, Optimize MFG copies, reduced MVs\n"
+						 "and depth, optical warp in composition, rewritten warp, faster networks, skip unneeded waits,\n"
+						 "and faster splat. The most speed, and the most risk of soft edges and ghosting on moving things.");
+		api->SameLine();
+		if (api->Button("Defaults (original)"))
+		{
+			setInt("DeepReuse", Plugin::options.deepReuse, 1);
+			setInt("CoarseReuse", Plugin::options.coarseReuse, 1);
+			setInt("RefineReuse", Plugin::options.refineReuse, 1);
+			setInt("UNetScale", Plugin::options.unetScale, 0);
+			setMfgCopies(false);
+			setInt("DirectOutput", Plugin::options.directOutput, 0);
+			Plugin::options.reuseMotion = 0.01f;
+			api->SetFloat(self, "ReuseTurnStep", 0.01f);
+			Plugin::options.halfInputs = false;
+			api->SetBool(self, "HalfInputs", false);
+			setStagger(false);
+			setSideHalf(false);
+			setOptical(false);
+			setFastWarp(false);
+			setFastNetworks(false);
+			setSkipWaits(false);
+			setColumnSplat(false);
+			Plugin::options.sharpBlend = false;
+			api->SetBool(self, "SharpBlend", false);
+			Plugin::options.cleanUi = false;
+			api->SetBool(self, "CleanUi", false);
+		}
+		api->ItemTooltip("Everything as the original dlssg-to-xefg: every speed-up off.");
+
+		// What this device or mode has no use for isn't shown (Plugin::Offers). The buttons above set those too: they do nothing meanwhile
+		const auto every = [](const char* label, const char* key, std::atomic<int32_t>& option, const char* tooltip)
+			{
+				int32_t value = option;
+				if (api->SliderInt(label, &value, 1, 6, value <= 1 ? "off" : "1 of every %d"))
+				{
+					option = std::clamp(value, 1, 6);
+					api->SetInt(self, key, option);
+				}
+				api->ItemTooltip(tooltip);
+			};
+
+		if (offers.reuse)
+		{
+			every("Reuse U-Net deep layers", "DeepReuse", Plugin::options.deepReuse,
+				"Runs U-Net layers 2-6 once every N evaluations per frame position, the saved output in between.");
+
+			every("Reuse coarse flow net", "CoarseReuse", Plugin::options.coarseReuse,
+				"The coarse flow net runs in full on 1 of every N real frames (its head every time).");
+			every("Reuse refinement flow net", "RefineReuse", Plugin::options.refineReuse,
+				"The refinement flow net's deep layers run on 1 of every N real frames. Watch fast moving edges.");
+
+			float motion = Plugin::options.reuseMotion;
+			if (api->SliderFloat("Anti-ghosting on camera turns", &motion, 0.0f, 0.03f,
+				motion <= 0.0f ? "off" : "%.3f (lower = safer)"))
+			{
+				Plugin::options.reuseMotion = std::clamp(motion, 0.0f, 0.05f);
+				api->SetFloat(self, "ReuseTurnStep", Plugin::options.reuseMotion);
+			}
+			api->ItemTooltip("With Reuse on: each time the camera's turning changes by this much, reuse drops one step,\n"
+							 "and climbs back once the turn is steady. Lower = safer, higher = saves more. 0 = off.");
+
+			bool stagger = Plugin::options.reuseStagger;
+			if (api->Checkbox("Stagger reuse full runs", &stagger))
+				setStagger(stagger);
+			api->ItemTooltip("With Reuse on: each reused part runs in full on a different real frame, so frame times stay\n"
+							 "even. Same savings on average.");
+		}
+
+		if (offers.unetScale)
+		{
+			const char* const scaleItems[] = { "Full (as Intel's)", "3/4", "1/2" };
+			int32_t scale = std::clamp(Plugin::options.unetScale.load(), 0, 2);
+			const bool scaleDisabled[] = { false, false, false };
+			if (api->Combo("U-Net resolution", &scale, scaleItems, 3, scaleDisabled))
+			{
+				Plugin::options.unetScale = scale;
+				api->SetInt(self, "UNetScale", scale);
+			}
+			api->ItemTooltip("XeFG's blending network (its biggest cost) at 3/4 or 1/2 size per axis: faster, softer edges on\n"
+							 "moving things, UI text can flicker without HUDless. Int8 dot products mode only.");
+
+			bool sideHalf = Plugin::options.unetSideHalf;
+			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &sideHalf))
+				setSideHalf(sideHalf);
+			api->ItemTooltip("3X: the 2nd generated frame, 4X and up: the frames away from the middle run the U-Net at 1/2,\n"
+							 "the rest at the resolution above. UI text can flicker on them without HUDless. Int8 dot\n"
+							 "products mode only.");
+		}
+
+		// The original's "Half-res MVs and depth" (key HalfInputs), moved here, and with an upscaler 80 % instead of
+		// nothing (FrameGenerator::CaptureHalf). Where it can't apply nothing is reduced whatever the setting says
+		const bool halfUsable = Plugin::halfInputsUsable;
+		bool halfInputs = halfUsable && Plugin::options.halfInputs;
+		api->Disabled(!halfUsable);
+		if (api->Checkbox("Reduced MVs and depth", &halfInputs))
+		{
+			Plugin::options.halfInputs = halfInputs;
+			api->SetBool(self, "HalfInputs", halfInputs);
+		}
+		api->ItemTooltip("Smaller motion vectors and depth for XeFG: half size at native or native AA, 80 % with an\n"
+						 "upscaler. Edges of moving objects become less defined.");
+		api->Disabled(false);
+
+		api->Section("Speed-ups (preserve image quality)");
+
+		// On: mode 2 (2X, and a pair's first generated frame at 3X and up), off: 0. Mode 1 (2X only) is left to the
+		// variable and the ini
+		bool direct = Plugin::options.directOutput != 0;
+		if (api->Checkbox("Direct output", &direct))
+		{
+			Plugin::options.directOutput = direct ? 2 : 0;
+			api->SetInt(self, "DirectOutput", Plugin::options.directOutput);
+		}
+		api->ItemTooltip("XeFG writes the first generated frame of each pair straight to the game's output. Same image.");
+
+		bool mfgCopies = Plugin::options.mfgCopies;
+		if (api->Checkbox("Optimize MFG copies", &mfgCopies))
+			setMfgCopies(mfgCopies);
+		api->ItemTooltip("3X and up: fewer copies for the capture and the later generated frames. Same image.");
+
+		if (offers.ownPasses)
+		{
+			bool optical = Plugin::options.opticalCompose;
+			if (api->Checkbox("Optical warp in composition", &optical))
+				setOptical(optical);
+			api->ItemTooltip("The final pass works two of the moved colors out again instead of reading them from memory, which saves\n"
+							 "memory traffic. Any resolution, 8 or 10-bit output. On DX12 it also needs Rewritten warp. Not for the\n"
+							 "XMX network.\n"
+							 "Uses the original passes while profiling or when inputs do not match.");
+			if (optical)
+				api->Text(Plugin::options.opticalActive ? "Last composition: active" : "Last composition: original or pending");
+
+			bool fastWarp = Plugin::options.fastWarp;
+			if (api->Checkbox("Rewritten warp", &fastWarp))
+				setFastWarp(fastWarp);
+			api->ItemTooltip("XeFG's warp, its heaviest pass after the U-Net, written again with about half the math and fewer\n"
+							 "reads. Same image. With Optical warp in composition it also stops storing its images, and\n"
+							 "blends their colors without rounding them to 10 bits first: some pixels change by 1/1023,\n"
+							 "towards the exact color, and a few on hard edges by up to 4/1023. On DX12 it needs Optical warp\n"
+							 "in composition. Not for the XMX network.");
+			if (fastWarp)
+			{
+				const int32_t active = Plugin::options.fastWarpActive;
+				api->Text(active == 2 ? "Last warp: rewritten, nothing stored" : active ? "Last warp: rewritten"
+					: "Last warp: XeFG's or pending");
+			}
+		}
+
+		// The options that this driver leaves without shaders aren't there (NetworkPort::OwnPassesFailed), which is said instead of keeping quiet
+		if (offers.ownFailed)
+		{
+			std::string missing;
+			for (const auto& [there, name] : { std::pair{ bool(offers.ownPasses), "Optical warp in composition, Rewritten warp" },
+				std::pair{ bool(offers.columnSplat), "Faster splat" }, std::pair{ bool(offers.cleanUi), "Cleaner UI" } })
+				if (!there)
+					missing += (missing.empty() ? "" : ", ") + std::string(name);
+			api->Text(("Not available, this GPU's driver can't create their shaders (more in the log):\n" + missing).c_str());
+		}
+
+		if (offers.fastNetworks)
+		{
+			bool fastNetworks = Plugin::options.fastNetworks;
+			if (api->Checkbox("Faster networks", &fastNetworks))
+				setFastNetworks(fastNetworks);
+			api->ItemTooltip("Parts of XeFG's networks written again for RDNA 2, with fewer instructions and reads. Same image.\n"
+							 "Int8 dot products in waves of 32, which is what RDNA 2 gets, on Vulkan and D3D12. On Vulkan it\n"
+							 "saves more: some of the kernels are made with the network's weights once the game runs.\n"
+							 "Every other mode has kernels of its own.");
+		}
+
+		if (offers.skipWaits)
+		{
+			bool skipWaits = Plugin::options.skipWaits;
+			if (api->Checkbox("Skip unneeded waits", &skipWaits))
+				setSkipWaits(skipWaits);
+			api->ItemTooltip("Passes that have nothing to do with each other run at the same time instead of one after the\n"
+							 "other. Same passes, same image. Vulkan.");
+		}
+
+		if (offers.columnSplat)
+		{
+			bool columnSplat = Plugin::options.columnSplat;
+			if (api->Checkbox("Faster splat", &columnSplat))
+				setColumnSplat(columnSplat);
+			api->ItemTooltip("XeFG moves every motion vector to where it lands in the generated frame. This does it with half the\n"
+							 "writes, so it saves the most while things move. Same image. Needs Optical warp in composition and\n"
+							 "Rewritten warp, and a game with inverted depth and motion vectors smaller than the output.");
+			if (columnSplat)
+				api->Text(Plugin::options.columnSplatActive ? "Last splat: ours" : "Last splat: XeFG's or pending");
+		}
+	}
+
+	// valarck: the diagnostic tools in a section of their own below Speed-ups, "Debug lines" of the original's Settings with them. None of them is saved
+	void DrawDebug()
+	{
+		api->Section("Debug");
 
 		bool debugLines = Plugin::options.debugLines;
-
 		if (api->Checkbox("Debug lines", &debugLines))
 			Plugin::options.debugLines = debugLines;
-
 		api->ItemTooltip("XeFG draws debug lines into the frames it generated. Not saved.");
+
+		bool profile = Plugin::options.profile;
+		if (api->Checkbox("Per-dispatch profile (log)", &profile))
+			Plugin::options.profile = profile;
+		api->ItemTooltip("Writes the GPU time of every XeFG dispatch to the log every 10 s. Costs ~40 us per\n"
+						 "dispatch while on, so the times above go up. Not saved.");
+
+		bool dump = Plugin::options.dumpShaders;
+		if (api->Checkbox("Dump XeFG shaders", &dump))
+			Plugin::options.dumpShaders = dump;
+		api->ItemTooltip("Saves the shaders XeFG creates from now on to xefg_shaders next to the dll\n"
+						 "(they're created when XeFG's context is, e.g. after changing Wave matrices). Not saved.");
+
+		const auto measure = Timing::MeasureState();
+		if (measure.running)
+		{
+			if (api->Button("Stop measuring"))
+				Timing::StopMeasure();
+			api->Text(std::format("Measuring, {} %: close the menu and keep playing", measure.percent).c_str());
+		}
+		else
+		{
+			if (api->Button("Measure and save frames (about 2 minutes)"))
+				Timing::StartMeasure();
+			api->ItemTooltip("Close the menu and keep moving around until it ends. It turns each speed-up off and on by itself to\n"
+							 "measure what it saves, and saves some real frames, with what XeFG makes the others from. Everything\n"
+							 "goes to the xefg_data folder next to the dll (about 200 MB). Your settings come back at the end.\n"
+							 "Stop measuring keeps what it has measured until then.\n"
+							 "Frames are only saved on Vulkan.");
+			if (measure.done)
+				Green("Done: it's in the xefg_data folder next to the dll");
+		}
 	}
 
 	void DrawTab(void*)
 	{
 		DrawStatus();
 		DrawSettings();
+		DrawSpeedups();
+		DrawDebug();
 	}
 } // namespace
 
@@ -303,6 +698,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	self = plugin;
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
+	// valarck: which build a log is from. Goes up with every release, together with CHANGELOG.md
+	Log::Info("Delta FG build {}", 76);
 
 	Plugin::options.xmxNetwork = api->GetBool(self, "XmxNetwork", Plugin::options.xmxNetwork);
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
@@ -311,11 +708,27 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);
 	Plugin::options.sharpBlend = api->GetBool(self, "SharpBlend", Plugin::options.sharpBlend);
 	Plugin::options.vkd3dVulkan = api->GetBool(self, "Vkd3dVulkan", Plugin::options.vkd3dVulkan);
+	Plugin::options.deepReuse = std::clamp(api->GetInt(self, "DeepReuse", Plugin::options.deepReuse), 1, 6);
+	Plugin::options.coarseReuse = std::clamp(api->GetInt(self, "CoarseReuse", Plugin::options.coarseReuse), 1, 6);
+	Plugin::options.refineReuse = std::clamp(api->GetInt(self, "RefineReuse", Plugin::options.refineReuse), 1, 6);
+	Plugin::options.reuseMotion = std::clamp(api->GetFloat(self, "ReuseTurnStep", Plugin::options.reuseMotion), 0.0f,
+		0.05f);
+	Plugin::options.directOutput = std::clamp(api->GetInt(self, "DirectOutput", Plugin::options.directOutput), 0, 2);
+	Plugin::options.unetScale = std::clamp(api->GetInt(self, "UNetScale", Plugin::options.unetScale), 0, 2);
 	// Wmma=false is the older AMD WMMA checkbox, off
 	const auto waveMatrices = api->GetInt(self, "WaveMatrices", api->GetBool(self, "Wmma", true)
 		? (int32_t)Plugin::WaveMatrices::Auto : (int32_t)Plugin::WaveMatrices::Off);
 	if (waveMatrices >= (int32_t)Plugin::WaveMatrices::Off && waveMatrices <= (int32_t)Plugin::WaveMatrices::DotProduct)
 		Plugin::options.waveMatrices = static_cast<Plugin::WaveMatrices>(waveMatrices);
 
-	return api->RegisterTab(self, "dlssg-to-xefg", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
+	Plugin::options.mfgCopies = api->GetBool(self, "MfgCopies", Plugin::options.mfgCopies);
+	Plugin::options.reuseStagger = api->GetBool(self, "ReuseStagger", Plugin::options.reuseStagger);
+	Plugin::options.unetSideHalf = api->GetBool(self, "UNetSideHalf", Plugin::options.unetSideHalf);
+	Plugin::options.opticalCompose = api->GetBool(self, "OpticalCompose", false);
+	Plugin::options.fastWarp = api->GetBool(self, "Rdna2Warp", false);
+	Plugin::options.fastNetworks = api->GetBool(self, "FastNetworks", false);
+	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", false);
+	Plugin::options.columnSplat = api->GetBool(self, "ColumnSplat", false);
+	Plugin::options.cleanUi = api->GetBool(self, "CleanUi", false);
+	return api->RegisterTab(self, "Delta FG", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
 }

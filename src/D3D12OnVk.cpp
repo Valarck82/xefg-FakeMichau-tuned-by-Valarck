@@ -1,15 +1,22 @@
 #include "D3D12OnVk.h"
 #include "D3D12Vtables.h"
+#include "TunedWaits.h"
 #include "Log.h"
 #include "NetworkPort.h"
+#include "Plugin.h"
 
 #include <dxil_spirv_c.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <span>
@@ -299,8 +306,27 @@ namespace
 
 	template <class T> T* As(void* object) { return static_cast<T*>(reinterpret_cast<Object*>(object)); }
 
+	struct CommandList;
 	struct Resource;
 	struct Heap;
+
+	// Save only immutable Vulkan handles and a copy of the constants. Descriptor tables
+	// can be rebound/overwritten between D3D12 calls. Never retain a pointer into them.
+	struct DispatchInfo
+	{
+		VkPipeline pipeline;
+		VkPipelineLayout layout;
+		VkDescriptorSet set;
+		UINT x, y, z;
+		VkBuffer indirect = VK_NULL_HANDLE; // where its groups are instead, x bytes in
+	};
+	struct Recorded
+	{
+		DispatchInfo info;
+		uint32_t count;
+		uint32_t words[51];
+		bool own = false, waited = false; // the port's, and a barrier was asked for after it
+	};
 
 	struct Device : Object
 	{
@@ -315,6 +341,12 @@ namespace
 		VkPhysicalDeviceMemoryProperties memoryProperties{};
 		LUID luid{};
 		bool integerDotProduct = false;
+		bool opticalSupported = false, fastWarpSupported = false; // TunedOptical.inl and TunedWarp.inl
+		bool wideSubgroups = false; // of 32 threads or more, and with sums over them
+		uint32_t compositionThreads = 0; // of the subgroups to ask for in the compositions, 0 as the driver chooses
+		// The bits of XeFG's output (D3D12OnVk::ExpectOutput), 0 if not known: it creates its shaders for all of them
+		uint32_t outputBits = 0;
+		CommandList* opticalOwner = nullptr; // only on the recording thread, never across evaluations
 		VkPipelineCache pipelineCache = VK_NULL_HANDLE;
 
 		// Raw and structured SRVs can be storage buffers when any 4-byte aligned range can be bound as one
@@ -342,6 +374,38 @@ namespace
 		// What the commands recorded since the last barrier wrote (VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT),
 		// which the next one makes available, see Barrier
 		std::atomic<VkAccessFlags> unflushed = 0;
+		TunedWaits waits; // only on the recording thread, as opticalOwner
+
+		// The grid the motion vectors are splatted to (D3D12OnVk::MotionGrid), 0 outside XeFG's evaluations. Only on the recording
+		// thread too
+		struct
+		{
+			uint32_t width = 0, height = 0;
+		} grid;
+
+		uint64_t uiPair = 0; // D3D12OnVk::CleanUi
+
+		// Sharper motion: a composition that was to be the sharper one by quads couldn't be (SharpComposition)
+		bool sharpFailed = false;
+		uint32_t withoutOptical = 0; // XeFG's compositions in a row with "Optical warp in composition" on
+
+		// Faster splat (TunedSplat.inl): the buffer the motion map last read XeFG's splat from, and how much of it, whether all of it
+		// that a splat by columns needs is clear, and the one that has a splat by columns in place of XeFG's (xefg, what it recorded)
+		struct Columns
+		{
+			static constexpr uint32_t MostUndone = 8;
+
+			bool on = false, clear = false;
+			bool mapped = false; // the last warp went by the motion map, up to the composition: the next one should too
+			Resource* buffer = nullptr;
+			VkDeviceSize offset = 0, range = 0;
+			Resource* splatted = nullptr;
+			uint32_t width = 0, height = 0;
+			uint32_t undone = 0; // times in a row that XeFG's had to run after all
+			Recorded xefg;
+
+			static VkDeviceSize Bytes(uint32_t w, uint32_t h) { return VkDeviceSize(w + 1) * h * 8; }
+		} columns;
 
 		// Images that still need their transition out of VK_IMAGE_LAYOUT_UNDEFINED, done by the next recorded command
 		std::vector<std::pair<VkImage, VkImageAspectFlags>> uninitialized;
@@ -470,8 +534,11 @@ namespace
 		}
 	}
 
+	void DropCapture(const Device* device); // TunedCapture.inl
+
 	Device::~Device()
 	{
+		DropCapture(this);
 		for (auto& group : pools)
 		{
 			for (VkDescriptorPool pool : group)
@@ -544,6 +611,7 @@ namespace
 
 		VkDeviceMemory memory = VK_NULL_HANDLE; // committed resources
 		Heap* heap = nullptr;                   // placed resources
+		VkDeviceSize heapOffset = 0, heapSize = 0;
 		uint8_t* mapped = nullptr;
 		uint64_t address = 0;
 
@@ -618,6 +686,10 @@ namespace
 
 			std::erase_if(device->uninitialized, [this](auto& pending) { return pending.first == image; });
 			std::erase(device->unfilled, this);
+			if (device->columns.buffer == this)
+				device->columns.buffer = nullptr;
+			if (device->columns.splatted == this)
+				device->columns.splatted = nullptr;
 		}
 
 		vk.vkDestroyBuffer(handle, bounce, nullptr);
@@ -913,6 +985,7 @@ namespace
 	{
 		uint32_t space, reg;
 		VkSampler sampler;
+		VkSampler edge; // the same one, but past the image's edges it repeats them (PrepareMap, TunedWarp.inl)
 	};
 
 	struct RootSignature : Object
@@ -928,7 +1001,10 @@ namespace
 		~RootSignature()
 		{
 			for (auto& sampler : samplers)
+			{
 				device->vk.vkDestroySampler(device->handle, sampler.sampler, nullptr);
+				device->vk.vkDestroySampler(device->handle, sampler.edge, nullptr);
+			}
 		}
 
 		// The root parameter and table offset holding register reg of space (offset 0 for a root descriptor)
@@ -1057,6 +1133,7 @@ namespace
 		VkSampler sampler;          // static samplers
 		VkImageViewType viewType;   // what the shader declared, D3D12 lets a 2D view stand in for a 2D array
 		IntegerSign sign = IntegerSign::None; // of a sampled image's components, as the shader declared them
+		bool write = true;                    // may be written, false for what is only read
 	};
 
 	struct PipelineState : Object
@@ -1065,6 +1142,56 @@ namespace
 			__uuidof(ID3D12Pageable), __uuidof(ID3D12PipelineState) };
 		static void** VTable();
 
+		bool own = false;
+		uint32_t size = 0; // of XeFG's DXIL
+		VkPipeline optical = VK_NULL_HANDLE;
+		VkPipeline fast = VK_NULL_HANDLE, fastOptical = VK_NULL_HANDLE; // the rewritten warp (TunedWarp.inl), pipeline's and optical's
+		VkPipelineLayout opticalLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout opticalSet = VK_NULL_HANDLE;
+		// The rewritten warp by the motion map: the map's dispatch, the warp for SDR and HDR colors, their layout and the map's
+		// images. And the composition that goes with them, by quads or, for all its modes, by pixels
+		VkPipeline motionMap = VK_NULL_HANDLE, mapWarp = VK_NULL_HANDLE, mapWarpHdr = VK_NULL_HANDLE;
+		VkPipeline mapComposition = VK_NULL_HANDLE, quadComposition = VK_NULL_HANDLE;
+		VkPipeline sharpComposition = VK_NULL_HANDLE, sharpColumns = VK_NULL_HANDLE; // quadComposition with Sharper motion, by the splat's layout
+		VkPipeline sharpFull[2]{}, sharpFullHud[2]{}; // and with motion vectors of the output's size
+		VkPipeline sharpHudless[2]{}, sharpFullHudless[2]{}; // and that add the game's interface: TunedMap::AddedInterface
+		// Cleaner UI: the pass that finds the interface, the one that tells which tiles of a generated frame it matters to, the three
+		// compositions by quads for those and the five for the rest: the ones without interface, by a list of tiles
+		// (shaders/tuned/TunedHudLists.glsl). The first's image for this pair of real frames and for the one before, and the pair that the
+		// current one is of. The tiles with interface, and the lists' buffer
+		VkPipeline hudMask = VK_NULL_HANDLE, hudTiles = VK_NULL_HANDLE, quadHud = VK_NULL_HANDLE, sharpHud = VK_NULL_HANDLE, sharpColumnsHud = VK_NULL_HANDLE;
+		VkPipeline quadList = VK_NULL_HANDLE, sharpList = VK_NULL_HANDLE, sharpColumnsList = VK_NULL_HANDLE, sharpFullList[2]{};
+		// And the interface apart from the scene, for the tiles where that tells it better: the pass that finds where it can be, the one
+		// that lists those tiles, the one that takes it apart in them, and the composition of the ones where it does. Their images are of
+		// a pair as the mask is
+		VkPipeline hudGrow = VK_NULL_HANDLE, hudNear = VK_NULL_HANDLE, hudLayer = VK_NULL_HANDLE, quadLayer = VK_NULL_HANDLE;
+		Resource* hudWides[2]{};
+		Resource* hudLayers[2]{};
+		Resource* hudWays[2]{};
+		Resource* hudMasks[2]{};
+		Resource* hudScenes = nullptr;
+		Resource* hudTileMap = nullptr;
+		Resource* hudLists = nullptr;
+		uint32_t hudCurrent = 0;
+		uint64_t hudPair = 0;
+		bool hudFailed = false;
+		VkPipelineLayout mapLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout mapSet = VK_NULL_HANDLE;
+		// The splat by columns (TunedSplat.inl), of XeFG's splat, and the motion map that reads it, of the warp
+		VkPipeline columnSplat = VK_NULL_HANDLE, columnMap = VK_NULL_HANDLE;
+		VkPipelineLayout columnLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout columnSet = VK_NULL_HANDLE;
+		VkSampler sampler = VK_NULL_HANDLE, edge = VK_NULL_HANDLE; // the warp's StaticSampler::sampler and edge, the root signature's as every static sampler
+		Resource* maps[2]{};
+		bool mapFailed = false;
+		bool finalComposition = false; // XeFG's (6108B, 6032B)
+		bool warp = false; // XeFG's warp (42068B and the ones for other outputs, depths and motion vectors)
+		bool otherWarp = false; // one that TunedWarp.inl doesn't know
+		bool splat = false; // XeFG's for inverted depth (4004B), which TunedSplat.inl knows
+		// Of the warp or the composition. packed: for 8-bit outputs, where the fourth warp goes in the alphas of the other
+		// three. normal: for depth that isn't inverted. full: for motion vectors of the output's size
+		bool packed = false, normal = false, full = false;
+		bool fastOwn = false; // fast and fastOptical go with mapLayout and a set of their own
 		VkPipeline pipeline = VK_NULL_HANDLE;
 		VkPipelineLayout layout = VK_NULL_HANDLE;
 		VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
@@ -1072,8 +1199,29 @@ namespace
 		uint32_t rootWords = 0;
 		std::vector<bool> rootDescriptors; // per root parameter: a buffer bound by its address
 
+		bool HasOptical() const { return optical || (packed && fastOptical); }
+
 		~PipelineState()
 		{
+			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
+				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpFullHud[0], sharpFullHud[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
+				hudMask, hudTiles, quadHud, sharpHud, sharpColumnsHud, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1],
+				hudGrow, hudNear, hudLayer, quadLayer })
+				if (variant)
+					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
+			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
+				if (variant)
+					device->vk.vkDestroyPipelineLayout(device->handle, variant, nullptr);
+			for (const auto variant : { opticalSet, mapSet, columnSet })
+				if (variant)
+					device->vk.vkDestroyDescriptorSetLayout(device->handle, variant, nullptr);
+			for (Resource* map : maps)
+				if (map)
+					Object::Release(map);
+			for (Resource* resource : { hudMasks[0], hudMasks[1], hudTileMap, hudLists, hudWides[0], hudWides[1], hudLayers[0], hudLayers[1],
+				hudWays[0], hudWays[1], hudScenes })
+				if (resource)
+					Object::Release(resource);
 			device->vk.vkDestroyPipeline(device->handle, pipeline, nullptr);
 			device->vk.vkDestroyPipelineLayout(device->handle, layout, nullptr);
 			device->vk.vkDestroyDescriptorSetLayout(device->handle, setLayout, nullptr);
@@ -1094,9 +1242,10 @@ namespace
 		std::vector<Binding> bindings;
 
 		uint32_t Add(VkDescriptorType type, uint32_t count, uint32_t parameter, uint32_t offset,
-			VkSampler sampler = VK_NULL_HANDLE, VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D)
+			VkSampler sampler = VK_NULL_HANDLE, VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D, bool write = false)
 		{
 			bindings.push_back({ (uint32_t)bindings.size(), type, count, parameter, offset, sampler, viewType });
+			bindings.back().write = write;
 			return bindings.back().binding;
 		}
 
@@ -1184,7 +1333,7 @@ namespace
 
 		*vulkan = {};
 		vulkan->buffer_binding.binding = t.Add(type, d3d->d3d_binding.range_size, parameter, offset, VK_NULL_HANDLE,
-			ViewType(kind));
+			ViewType(kind), true);
 		vulkan->buffer_binding.descriptor_type = IsBuffer(kind) ? DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_TEXEL_BUFFER
 			: DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_IDENTITY;
 		return true;
@@ -1536,14 +1685,15 @@ namespace
 		device->vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
 			1, &barrier, 0, nullptr, (uint32_t)images.size(), images.data());
 		device->unflushed = 0;
+		device->waits.Recorded();
 	}
 
 	// Between the layer's own commands, all compute dispatches and transfers after a FullBarrier: makes what was written
 	// since the last barrier available, and visible to all of them. Writing nothing in between, the order is all it
 	// needs. A FullBarrier every time flushes the color and depth caches too, which RADV waits for with an end of pipe
 	// event (on GFX10.3 the command processor stalls on its write), where vkd3d-proton's barriers for the same D3D12
-	// calls only wait for the shaders
-	void Barrier(Device* device, VkCommandBuffer cmd, std::span<VkImageMemoryBarrier> images = {})
+	// calls only wait for the shaders. indirect: also for the groups of an indirect dispatch
+	void Barrier(Device* device, VkCommandBuffer cmd, std::span<VkImageMemoryBarrier> images = {}, bool indirect = false)
 	{
 		constexpr VkPipelineStageFlags Stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
 		constexpr VkAccessFlags Accesses = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
@@ -1557,8 +1707,27 @@ namespace
 		}
 
 		VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, written, written ? Accesses : 0 };
-		device->vk.vkCmdPipelineBarrier(cmd, Stages, Stages, 0, 1, &barrier, 0, nullptr, (uint32_t)images.size(),
-			images.data());
+		if (indirect && written)
+			barrier.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+		device->vk.vkCmdPipelineBarrier(cmd, Stages, indirect ? Stages | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : Stages, 0, 1, &barrier, 0,
+			nullptr, (uint32_t)images.size(), images.data());
+		device->waits.Recorded();
+	}
+
+	// The barrier that was asked for and left for later (TunedWaits.h), if any
+	void Settle(Device* device, VkCommandBuffer cmd)
+	{
+		if (device->waits.pending)
+			Barrier(device, cmd);
+	}
+
+	// What a pass uses of a resource, for TunedWaits. The memory of the game's own images isn't known: false if it writes one
+	bool Uses(const Resource* r, bool write, std::vector<TunedWaits::Memory>& used)
+	{
+		if (!r || (r->external && write))
+			return false;
+		used.push_back({ r->image ? (uint64_t)r->image : (uint64_t)r->buffer, r->heap, r->heapOffset, r->heapSize, write });
+		return true;
 	}
 
 	VkImageMemoryBarrier ImageBarrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to)
@@ -1613,8 +1782,99 @@ namespace
 		std::vector<UINT64> tables;
 		std::vector<uint32_t> rootWords;
 
+		using Step = Recorded;
+		struct OpticalInputs
+		{
+			uint32_t width = 0, height = 0; // the output's
+			bool packed = false, full = false; // PipelineState's, of the warp
+			DispatchInfo warp{}; // that stores no warp by optical flow
+			float jitter[2]{}; // with motion vectors of the output's size, which the warp doesn't use
+			// flow, previous color, current color; with the motion map, motion vectors and thresholds; for Sharper motion the
+			// projected motion vectors
+			Resource* sources[6]{};
+			Resource* warps[4]{};
+			Resource* tensor = nullptr;
+			VkDescriptorImageInfo colors[2]{}, sampler{};
+			VkDescriptorBufferInfo flow{}, splat{}; // splat: null without Sharper motion
+			bool sharp = false; // the composition coming is the sharper one
+			bool unet = false;
+			bool fast = false; // the warp is the rewritten one
+			// The motion map's dispatches, null set without it (TunedWarp.inl)
+			VkPipeline motionMap = VK_NULL_HANDLE, mapWarp = VK_NULL_HANDLE;
+			VkPipelineLayout mapLayout = VK_NULL_HANDLE;
+			VkDescriptorSet mapSet = VK_NULL_HANDLE;
+			UINT mapX = 0, mapY = 0;
+			bool columns = false; // the splat it reads is by columns (TunedSplat.inl)
+			VkDescriptorImageInfo maps[2]{}, motion{}, noise{};
+		} optical;
+		std::vector<Step> steps;
+		// used: the memory of a pass that TunedWaits knows, null for the others
+		void Emit(const DispatchInfo& info, const uint32_t* words, uint32_t count,
+			const std::vector<TunedWaits::Memory>* used = nullptr);
+		// Cleaner UI's dispatches (OpticalDispatch), with the composition's constants, each after the ones before it and next to one that
+		// XeFG needs: the motion map's, the warp's and the network's. Without a set where there's nothing to do
+		struct HudPasses
+		{
+			DispatchInfo mask, grow, trials, layer, tiles;
+			VkBuffer lists; // written by trials and tiles: the tiles of layer and of the compositions
+			uint32_t words[48]; // MapWords
+		};
+		// Its images' views: 0, this pair's and 1, the one's before. The tiles with interface
+		struct HudImages
+		{
+			VkDescriptorImageInfo masks[2]{}, tiles{}, wides[2]{}, layers[2]{}, ways[2]{}, scenes{};
+			VkDescriptorBufferInfo lists{};
+		};
+		void FlushOptical(bool useOptical = false, bool map = false, const HudPasses* hud = nullptr);
+		bool PrepareMap(std::span<const VkWriteDescriptorSet> writes);
+		DispatchInfo OwnWarp(VkPipeline kernel, const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes);
+		std::vector<VkWriteDescriptorSet> OwnWarpWrites(VkDescriptorSet set, std::span<const VkWriteDescriptorSet> writes, bool stored,
+			VkDescriptorBufferInfo (&buffers)[2]);
+		bool PrepareHud(HudImages& images);
+		bool ColumnSplat(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, const std::vector<TunedWaits::Memory>* used);
+		void UndoColumns();
+		bool OpticalDispatch(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, bool redirected);
+
+		// Only this evaluation's wrapped list can use its own destination. The XeFG resource,
+		// descriptor heap and ppOutputs array never change. A fresh Vulkan set captures the view.
+		struct OutputRoute
+		{
+			Resource* slot = nullptr;
+			Resource* target = nullptr;
+			bool written = false;
+		} route;
+
+		bool FullComposition(UINT x, UINT y, UINT z) const
+		{
+			if (!route.slot || !pipeline->finalComposition || rootWords.size() < 14)
+				return false;
+			// 6108B writes C8,C9 + pixel inside C12,C13. Never lose letterboxing or stale borders.
+			const auto& desc = route.slot->desc;
+			return !rootWords[8] && !rootWords[9] && rootWords[12] == desc.Width && rootWords[13] == desc.Height &&
+				x == (desc.Width + 7) / 8 && y == (desc.Height + 7) / 8 && z == 1;
+		}
+
+		// If the composition wasn't the last use after all, materialize the private image before
+		// the next consumer. Both images are in GENERAL and vkd3d's output supports D3D12 copies.
+		// Revert to the normal final copy for this call. No readback and no extra work on the fast path.
+		void RestoreOutput()
+		{
+			if (!route.written)
+				return;
+			Barrier(device, cmd);
+			VkImageCopy region{};
+			region.srcSubresource = region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+			region.extent = { uint32_t(route.slot->desc.Width), route.slot->desc.Height, 1 };
+			device->vk.vkCmdCopyImage(cmd, route.target->image, VK_IMAGE_LAYOUT_GENERAL, route.slot->image,
+				VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+			device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
+			Barrier(device, cmd);
+			route = {};
+		}
+
 		~CommandList()
 		{
+			FlushOptical();
 			if (allocator)
 				Object::Release(allocator);
 			else if (device->current == cmd)
@@ -1646,14 +1906,29 @@ namespace
 			device->held[device->poolSlot].push_back(o);
 		}
 
-		// Every recording method starts here. The first command waits for everything submitted before it and new
-		// images leave VK_IMAGE_LAYOUT_UNDEFINED
-		VkCommandBuffer Record()
+		// Before a copy from or to the splat's buffer: what XeFG's own splat leaves there
+		void KeepSplat(const Resource* used)
 		{
+			if (!used || used != device->columns.splatted)
+				return;
+			FlushOptical();
+			UndoColumns();
+		}
+
+		// Every recording method starts here. The first command waits for everything submitted before it and new
+		// images leave VK_IMAGE_LAYOUT_UNDEFINED. listed: the caller sees to TunedWaits, the others' work isn't known to it
+		VkCommandBuffer Record(bool batchable = false, bool listed = false)
+		{
+			if (auto* owner = device->opticalOwner; owner && (owner != this || !batchable))
+				owner->FlushOptical();
 			std::vector<VkImageMemoryBarrier> barriers;
 			bool filled = false;
 			{
 				std::scoped_lock lock(device->mutex);
+				if (!steps.empty() && (!device->uninitialized.empty() || !device->unfilled.empty()))
+					FlushOptical();
+				if (!listed || !device->unfilled.empty())
+					Settle(device, cmd);
 				for (auto& [image, aspect] : device->uninitialized)
 					barriers.push_back(ImageBarrier(image, aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL));
 
@@ -1667,6 +1942,8 @@ namespace
 
 			if (!started || !barriers.empty() || filled)
 				FullBarrier(device, cmd, barriers);
+			if (!listed)
+				device->waits.Unknown();
 
 			started = true;
 			return cmd;
@@ -1742,7 +2019,7 @@ namespace
 
 		static void STDMETHODCALLTYPE ResourceBarrier(CommandList* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
 		{
-			auto cmd = self->Record();
+			auto cmd = self->Record(true, true);
 			std::vector<VkImageMemoryBarrier> images;
 
 			for (UINT i = 0; i < count; i++)
@@ -1771,9 +2048,22 @@ namespace
 					images.push_back(ImageBarrier(resource->image, Aspect(resource->format->vk), from, to));
 			}
 
+			if (!self->steps.empty())
+			{
+				// Internal resources stay in GENERAL. FlushOptical puts a memory barrier after
+				// each saved dispatch, but the port's own that ask for none. External layout changes must stay in their original order.
+				if (images.empty())
+				{
+					self->steps.back().waited = true;
+					return;
+				}
+				self->FlushOptical();
+			}
 			// Nothing recorded since the last barrier, which already waits for everything before it: XeFG's UAV barriers
 			// after the dispatches the network port leaves out or replaces come one after another
 			if (images.empty() && !self->device->unflushed)
+				return;
+			if (images.empty() && self->device->waits.Defer())
 				return;
 
 			Barrier(self->device, cmd, images);
@@ -1785,7 +2075,10 @@ namespace
 			self->Hold(destination);
 			self->Hold(source);
 			VkBufferCopy region{ sourceOffset, destinationOffset, bytes };
-			self->device->vk.vkCmdCopyBuffer(self->Record(), As<Resource>(source)->buffer, As<Resource>(destination)->buffer,
+			auto cmd = self->Record();
+			self->KeepSplat(As<Resource>(destination));
+			self->KeepSplat(As<Resource>(source));
+			self->device->vk.vkCmdCopyBuffer(cmd, As<Resource>(source)->buffer, As<Resource>(destination)->buffer,
 				1, &region);
 			self->device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
 		}
@@ -1799,9 +2092,42 @@ namespace
 			D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle, ID3D12Resource* resource, const UINT values[4], UINT rectCount,
 			const D3D12_RECT*)
 		{
-			auto cmd = self->Record();
+			auto cmd = self->Record(false, true);
 			auto r = As<Resource>(resource);
+			if (self->route.slot == r)
+				self->RestoreOutput();
+
+			// The view's range, typed views have it too
 			const Descriptor& descriptor = DescriptorAt(cpuHandle.ptr);
+			const bool view = !r->image && (descriptor.kind == Descriptor::Buffer || descriptor.kind == Descriptor::TexelBuffer);
+			const VkDeviceSize offset = view ? descriptor.buffer.offset : 0;
+			VkDeviceSize size = view ? descriptor.buffer.range & ~3ull : VK_WHOLE_SIZE;
+
+			// A splat by columns takes one more than the grid (two words per cell), which can be past XeFG's view but not past what
+			// the warp has of the buffer
+			auto& columns = self->device->columns;
+			const auto [width, height] = self->device->grid;
+			const VkDeviceSize grid = VkDeviceSize(width) * height * 8, wide = columns.Bytes(width, height);
+			const bool ready = columns.on && grid && view && r == columns.buffer && offset == columns.offset && wide <= columns.range &&
+				size >= grid && !values[0];
+			if (view && r == columns.buffer)
+				columns.clear = ready;
+			if (r == columns.splatted && view && offset == columns.offset && size >= VkDeviceSize(columns.width) * columns.height * 8)
+				columns.splatted = nullptr; // gone, whichever splat it was
+			else if (r == columns.splatted)
+				self->UndoColumns(); // not seen from XeFG
+			if (ready)
+				size = std::max(size, wide);
+
+			// XeFG clears the splat's target between two passes that have nothing to do with it
+			auto& waits = self->device->waits;
+			std::vector<TunedWaits::Memory> used;
+			if (const bool known = Uses(r, true, used); !known || waits.Needed(used))
+				Settle(self->device, cmd);
+			if (used.empty())
+				waits.Unknown();
+			else
+				waits.Add(used);
 			self->device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
 
 			if (rectCount)
@@ -1817,11 +2143,7 @@ namespace
 				return;
 			}
 
-			// The view's range, typed views have it too. ponytail: fills with the first value only, enough for the zero
-			// clears seen so far
-			const bool view = descriptor.kind == Descriptor::Buffer || descriptor.kind == Descriptor::TexelBuffer;
-			VkDeviceSize offset = view ? descriptor.buffer.offset : 0;
-			VkDeviceSize size = view ? descriptor.buffer.range & ~3ull : VK_WHOLE_SIZE;
+			// ponytail: fills with the first value only, enough for the zero clears seen so far
 			self->device->vk.vkCmdFillBuffer(cmd, r->buffer, offset, size, values[0]);
 		}
 
@@ -1849,13 +2171,36 @@ namespace
 		}
 	};
 
+	bool capturing = false; // a shot is being recorded (TunedCapture.inl): the optical path stays off
+
+#include "TunedOptical.inl"
+#include "TunedWarp.inl"
+#include "TunedSplat.inl"
+#include "TunedCapture.inl"
+
 	void CommandList::Dispatch(CommandList* self, UINT x, UINT y, UINT z)
 	{
-		auto cmd = self->Record();
+		self->Record(true, true);
 		auto& vk = self->device->vk;
 		auto pso = self->pipeline;
+		// What it uses, for TunedWaits, while all of it is known
+		std::vector<TunedWaits::Memory> used;
+		bool known = self->device->waits.on;
+		const bool full = self->FullComposition(x, y, z);
+		bool redirected = false;
+		bool splatted = false, target = false; // the buffer with a splat by columns is among what it uses, or the one it could go to
+		const auto uses = [&](const Resource* r, bool write)
+			{
+				splatted = splatted || (r && r == self->device->columns.splatted);
+				target = target || (r && write && r == self->device->columns.buffer);
+			};
 
-		vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->pipeline);
+		if (pso->finalComposition && Plugin::options.opticalCompose)
+			Plugin::options.opticalActive = false;
+		if (pso->finalComposition)
+			Plugin::options.cleanUiActive = false;
+		bool fast = pso->fast && Plugin::options.fastWarp;
+		DispatchInfo info{ fast ? pso->fast : pso->pipeline, pso->layout, VK_NULL_HANDLE, x, y, z };
 
 		if (!pso->bindings.empty())
 		{
@@ -1872,6 +2217,7 @@ namespace
 			views.reserve(total);
 
 			VkDescriptorSet set = self->device->AllocateSet(pso->setLayout);
+			info.set = set;
 
 			for (auto& b : pso->bindings)
 			{
@@ -1892,8 +2238,11 @@ namespace
 					if (!r)
 					{
 						Log::Error("D3D12OnVk: binding {} of a dispatch has no buffer at its address", b.binding);
+						known = false;
 						continue;
 					}
+					known = known && Uses(r, b.write, used);
+					uses(r, b.write);
 
 					if (b.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b.type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
 						views.push_back(r->BufferView(VK_FORMAT_R32_UINT, offset, (r->desc.Width - offset) & ~3ull));
@@ -1912,12 +2261,31 @@ namespace
 					// Never seen from XeFG, null descriptors would need stand-ins
 					if (d.kind == Descriptor::Empty)
 						Log::Error("D3D12OnVk: binding {} of a dispatch has no descriptor", b.binding);
+					known = known && Uses(d.resource, b.write, used);
+					uses(d.resource, b.write);
 
 					switch (b.type)
 					{
 					case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
 					case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
 					{
+						if (self->route.slot && d.resource == self->route.slot)
+						{
+							self->RestoreOutput();
+							Resource* target = self->route.target;
+							if (full && target && b.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && b.count == 1 &&
+								b.viewType == VK_IMAGE_VIEW_TYPE_2D && d.kind == Descriptor::Image &&
+								d.key == ViewKey{ VK_IMAGE_VIEW_TYPE_2D, target->format->vk, 0, 1, 0, 1 })
+							{
+								if (auto output = target->ImageView(d.key))
+								{
+									self->Hold(target, true);
+									images.push_back({ VK_NULL_HANDLE, output, VK_IMAGE_LAYOUT_GENERAL });
+									redirected = true;
+									break;
+								}
+							}
+						}
 						// The view's integer components must have the signedness the shader declared, where D3D12 reads
 						// them through the view's. The layer's own images are mutable, external ones keep their view.
 						// A signed view read as unsigned is sign-extended on D3D12, zero-extended here: XeFG's one such
@@ -1957,17 +2325,61 @@ namespace
 			}
 
 			vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
-			vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso->layout, 0, 1, &set, 0, nullptr);
+			if (fast && pso->fastOwn)
+			{
+				info = self->OwnWarp(pso->fast, info, writes);
+				if (!info.set)
+					fast = false, info = { pso->pipeline, pso->layout, set, x, y, z };
+			}
+			if (pso->splat && self->ColumnSplat(info, writes, known ? &used : nullptr))
+				return;
+			if (pso->splat)
+				Plugin::options.columnSplatActive = false;
+			if ((!self->steps.empty() || (pso->warp && pso->HasOptical() && Plugin::options.opticalCompose)) &&
+				self->OpticalDispatch(info, writes, redirected))
+				return;
+			// Why neither Optical warp nor what goes by it runs, for the log
+			static std::atomic_bool otherLogged = false, unusedLogged = false;
+			if (pso->otherWarp && self->device->uiPair && !otherLogged.exchange(true))
+				Log::Info("Cleaner UI: not with the warp XeFG uses here, which isn't one that this build knows");
+			if (pso->warp && pso->HasOptical() && self->steps.empty() && Plugin::options.opticalCompose && !Plugin::options.profile &&
+				!capturing && self->rootWords.size() == 51 && !unusedLogged.exchange(true))
+				Log::Info("Optical warp: XeFG's own warp in a frame of {}x{}, with a network of {}x{} in {}x{} and a flow of {}x{}", self->rootWords[38],
+					self->rootWords[39], self->rootWords[28], self->rootWords[29], self->rootWords[30], self->rootWords[31],
+					self->rootWords[36], self->rootWords[37]);
+			if (pso->finalComposition && self->optical.sharp)
+			{
+				self->device->sharpFailed = true;
+				Log::Warn("Sharper motion: not in the composition by quads after all, in a pass of its own from now on");
+			}
 		}
 
-		if (pso->rootWords)
+		if (!self->steps.empty())
+			self->FlushOptical();
+		if (pso->finalComposition && !Plugin::options.opticalCompose)
+			self->device->withoutOptical = 0;
+		// Not while the first kernels are being created
+		else if (pso->finalComposition && !Plugin::options.profile && !capturing && ++self->device->withoutOptical == 500)
 		{
-			vk.vkCmdPushConstants(cmd, pso->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pso->rootWords * 4,
-				self->rootWords.data());
+			const auto word = [&](size_t i) { return i < self->rootWords.size() ? self->rootWords[i] : 0; };
+			Log::Info("Optical warp in composition: on, but XeFG's own runs. {}x{} from {} {} in {}, HUD mode {}, debug {}, kernels {}, Sharper motion {}",
+				word(12), word(13), word(8), word(9), pso->packed ? "8 bits" : "10 bits", word(14), word(15), pso->optical ? "ready" : "missing",
+				Plugin::options.sharpBlend ? "on" : "off");
 		}
-
-		vk.vkCmdDispatch(cmd, x, y, z);
-		self->device->unflushed |= VK_ACCESS_SHADER_WRITE_BIT;
+		if (splatted)
+			self->UndoColumns();
+		if (target)
+			self->device->columns.clear = false;
+		if (pso->warp)
+			Plugin::options.fastWarpActive = fast ? 1 : 0;
+		known = known && !redirected; // that one writes the game's image
+		if (!known || self->device->waits.Needed(used))
+			Settle(self->device, self->cmd);
+		self->Emit(info, self->rootWords.data(), pso->rootWords, known ? &used : nullptr);
+		if (capturing)
+			SaveDispatch(*self, redirected ? self->route.target : nullptr, x, y, z);
+		if (redirected)
+			self->route.written = true;
 	}
 
 	void CommandList::CopyTextureRegion(CommandList* self, const D3D12_TEXTURE_COPY_LOCATION* destination, UINT x, UINT y,
@@ -1977,6 +2389,10 @@ namespace
 		auto& vk = self->device->vk;
 		auto dst = As<Resource>(destination->pResource);
 		auto src = As<Resource>(source->pResource);
+		self->KeepSplat(dst);
+		self->KeepSplat(src);
+		if (self->route.slot == dst || self->route.slot == src)
+			self->RestoreOutput();
 		self->Hold(dst);
 		self->Hold(src);
 		self->device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -2043,12 +2459,16 @@ namespace
 		auto& vk = self->device->vk;
 		auto dst = As<Resource>(destination);
 		auto src = As<Resource>(source);
+		if (self->route.slot == dst || self->route.slot == src)
+			self->RestoreOutput();
 		self->Hold(dst);
 		self->Hold(src);
 		self->device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
 
 		if (src->buffer)
 		{
+			self->KeepSplat(dst);
+			self->KeepSplat(src);
 			VkBufferCopy region{ 0, 0, std::min(src->desc.Width, dst->desc.Width) };
 			vk.vkCmdCopyBuffer(cmd, src->buffer, dst->buffer, 1, &region);
 			return;
@@ -2164,6 +2584,38 @@ namespace
 	constexpr uint32_t SpirvMagic = 0x07230203;
 	constexpr uint32_t MatrixSubgroupSize = 32;
 
+	// The passes of XeFG that the dll has its own versions of (TunedOptical.inl, TunedWarp.inl, TunedSplat.inl), by their DXIL's size and
+	// FNV-1a 64 hash. For what packed, normal and full say, see PipelineState
+	struct KnownOptical
+	{
+		enum Pass { Warp, Composition, Splat } pass;
+		size_t size;
+		uint64_t hash;
+		bool packed, normal, full;
+	};
+	constexpr KnownOptical KnownOpticals[] = {
+		{ KnownOptical::Warp, 42068, 0x650b97d5a03a5927, false, false, false },
+		{ KnownOptical::Warp, 42068, 0xeb22e9f2b50412ad, false, true, false },
+		{ KnownOptical::Warp, 38888, 0x237a19e6b6f21bfc, false, false, true },
+		{ KnownOptical::Warp, 41888, 0x0e500914f10bb805, true, false, false },
+		{ KnownOptical::Warp, 41888, 0x34de9edabd9d6241, true, true, false },
+		{ KnownOptical::Warp, 38704, 0x3a472f124f694e8a, true, false, true },
+		{ KnownOptical::Composition, 6108, 0x1213971ea7ad8726, false, false, false },
+		{ KnownOptical::Composition, 6032, 0xd18d9634b80ffd65, true, false, false },
+		{ KnownOptical::Splat, 4004, 0x93ba36c35641a467, false, false, false },
+	};
+	const KnownOptical* FindOptical(const D3D12_SHADER_BYTECODE& bytecode)
+	{
+		if (std::ranges::none_of(KnownOpticals, [&](const KnownOptical& k) { return k.size == bytecode.BytecodeLength; }))
+			return nullptr;
+		uint64_t hash = 0xcbf29ce484222325ull;
+		for (size_t i = 0; i < bytecode.BytecodeLength; ++i)
+			hash = (hash ^ static_cast<const uint8_t*>(bytecode.pShaderBytecode)[i]) * 0x100000001b3ull;
+		const auto* known = std::ranges::find_if(KnownOpticals,
+			[&](const KnownOptical& k) { return k.size == bytecode.BytecodeLength && k.hash == hash; });
+		return known == std::end(KnownOpticals) ? nullptr : known;
+	}
+
 	bool IsSpirv(const D3D12_SHADER_BYTECODE& bytecode)
 	{
 		return bytecode.BytecodeLength >= 20 && bytecode.BytecodeLength % 4 == 0 &&
@@ -2239,6 +2691,9 @@ namespace
 				continue;
 			}
 
+			const auto& parameter = rootSignature.parameters[binding->second];
+			b.write = b.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+				(b.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && parameter.type != D3D12_ROOT_PARAMETER_TYPE_SRV);
 			bindings.push_back(b);
 		}
 
@@ -2369,7 +2824,10 @@ namespace
 			for (UINT s = 0; s < desc.NumStaticSamplers; s++)
 			{
 				auto& sampler = desc.pStaticSamplers[s];
-				rs->samplers.push_back({ sampler.RegisterSpace, sampler.ShaderRegister, CreateSampler(self, sampler) });
+				auto edge = sampler;
+				edge.AddressU = edge.AddressV = edge.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+				rs->samplers.push_back({ sampler.RegisterSpace, sampler.ShaderRegister, CreateSampler(self, sampler),
+					CreateSampler(self, edge) });
 			}
 
 			return Return(rs, riid, out);
@@ -2408,6 +2866,19 @@ namespace
 			}
 
 			auto pso = New<PipelineState>(self);
+			pso->own = own;
+			pso->size = own ? 0 : uint32_t(desc->CS.BytecodeLength);
+			bool exactWarp = false;
+			// Only XeFG's unmodified warps and compositions can use optical composition.
+			if (const auto* known = own ? nullptr : FindOptical(desc->CS))
+			{
+				pso->finalComposition = known->pass == KnownOptical::Composition;
+				exactWarp = known->pass == KnownOptical::Warp;
+				pso->splat = known->pass == KnownOptical::Splat;
+				pso->packed = known->packed, pso->normal = known->normal, pso->full = known->full;
+			}
+			pso->otherWarp = !own && !exactWarp && std::ranges::any_of(KnownOpticals, [&](const KnownOptical& k)
+				{ return k.pass == KnownOptical::Warp && k.size == desc->CS.BytecodeLength; });
 			pso->bindings = std::move(translation.bindings);
 			pso->rootWords = translation.rootSignature->rootWords;
 			for (auto& parameter : translation.rootSignature->parameters)
@@ -2443,6 +2914,7 @@ namespace
 				own ? NetworkPort::SubgroupSize(desc->CS.pShaderBytecode) : 0 };
 
 			VkComputePipelineCreateInfo pipelineInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+			pso->warp = exactWarp || pso->otherWarp;
 			pipelineInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, own ? &subgroupSize : nullptr,
 				own ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main" }; // dxil-spirv's entry point, whatever the DXIL called it
@@ -2457,6 +2929,18 @@ namespace
 				Object::Release(pso);
 				return E_FAIL;
 			}
+
+			// Prepare at PSO creation so changing the checkbox never compiles a warp mid-frame.
+			// Not for the outputs that this one isn't.
+			const bool expected = !self->outputBits || pso->packed == (self->outputBits == 8);
+			// 8-bit outputs: the warp that goes with the composition is the rewritten one, which writes the same
+			if (self->opticalSupported && expected && ((exactWarp && !pso->packed) || pso->finalComposition) &&
+				!CreateOpticalPipeline(*pso, *translation.rootSignature, spirv))
+				Log::Warn("Optical warp: using original shader for {}B, optical variant unavailable", desc->CS.BytecodeLength);
+			if (self->fastWarpSupported && expected && exactWarp && !CreateFastWarp(*pso, *translation.rootSignature))
+				Log::Warn("Rewritten warp unavailable, using XeFG's");
+			if (self->fastWarpSupported && self->opticalSupported && pso->splat && !CreateColumnSplat(*pso, *translation.rootSignature))
+				Log::Warn("Faster splat unavailable, using XeFG's");
 
 			// The port knows XeFG's network shaders by their bytecode
 			if (!own)
@@ -2736,6 +3220,8 @@ namespace
 
 			Object::AddRef(h);
 			resource->heap = h;
+			resource->heapOffset = offset;
+			resource->heapSize = reqs.size;
 			resource->mapped = h->mapped ? h->mapped + offset : nullptr;
 
 			uint32_t type = self->MemoryType(HeapType(h->desc.Properties), ~0u);
@@ -2982,7 +3468,8 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 
 	vk.vkGetPhysicalDeviceMemoryProperties(info.physicalDevice, &device->memoryProperties);
 
-	VkPhysicalDeviceIDProperties id{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+	VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+	VkPhysicalDeviceIDProperties id{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &driver };
 	VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id };
 	vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &properties);
 	device->properties = properties.properties;
@@ -3001,9 +3488,6 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	vk.vkGetPhysicalDeviceFeatures2(info.physicalDevice, &features);
 	device->integerDotProduct = features13.shaderIntegerDotProduct && vk.vkGetDeviceImageMemoryRequirements;
 
-	VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
-	VkPhysicalDeviceProperties2 driverProperties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
-	vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &driverProperties);
 	device->halfFloats = features12.shaderFloat16 && (info.halfFloats || driver.driverID == VK_DRIVER_ID_MESA_RADV);
 
 	// For DXIL shaders using Device scope, see Translate
@@ -3017,6 +3501,24 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	// ponytail: like integer dot products, assumes the device enabled the subgroup size control the GPU has
 	if (device->integerDotProduct)
 		device->dots = GpuDotProducts(info.getInstanceProcAddr, info.instance, info.physicalDevice);
+	// Nothing in these kernels goes by the GPU or by its subgroups' size
+	// ponytail: like integer dot products, assumes the device enabled the features the GPU has
+	VkPhysicalDeviceVulkan13Properties sizes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES };
+	VkPhysicalDeviceVulkan11Properties subgroups{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &sizes };
+	VkPhysicalDeviceProperties2 more{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroups };
+	vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &more);
+	device->opticalSupported = device->properties.apiVersion >= VK_API_VERSION_1_3 &&
+		device->properties.limits.maxPushConstantsSize >= (std::max)(MapWords, 51u) * 4 && device->integerDotProduct &&
+		features.features.shaderStorageImageExtendedFormats && features.features.shaderStorageImageWriteWithoutFormat;
+	device->fastWarpSupported = device->opticalSupported; // the menu has both or none
+	device->wideSubgroups = sizes.minSubgroupSize >= 32 && (subgroups.subgroupSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+		(subgroups.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT);
+	// Each thread of the compositions goes its own way, and in subgroups of 32 fewer of them wait for the others'. Only on RDNA2, where it's
+	// measured: the first of AMD's with shading rates, and without the mixed signedness of RDNA3. The others, as their driver chooses
+	if (device->properties.vendorID == 0x1002 && HasExtension(vk, info.physicalDevice, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) &&
+		!sizes.integerDotProduct4x8BitPackedMixedSignednessAccelerated && features13.subgroupSizeControl &&
+		(sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) && sizes.minSubgroupSize <= 32 && sizes.maxSubgroupSize >= 32)
+		device->compositionThreads = 32;
 
 	using enum D3D12OnVk::DotProducts;
 	const auto dots = device->dots.dots;
@@ -3049,6 +3551,8 @@ D3D12OnVk::DotProducts D3D12OnVk::IntegerDotProducts(ID3D12Device* device)
 	return IsDevice(device) ? As<Device>(device)->dots.dots : DotProducts::None;
 }
 
+bool D3D12OnVk::OwnPasses(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->fastWarpSupported; }
+
 uint32_t D3D12OnVk::DotSubgroupSize(ID3D12Device* device) { return IsDevice(device) ? As<Device>(device)->dots.subgroupSize : 32; }
 
 void D3D12OnVk::ReleaseHeld(ID3D12Device* device)
@@ -3073,6 +3577,56 @@ ID3D12Resource* D3D12OnVk::WrapImage(ID3D12Device* device, VkImage image, VkForm
 	resource->desc.Flags |= desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
 	resource->ownerLayout = std::move(layout);
 	return wrapped;
+}
+
+bool D3D12OnVk::SameImage(ID3D12Resource* a, ID3D12Resource* b)
+{
+	return a && b && As<Resource>(a)->image == As<Resource>(b)->image;
+}
+
+bool D3D12OnVk::CaptureViewsReady(D3D12_CPU_DESCRIPTOR_HANDLE first)
+{
+	const auto* views = &DescriptorAt(first.ptr);
+	for (uint32_t i = 0; i < 3; ++i)
+		if (views[i].kind != Descriptor::Image || !views[i].imageView)
+			return false;
+	return true;
+}
+
+bool D3D12OnVk::PrepareCapture(ID3D12Resource* source, ID3D12Resource* output)
+{
+	// No transition on the two game images. Query the actual layouts the owner supplied.
+	auto src = As<Resource>(source), dst = As<Resource>(output);
+	if (!src->ownerLayout || !dst->ownerLayout || src->borrowed || dst->borrowed ||
+		dst->ownerLayout(D3D12_RESOURCE_STATE_UNORDERED_ACCESS) != VK_IMAGE_LAYOUT_GENERAL)
+		return false;
+	auto layout = src->ownerLayout(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	if (layout != VK_IMAGE_LAYOUT_GENERAL && layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+		return false;
+	src->layout = layout;
+	return true;
+}
+
+void D3D12OnVk::BeginMfgOutput(ID3D12GraphicsCommandList* list, ID3D12Resource* slot, ID3D12Resource* output)
+{
+	auto self = As<CommandList>(list);
+	auto src = As<Resource>(slot), dst = As<Resource>(output);
+	self->route = {};
+	if (!self->allocator && !src->external && dst->external && dst->ownerLayout && !dst->borrowed &&
+		dst->ownerLayout(D3D12_RESOURCE_STATE_UNORDERED_ACCESS) == VK_IMAGE_LAYOUT_GENERAL &&
+		src->format->vk == dst->format->vk && src->image != dst->image &&
+		src->desc.Width == dst->desc.Width && src->desc.Height == dst->desc.Height &&
+		src->layers == 1 && src->mips == 1 && dst->layout == VK_IMAGE_LAYOUT_GENERAL)
+		self->route = { src, dst };
+}
+
+bool D3D12OnVk::EndMfgOutput(ID3D12GraphicsCommandList* list)
+{
+	auto self = As<CommandList>(list);
+	self->FlushOptical();
+	const bool written = self->route.written;
+	self->route = {};
+	return written;
 }
 
 void D3D12OnVk::RestoreLayouts(ID3D12GraphicsCommandList* list)
@@ -3132,4 +3686,97 @@ ID3D12Resource* D3D12OnVk::WrapImage(ID3D12Device* device, VkImage image, VkForm
 		resource->desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 
 	return reinterpret_cast<ID3D12Resource*>(resource);
+}
+
+void D3D12OnVk::SkipWaits(ID3D12GraphicsCommandList* list, bool on)
+{
+	auto self = As<CommandList>(list);
+	auto& waits = self->device->waits;
+	if (!on && waits.on)
+	{
+		self->FlushOptical();
+		Settle(self->device, self->cmd);
+		// Whether it does anything with this game and settings, for the log
+		static std::atomic<uint32_t> last = ~0u, lines = 0;
+		const uint32_t now = waits.asked << 16 | waits.skipped;
+		if (last.exchange(now) != now && lines++ < 8)
+			Log::Info("Skip unneeded waits: {} passes of an evaluation ran beside the ones before, {} barriers were left for later",
+				waits.skipped, waits.asked);
+	}
+	waits.Begin(on && !capturing);
+}
+
+void D3D12OnVk::MotionGrid(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, bool columnSplat)
+{
+	auto device = As<CommandList>(list)->device;
+	if (auto* owner = device->opticalOwner)
+		owner->FlushOptical(); // a warp still held may need the splat it goes with
+	device->grid = { capturing ? 0 : width, capturing ? 0 : height };
+	// Nothing reads a splat in another evaluation than its own
+	auto& columns = device->columns;
+	columns.on = columnSplat;
+	columns.clear = false;
+	columns.splatted = nullptr;
+	if (width && !columnSplat)
+		columns.undone = 0;
+}
+
+void D3D12OnVk::ExpectOutput(ID3D12Device* device, DXGI_FORMAT format)
+{
+	if (IsDevice(device))
+		As<Device>(device)->outputBits = format == DXGI_FORMAT_R10G10B10A2_UNORM || format == DXGI_FORMAT_R10G10B10A2_TYPELESS ? 10 : 8;
+}
+
+void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair) { As<CommandList>(list)->device->uiPair = pair; }
+
+bool D3D12OnVk::SharpComposition(ID3D12GraphicsCommandList* list, ID3D12PipelineState* composition, uint32_t uiMode, bool debug)
+{
+	if (!list || !composition || *reinterpret_cast<void***>(list) != CommandList::VTable())
+		return false;
+	auto self = As<CommandList>(list);
+	auto& o = self->optical;
+	// The same as OpticalDispatch asks of a composition by quads. It has the last word, and if it says no after all this one doesn't
+	// say yes again
+	if (self->steps.empty() || self->device->sharpFailed || !Plugin::options.opticalCompose || Plugin::options.profile || capturing ||
+		!o.mapSet || !o.tensor || !o.splat.buffer || debug)
+		return false;
+	const auto& pso = *As<PipelineState>(composition);
+	if (uiMode == TunedMap::AddedInterface ? !pso.sharpFullHudless[1] : !pso.sharpComposition || (uiMode >= 2 && uiMode <= 5))
+		return false;
+	return o.sharp = true;
+}
+
+bool D3D12OnVk::OpticalUNet(ID3D12GraphicsCommandList* list)
+{
+	if (!list || *reinterpret_cast<void***>(list) != CommandList::VTable())
+		return false;
+	auto self = As<CommandList>(list);
+	if (self->steps.size() != 1 || self->optical.unet)
+		return false;
+	self->optical.unet = true;
+	return true;
+}
+
+void D3D12OnVk::FinishOptical(ID3D12GraphicsCommandList* list)
+{
+	if (list && *reinterpret_cast<void***>(list) == CommandList::VTable())
+		As<CommandList>(list)->FlushOptical();
+}
+
+void D3D12OnVk::Capture(const Shot& shot, uint32_t slot, uint32_t slots, const std::filesystem::path& folder)
+{
+	auto& c = capture;
+	if (!c.items.empty() && !shot.number && ++c.age >= FrameCapture::Wait)
+	{
+		c.Write(folder);
+		c.Clear();
+	}
+	c.shot = shot, c.slot = slot, c.slots = slots;
+	c.dispatch = 0, c.warped = false;
+	capturing = shot.number != 0;
+}
+
+bool D3D12OnVk::CapturePending()
+{
+	return !capture.items.empty();
 }

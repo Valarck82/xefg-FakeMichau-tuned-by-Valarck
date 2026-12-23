@@ -1,10 +1,13 @@
 // GPU time of the dll's evaluations per real frame, for the OptiScaler tab
 #pragma once
 
+#include "D3D12OnVk.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <filesystem>
 
 namespace Timing
 {
@@ -28,6 +31,22 @@ namespace Timing
 	};
 
 	Times Get();
+
+	// Debug's "Measure and save frames" (TunedMeasure.inl)
+	void StartMeasure();
+	void StopMeasure();
+
+	struct Measure
+	{
+		bool running = false, done = false; // done: one ended since the dll was loaded
+		uint32_t percent = 0;
+	};
+
+	Measure MeasureState();
+
+	// What the frame capture saves of the current real frame, and where
+	D3D12OnVk::Shot CurrentShot();
+	const std::filesystem::path& MeasureFolder();
 } // namespace Timing
 
 // Times what is recorded into the game's command list between Begin and End with timestamp queries, and hands the
