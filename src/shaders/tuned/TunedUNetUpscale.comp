@@ -1,0 +1,36 @@
+// valarck: the fusion U-Net at a reduced resolution, its output. The last layer's tensor (srcW x srcH, one 16-channel
+// block of bytes 0 .. 127, rows of srcWP pixels, a pixel at (y + 1) * srcWP + x + 1) -> XeFG's output texture (W x H),
+// bilinear, edges clamped. XeFG's composition (6108B) then reads it as it reads the U-Net's own: its 1x1 conv is linear,
+// so this interpolates the logits of each subpixel between neighbouring texels. Root signature of a U-Net conv writing
+// XeFG's texture (binding N: root parameter N, 2 .. 5 unused). Dispatch: (ceil(W / 8), ceil(H / 8), 1).
+// A group is 64 invocations in one row that cover an 8 x 8 tile, the same pixels and lanes as an 8 x 8 group
+// would. The dll's own kernels require full subgroups of 32, and Vulkan wants a group's X to be a multiple of that
+// (VUID-VkPipelineShaderStageCreateInfo-pNext-02757).
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Constants { uint W, H, srcW, srcH, srcWP, srcHB; };
+layout(set = 0, binding = 1) readonly buffer SrcBuffer { uvec4 Src[]; };
+layout(set = 0, binding = 6, rgba32ui) uniform writeonly uimage2D Dst; // XeFG's own view
+
+uvec4 At(ivec2 p) { return Src[uint(p.y + 1) * srcWP + uint(p.x + 1)]; }
+
+void main()
+{
+	const uvec2 p = gl_WorkGroupID.xy * 8u + uvec2(gl_LocalInvocationIndex & 7u, gl_LocalInvocationIndex >> 3u);
+	if (p.x >= W || p.y >= H)
+		return;
+	const vec2 f = (vec2(p) + 0.5) * vec2(srcW, srcH) / vec2(W, H) - 0.5;
+	const vec2 fl = floor(f), t = f - fl;
+	const ivec2 last = ivec2(srcW, srcH) - 1;
+	const ivec2 p0 = clamp(ivec2(fl), ivec2(0), last), p1 = clamp(ivec2(fl) + 1, ivec2(0), last);
+	const uvec4 s00 = At(p0), s10 = At(ivec2(p1.x, p0.y)), s01 = At(ivec2(p0.x, p1.y)), s11 = At(p1);
+	const vec4 w = vec4((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+	uvec4 o;
+	[[unroll]] for (uint k = 0; k < 4; k++)
+		o[k] = packUnorm4x8(w.x * unpackUnorm4x8(s00[k]) + w.y * unpackUnorm4x8(s10[k]) + w.z * unpackUnorm4x8(s01[k]) +
+			w.w * unpackUnorm4x8(s11[k]));
+	imageStore(Dst, ivec2(p), o);
+}

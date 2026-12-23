@@ -1,0 +1,11 @@
+#version 460
+// Zeros in the motion vector splat (TunedNative.inl): where TunedSplat.comp's is larger than XeFG's, which only clears its own, or in all
+// of it, for XeFG's to run after TunedSplat.comp did. The Vulkan path fills the buffer
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Constants { uint first, count; } pc; // of splat's elements
+layout(set = 0, binding = 2) buffer Splat { uvec4 splat[]; };
+void main()
+{
+    const uint id = gl_GlobalInvocationID.y * 32768u * 64u + gl_GlobalInvocationID.x;
+    if (id < pc.count) splat[pc.first + id] = uvec4(0u);
+}

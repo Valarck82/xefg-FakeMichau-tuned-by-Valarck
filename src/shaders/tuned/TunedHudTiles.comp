@@ -1,0 +1,61 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// "Cleaner UI": how each tile of 16 x 16 pixels, a group of the compositions, is made in a generated frame (TunedHudLists.glsl). Without
+// interface in it, or where its warps read from, by the composition that there is without this option. With some, by the mask, or by the
+// layer (TunedCompositionQuads.comp with LAYER) if the interface of one of those tiles is told apart from the scene. A thread per tile
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as TunedHud.comp's
+} pc;
+layout(set = 0, binding = 11) uniform texture2D ways; // TunedHudLayer.comp's
+layout(set = 0, binding = 15) uniform texture2D tiles;
+layout(set = 0, binding = 17) readonly buffer Flow { uint flow[]; };
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 27) uniform utexture2D map0; // the motion map's, the vectors that the warps go by
+layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
+#define WRITES
+#include "TunedHudLists.glsl"
+
+const float Tile = 16.0;
+const vec2 Around[5] = vec2[](vec2(0.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
+
+// Whether one of the four tiles that this one touches when it's moved to p has interface, a half, and it's told apart from the scene, 1
+float touches(vec2 p, bool moves)
+{
+    const bool told = moves && any(greaterThan(textureGather(sampler2D(ways, bilinear), p / (Tile * vec2(textureSize(ways, 0))), 0), vec4(0.5)));
+    const vec4 found = textureGather(sampler2D(tiles, bilinear), p / (Tile * vec2(textureSize(tiles, 0))), 0);
+    return told ? 1.0 : 0.5 * float(any(lessThan(abs(found - float(pc.flowLast.w & 255u) / 255.0), vec4(0.001))));
+}
+
+void main()
+{
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, tilesOf()))) return;
+    const vec2 p = (vec2(gl_GlobalInvocationID.xy) + 0.5) * Tile;
+    // Nothing is told apart from a scene that doesn't move, nor has to be
+    bool moves = false;
+    for (int i = 0; i < 5; i++)
+    {
+        const ivec2 cell = clamp(ivec2((p + Around[i] * Tile) * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1;
+        const vec2 move = unpackHalf2x16(texelFetch(map0, cell, 0).x) * pc.cells.zw * (1.0 + pc.flowStep.w);
+        moves = moves || dot(move, move) > 4.0;
+    }
+    // Its own, and a bit of the ones around: the mask is read with a filter
+    float found = max(touches(p - 1.0, moves), touches(p + 1.0, moves));
+    // By the motion and the optical flow of what is in it and next to it
+    for (int i = 0; i < 5 && found < 0.75; i++)
+    {
+        const ivec2 cell = clamp(ivec2((p + Around[i] * Tile) * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1;
+        const vec2 move = unpackHalf2x16(texelFetch(map0, cell, 0).x) * pc.cells.zw;
+        const uvec2 at = min(uvec2(max(p + Around[i] * Tile, vec2(0.0)) * pc.flowStep.xy), pc.flowLast.xy);
+        const uint from = (pc.flowLast.z * at.y + at.x) * 2u;
+        found = max(found, max(max(touches(p + move * pc.flowStep.w, moves), touches(p - move, moves)),
+            max(touches(p + pc.flowStep.z * unpackHalf2x16(flow[from]), moves), touches(p + pc.flowStep.z * unpackHalf2x16(flow[from + 1u]), moves))));
+    }
+    if (found > 0.75) addTile(LayerTiles, gl_GlobalInvocationID.xy);
+    else if (found > 0.25) addTile(MaskTiles, gl_GlobalInvocationID.xy);
+    else addTile(PlainTiles, gl_GlobalInvocationID.xy);
+}

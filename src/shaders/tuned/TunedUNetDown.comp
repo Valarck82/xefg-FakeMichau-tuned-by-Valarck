@@ -1,0 +1,72 @@
+// valarck: the fusion U-Net at a reduced resolution, its input. XeFG's input texture (W x H, 16 channels, bytes
+// 0 .. 127 as 42068B writes them) -> one or two of the port's tensors of dstW x dstH (one 16-channel block, rows of WP pixels,
+// HB rows, a pixel at (y + 1) * WP + x + 1):
+//   In, read by layer 0 as XeFG's 47728 reads the texture: each dword + 0x80808080, the halo 0x80808080 (its out of
+//   bounds), so PortUNetConvDot.comp with IN_TEX 0 gives what IN_TEX 1 would on the smaller texture;
+//   Skip, read by the last up layer as it reads the texture (as it is, halo 0).
+// Each pixel is the area average of the texels it covers. Root signature of PortUNetUpTexCoop (binding N: root parameter
+// N, 3 unused). Dispatch: (ceil(WP / 8), ceil(HB / 8), 1).
+// ONE_BUFFER stores only In. The matching final layer subtracts the bias on load (per uint, modulo 2^32).
+// A group makes 8 x 8 pixels (lanes row-major, as TunedUNetUpscale.comp), and a pixel loads its 3 x 3 texels in
+// uniform control flow, all before the sums, instead of each behind its own weight test. A texel outside [a, b) weighs
+// exactly 0 and adds exactly 0, in the same order, so the result is the one of the per-texel test.
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Constants { uint W, H, dstW, dstH, WP, HB; };
+layout(set = 0, binding = 1) writeonly buffer InBuffer { uvec4 In[]; };
+#if !ONE_BUFFER
+layout(set = 0, binding = 2) writeonly buffer SkipBuffer { uvec4 Skip[]; };
+#endif
+layout(set = 0, binding = 4) uniform utexture2D Src; // XeFG's own view
+
+void main()
+{
+	const uvec2 p = gl_WorkGroupID.xy * 8u + uvec2(gl_LocalInvocationIndex & 7u, gl_LocalInvocationIndex >> 3u);
+	if (p.x >= WP || p.y >= HB)
+		return;
+	const uint i = p.y * WP + p.x;
+	const int x = int(p.x) - 1, y = int(p.y) - 1;
+	if (x < 0 || y < 0 || x >= int(dstW) || y >= int(dstH))
+	{
+		In[i] = uvec4(0x80808080u);
+#if !ONE_BUFFER
+		Skip[i] = uvec4(0u);
+#endif
+		return;
+	}
+
+	// The texels under [a, b), at most 3 per axis (scale up to 2)
+	const vec2 scale = vec2(W, H) / vec2(dstW, dstH);
+	const vec2 a = vec2(x, y) * scale, b = a + scale;
+	const ivec2 first = ivec2(floor(a)), last = ivec2(W, H) - 1;
+	uvec4 t[3][3];
+	[[unroll]] for (int dy = 0; dy < 3; dy++)
+		[[unroll]] for (int dx = 0; dx < 3; dx++)
+			t[dy][dx] = texelFetch(Src, clamp(first + ivec2(dx, dy), ivec2(0), last), 0);
+
+	vec4 sum[4] = { vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0) };
+	float total = 0.0;
+	[[unroll]] for (int dy = 0; dy < 3; dy++)
+	{
+		const float wy = max(0.0, min(b.y, float(first.y + dy + 1)) - max(a.y, float(first.y + dy)));
+		[[unroll]] for (int dx = 0; dx < 3; dx++)
+		{
+			const float w = wy * max(0.0, min(b.x, float(first.x + dx + 1)) - max(a.x, float(first.x + dx)));
+			[[unroll]] for (uint k = 0; k < 4; k++)
+				sum[k] += w * unpackUnorm4x8(t[dy][dx][k]);
+			total += w;
+		}
+	}
+
+	uvec4 o;
+	[[unroll]] for (uint k = 0; k < 4; k++)
+		o[k] = packUnorm4x8(sum[k] / total);
+#if !ONE_BUFFER
+	Skip[i] = o;
+#endif
+	In[i] = o + 0x80808080u;
+}
