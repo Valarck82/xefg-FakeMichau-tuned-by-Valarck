@@ -1,0 +1,71 @@
+# Builds the dll on every push. When CHANGELOG.md's first entry has no release yet, publishes it as one, with that entry as
+# its notes. The zip holds OptiScaler's custom\dlssg-to-xefg\dlssg layout, so it extracts straight into the OptiScaler folder
+name: Build
+
+on:
+  push:
+    branches: [valarck]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      # The only ones of dxil-spirv's submodules its C API needs
+      - name: dxil-spirv dependencies
+        run: git -C third_party/dxil-spirv submodule update --init third_party/spirv-headers subprojects/dxbc-spirv
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build
+        run: msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $plugin = "package\custom\dlssg-to-xefg"
+          New-Item -ItemType Directory -Force "$plugin\dlssg" | Out-Null
+          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll "$plugin\dlssg"
+          Copy-Item LICENSE $plugin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dlssg-to-xefg-tuned-by-valarck
+          path: package
+
+      - name: Create the D3D12 kernels on Windows' D3D12
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc src\shaders\tuned\check_native.cpp d3d12.lib dxgi.lib"
+          if ($LASTEXITCODE) { exit 1 }
+          .\check_native.exe
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Release
+        if: github.ref == 'refs/heads/valarck'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $entry = ((Get-Content CHANGELOG.md -Raw) -split '(?m)^## ')[1]
+          $heading, $notes = $entry -split "\r?\n", 2
+          if ($heading -notmatch '^(v\d+) \(build (\d+)\)') { throw "CHANGELOG.md's first entry: $heading" }
+          $version, $build = $Matches[1], $Matches[2]
+          if (-not (Select-String -Path src\Plugin.cpp -SimpleMatch "Delta FG build {}`", $build)")) { throw "src\Plugin.cpp isn't build $build" }
+          $published = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name'
+          if ($LASTEXITCODE) { exit 1 }
+          if ($published -contains $version) { "$version is already published"; exit 0 }
+          $zip = "dlssg-to-xefg.tuned-by-valarck.$version.zip"
+          Compress-Archive -Path package\custom -DestinationPath $zip
+          "$($notes.Trim())`n`nBuild $build, from the source at $env:GITHUB_SHA. GPLv3." | Set-Content notes.md
+          gh release create $version $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "dlssg-to-xefg by FakeMichau (tuned by valarck) $version" --notes-file notes.md --latest
+          exit $LASTEXITCODE

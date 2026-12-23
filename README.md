@@ -1,4 +1,35 @@
-# dlssg-to-xefg
+# dlssg-to-xefg by FakeMichau (tuned by valarck)
+
+A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
+build 25, with more speed-ups and a cleaner UI in the generated frames. The original
+does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
+
+## [⬇ Download the latest build](../../releases/latest)
+
+[All the builds](../../releases) · [What changed in each one](CHANGELOG.md)
+
+## What this fork adds
+
+Everything here is off by default: until you turn something on, it does what the original does. **Apply recommended** in
+the menu turns on the speed-ups that preserve image quality.
+
+| Option | What it does |
+|---|---|
+| **Rewritten warp** and **Optical warp in composition** | XeFG's warp, its heaviest pass after the U-Net, with about half the math and without storing its images. A few pixels change by 1/1023, on hard edges by up to 4/1023 |
+| **Faster networks** | Parts of XeFG's networks rewritten for RDNA 2. Same image |
+| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame. Same image |
+| **Skip unneeded waits** | Passes that don't depend on each other run at the same time. Same image. Vulkan only |
+| **Direct output**, **Optimize MFG copies** | Fewer copies of the generated frames. Same image |
+| **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves |
+| **Reuse** of the flow nets and the U-Net, **U-Net resolution**, **Reduced MVs and depth** | More speed for some image quality. Not part of *Apply recommended* |
+
+The menu only shows what your GPU and mode can use. If a driver can't create the shaders of an option, that option is
+left out and the menu and the log say so.
+
+It's developed and tested on an RX 6700M (RDNA 2) on Linux. The other GPUs run the same passes, but
+have been tested far less, so logs from them are welcome.
+
+## The original
 
 Lets games with DLSS Frame Generation use Intel's XeSS Frame Generation (XeFG) instead, so you get frame generation
 on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https://github.com/Nukem9/dlssg-to-fsr3).
@@ -21,8 +52,9 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 
 You need [OptiScaler](https://github.com/optiscaler/OptiScaler).
 
-1. Download the zip from the latest release.
-2. Extract it into your OptiScaler folder (the one with `OptiScaler.ini`). It adds a `custom` folder.
+1. Download the zip from this fork's [latest release](../../releases/latest).
+2. Extract it into your OptiScaler folder (the one with `OptiScaler.ini`). It adds a `custom` folder. It takes the
+   same place as the original dlssg-to-xefg, so it replaces it if you had it.
 3. The OptiScaler folder also needs `libxess_fg.dll` from XeFG 1.3.1 or 1.3.4, unless the game already comes with
    one.
 4. Start the game, open the OptiScaler menu and set up frame generation in one of these two ways:
@@ -42,7 +74,7 @@ You need [OptiScaler](https://github.com/optiscaler/OptiScaler).
 
 5. Click **Save Settings** and restart the game.
 
-After that you'll find a **dlssg-to-xefg** tab under Plugins in the OptiScaler menu.
+After that you'll find this version's tab under Plugins in the OptiScaler menu.
 
 ## Settings
 
@@ -52,8 +84,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   products on both. Leave it on Auto.
 - **Share flow nets between fake frames** (on): faster at 3x and 4x, but objects that left the screen between the two
   real frames may show artifacts. Always on at 5x, 6x and in constant fps mode.
-- **Half-res MVs and depth** (off): for games running without an upscaler, or for native AA. Around 10% faster, but edges of moving
-  things are a little less accurate.
+- **Reduced MVs and depth** (off, the original's *Half-res MVs and depth*, now under *Speed-ups*): half size without an
+  upscaler or with native AA, 80 % with an upscaler. Faster, but edges of moving things are a little less accurate.
 - **Sharper motion** (off): keeps the detail of moving textures that XeFG blurs, most visible on roads in racing games.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
@@ -74,6 +106,10 @@ Visual Studio 2026 (v145 toolset) and CMake on PATH. Clone with `--recursive` (o
 `git submodule update --init --recursive`), open `dlssg-to-xefg.sln` and build Release x64. The output lands in
 `bin\Release`.
 
+This fork's code is in the `Tuned*` files of `src` and in `src/shaders/tuned`, which has the shaders, the headers made
+from them (committed, so building the dll doesn't need a shader compiler) and the `build_*.py` scripts that make them.
+What it changes in the original's files: `git diff b9758f4 -- src`.
+
 ## License
 
-GPLv3, see [LICENSE](LICENSE).
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 25 by Valarck in December 2026.
