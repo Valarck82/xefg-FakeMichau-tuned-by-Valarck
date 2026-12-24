@@ -18,7 +18,7 @@ Everything here is off by default. **Apply recommended** in the menu turns on th
 | **Faster networks** | Parts of XeFG's networks rewritten for RDNA 2. Same image |
 | **Skip unneeded waits** | Passes that don't depend on each other run at the same time. Same image. Vulkan only |
 | **Direct output**, **Optimize MFG copies** | Fewer copies of the generated frames. Same image |
-| **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves |
+| **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves, and keeps the UI sharper. It goes by the game's HUD-less image or OptiScaler's HUDFix, and finds the UI on its own where there's neither |
 | **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Not part of *Apply recommended* |
 | **Reuse** of the flow nets and the U-Net, **U-Net resolution**, **Reduced MVs and depth** | More speed for some image quality. Not part of *Apply recommended* |
 
@@ -121,6 +121,13 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     Slightly slower.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
+- **Cleaner UI** (off): needs **UI interpolation**, **Rewritten warp** and **Optical warp in composition** on, and
+  model `18`. The menu says below it how it finds the UI:
+  - `Using HUDless from ...`: by the image without UI that the game gives. It gives the best result.
+  - `Using HUDfix`: by the one that OptiScaler's **HUDFix** takes when **FG Input** is `OptiFG (Upscaler)`. If the menu says that
+    it has the UI in it, try a lower **Limit** next to HUDFix. If it says that it looks wrong, try another one.
+  - `Checking ..., move the camera`: it can only tell whether the image is good once something moves.
+  - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own, as v11.7 did. It cleans less.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.
 
 ## Something's wrong?
