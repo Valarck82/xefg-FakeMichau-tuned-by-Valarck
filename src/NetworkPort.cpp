@@ -419,8 +419,10 @@ namespace
 		// This fork's passes on native D3D12 (TunedNative.inl)
 		bool own = false;         // they can take the warp and the composition
 		uint64_t uiPair = 0;      // the pair of real frames for Cleaner UI, 0: off
+		ID3D12Resource* uiBare[2]{}; // and the two without interface (OwnPasses)
 		Native* native = nullptr; // set from the warp they took to its composition
 		bool nativeHud = false;   // with Cleaner UI's passes
+		bool nativeBare = false;  // the ones by the game's image without interface
 		Capture ownSplat;         // XeFG's motion vector splat, when theirs ran instead (Faster splat)
 		// XeFG's barriers right after the two, and the one of them that the next ones are after
 		std::vector<D3D12_RESOURCE_BARRIER> stemBarriers, splatBarriers, *after = nullptr;
@@ -4268,6 +4270,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	r.slot = pair.index, r.slots = (std::max)(pair.count, 1u);
 	r.sharp = sharp;
 	r.own = own.on, r.uiPair = own.on ? own.uiPair : 0;
+	r.uiBare[0] = own.uiBare[0], r.uiBare[1] = own.uiBare[1];
 	recording = &r;
 	Profile::Begin(list);
 

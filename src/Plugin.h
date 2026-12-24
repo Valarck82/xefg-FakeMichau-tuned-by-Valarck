@@ -2,6 +2,7 @@
 // is in OptiScaler's custom\<name>\dlssg, without OptiScaler the defaults are used
 #pragma once
 
+#include "TunedMap.h"
 #include "WaveMatrix.h"
 
 #include <atomic>
@@ -128,7 +129,10 @@ namespace Plugin
 		// with the scene nor a moved one where it is. Changes the image. With opticalCompose and fastWarp. Ini key CleanUi, off by
 		// default and left out of the presets
 		std::atomic_bool cleanUi = false;
-		std::atomic_bool cleanUiActive = false; // Last composition, not persisted
+		// Last composition, not persisted. 1: the interface found in the two real frames, 2: by the game's HUDless image
+		// (shaders/tuned/TunedHudBare.comp), which it takes on its own wherever there's one that is of use, 3: by it, but nothing has moved yet
+		// to tell whether it's right
+		std::atomic<int32_t> cleanUiActive = 0;
 	};
 
 	inline Options options;
@@ -165,6 +169,15 @@ namespace Plugin
 	inline std::atomic_bool halfInputsUsable = false;
 	// The game gave a HUDless color with its last real frame
 	inline std::atomic_bool hudlessProvided = false;
+	// And where from, as people know it. OptiScaler: by one of its inputs, but it can't be told which
+	enum class HudlessFrom { OptiScaler, Nvngx, Streamline, HudFix, FsrFg, XeFg };
+	inline std::atomic<HudlessFrom> hudlessFrom = HudlessFrom::OptiScaler;
+	// The input that OptiScaler started with, by its settings
+	inline std::atomic<HudlessFrom> optiInput = HudlessFrom::OptiScaler;
+	const char* HudlessName();
+	// Of what moves, how much differs from it, in %, the last time that it was looked at. -1: it wasn't yet
+	inline std::atomic<int32_t> hudlessShare = -1;
+	inline std::atomic_bool hudlessOther = false; // and that is as in another frame
 	// The game's device is vkd3d-proton's and Options::vkd3dVulkan decides where XeFG runs
 	inline std::atomic_bool vkd3dVulkanAvailable = false;
 	// and its Vulkan device runs the CUDA kernels, which XeFG moves there for while they are the pick or Auto's
@@ -212,4 +225,11 @@ namespace Plugin
 
 	// Once per pair of real frames with Cleaner UI: whether it had what it learnt with the pair before. If it goes on without, it's logged
 	void CleanUiPair(bool remembered);
+
+	// Cleaner UI starts to go by the game's HUDless image, or stops because the image can't be one: share is how much of the screen has been
+	// different from the shown one, in %
+	void CleanUiImage(const TunedMap::BareWatch& watch);
+
+	// What Cleaner UI went by in a composition (Options::cleanUiActive), which the log tells whenever it changes for good
+	void CleanUiRuns(int32_t active);
 } // namespace Plugin

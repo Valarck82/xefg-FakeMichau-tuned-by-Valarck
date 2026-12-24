@@ -29,6 +29,11 @@ constexpr uint8_t NativeWrite = 128;
 constexpr uint32_t NativeMapsAt = 0, NativeCompositionAt = 2, NativeMaskAt = 16, NativeTilesAt = 26, NativeGrowAt = 34, NativeNearAt = 46,
 	NativeLayerAt = 54, NativeDescriptors = 70;
 constexpr uint32_t NativeSets = 4; // of them in a heap: new images take the next one, the GPU may still be using the ones before
+// And after all of those, the ones of Cleaner UI by the game's image without interface: that image is another one with each pair of real
+// frames, so each takes the next set, which no pair that the GPU still has to run is using
+constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 16, NativeBareSpreadAt = 24,
+	NativeBareTilesAt = 28, NativeBareDescriptors = 35, NativeBareSets = 8;
+constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
 enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, NativeLists };
@@ -63,6 +68,17 @@ struct Native
 	uint64_t hudPair = 0;
 	uint32_t hudCurrent = 0;
 	bool hudRemembered = false; // the last pair went on from the one before
+	// And where the game gives an image without interface: the tiles where it differs from the shown one, of this pair and the one before,
+	// what TunedHudBare.comp has counted, where the CPU reads it, and whether the image is of any use
+	// And for the interface that goes from one place to another (shaders/tuned/TunedHudSway.comp), the interface of those two pairs in small, and
+	// how far each tile's went
+	NativeImage bareTiles[2], smalls[2], sways[2];
+	ComPtr<ID3D12Resource> bareCounts;
+	const uint32_t* bareCounted = nullptr;
+	uint32_t tilesX = 0, tilesY = 0; // of those and of the lists
+	uint32_t bareCurrent = 0, bareSet = 0;
+	uint64_t barePair = 0, watchedPair = 0;
+	TunedMap::BareWatch bareWatch;
 	// The warp whose last composition was one that the kernels do, and that composition's HUD mode and debug squares
 	ID3D12PipelineState* matched = nullptr;
 	uint32_t uiMode = 0, debug = 0;
@@ -78,6 +94,8 @@ struct Native
 	// Sharper motion's do add it, from the game's image without interface
 	bool Hudless() const { return uiMode == TunedMap::AddedInterface && !debug; }
 	bool Sharpens() const { return Quads() || Hudless(); }
+	// This pair's descriptors of the ones for the game's image, counted from the set in use as the others are
+	uint32_t BareAt(uint32_t at) const { return NativeDescriptors * (NativeSets - set) + NativeBareDescriptors * bareSet + at; }
 };
 
 // By reference in a Recording: never moves. With lock held
@@ -87,9 +105,9 @@ auto& natives = *new std::vector<std::unique_ptr<Native>>;
 // kind of composition is only needed for itself: Quads, by pixels where UI interpolation is off, and Sharper motion's with it on and off. So
 // are Cleaner UI's compositions, with Sharper motion and without
 enum NativeOption : uint32_t { OwnWarps = 1, OwnSplat = 2, OwnSharper = 4, OwnCleanUi = 8, OwnQuads = 16, OwnPixels = 32, OwnSharperHudless = 64,
-	OwnCleanUiSharper = 128, OwnCleanUiQuads = 256 };
+	OwnCleanUiSharper = 128, OwnCleanUiQuads = 256, OwnCleanUiBare = 512 };
 
-// What of it leaves Cleaner UI off
+// What of it leaves Cleaner UI off. Without OwnCleanUiBare, it finds the interface on its own
 constexpr uint32_t CleanUiNeeds(bool sharp) { return OwnCleanUi | (sharp ? OwnCleanUiSharper : OwnCleanUiQuads); }
 
 // What of it leaves XeFG's warp and composition running, by the composition that the last evaluation had
@@ -139,6 +157,11 @@ const char* NativeKernelFailed(const uint8_t* blob)
 	{
 		port.nativeFailed |= OwnCleanUiQuads;
 		return "Cleaner UI while Sharper motion is off";
+	}
+	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeHudTilesBare, &NativeQuadsBare, &NativeQuadsSway }))
+	{
+		port.nativeFailed |= OwnCleanUiBare;
+		return "Cleaner UI by the game's HUDless image";
 	}
 	if (among({ &NativeHudMask, &NativeHudTiles, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeQuadsLayer }))
 	{
@@ -215,8 +238,14 @@ bool CreateNativeImage(NativeImage& image, uint32_t width, uint32_t height, DXGI
 	return true;
 }
 
-// The lists' buffer: how each one starts, a uint per tile for each and for the pairs' stamps, and two rows more. The start, and what a
-// dispatch by a list takes, are of any size
+// Where TunedHudBare.comp's counts are in the lists' buffer: after how each one starts, a uint per tile for each and for the pairs' stamps,
+// and two rows more
+constexpr uint64_t NativeCountsAt(uint32_t tilesX, uint32_t tilesY)
+{
+	return NativeLists * sizeof(NativeListStart) + (uint64_t(tilesX) * tilesY * (NativeLists + 1) + tilesX * 2) * 4;
+}
+
+// The lists' buffer, and where the CPU reads the counts. The start, and what a dispatch by a list takes, are of any size
 bool CreateNativeLists(Native& native, uint32_t tilesX, uint32_t tilesY)
 {
 	if (!native.listsStart)
@@ -239,7 +268,14 @@ bool CreateNativeLists(Native& native, uint32_t tilesX, uint32_t tilesY)
 	}
 	if (native.lists.texture)
 		port.retired.push_back(std::move(native.lists.texture));
-	native.lists = { CreateBuffer(NativeLists * sizeof(NativeListStart) + (uint64_t(tilesX) * tilesY * (NativeLists + 1) + tilesX * 2 + 4) * 4) };
+	native.lists = { CreateBuffer(NativeCountsAt(tilesX, tilesY) + TunedMap::BareWatch::Counts * 4) };
+	if (!native.bareCounts)
+	{
+		void* mapped = nullptr;
+		if (!(native.bareCounts = CreateBuffer(256, D3D12_HEAP_TYPE_READBACK)) || FAILED(native.bareCounts->Map(0, nullptr, &mapped)))
+			return false;
+		native.bareCounted = static_cast<const uint32_t*>(mapped); // for as long as the buffer
+	}
 	return native.lists.texture != nullptr;
 }
 
@@ -278,8 +314,9 @@ void WriteNativeViews(const Native& native, uint32_t at, const NativeKernel& ker
 	}
 }
 
-// The images for an evaluation, created where there are none of its size. hud: Cleaner UI's too, false if there's no memory for them
-bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint32_t width, uint32_t height, bool& hud)
+// The images for an evaluation, created where there are none of its size. hud: Cleaner UI's too, false if there's no memory for them. bare:
+// it goes by the game's image without interface, which takes only the tiles and the lists
+bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint32_t width, uint32_t height, bool& hud, bool bare)
 {
 	bool changed = false;
 	if (native.mapWidth < cellsX || native.mapHeight < cellsY)
@@ -294,36 +331,48 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 		changed = true;
 	}
 	hud = hud && !native.hudFailed;
-	if (hud && (native.hudWidth != width || native.hudHeight != height))
+	const bool wanted = hud;
+	std::vector<NativeImage*> made;
+	// A texel for every pixels x pixels of the output
+	const auto create = [&](NativeImage& image, uint32_t pixels, DXGI_FORMAT format)
 	{
-		// A texel for every pixels x pixels of the output
-		std::vector<NativeImage*> made;
-		const auto create = [&](NativeImage& image, uint32_t pixels, DXGI_FORMAT format)
-		{
-			made.push_back(&image);
-			return CreateNativeImage(image, TunedMap::Groups(width, pixels), TunedMap::Groups(height, pixels), format);
-		};
+		made.push_back(&image);
+		return CreateNativeImage(image, TunedMap::Groups(width, pixels), TunedMap::Groups(height, pixels), format);
+	};
+	if (const uint32_t tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
+		hud && (native.tilesX != tilesX || native.tilesY != tilesY))
+	{
+		native.hudFailed = !CreateNativeLists(native, tilesX, tilesY);
+		for (uint32_t i = 0; i < 2; i++)
+			native.hudFailed = native.hudFailed || !create(native.bareTiles[i], 16, DXGI_FORMAT_R8G8_UNORM) ||
+				!create(native.smalls[i], 4, DXGI_FORMAT_R8_UNORM) || !create(native.sways[i], 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
+		native.tilesX = tilesX, native.tilesY = tilesY;
+		native.hudPair = native.barePair = 0; // nothing in them yet
+		changed = true;
+	}
+	if (hud && !bare && !native.hudFailed && (native.hudWidth != width || native.hudHeight != height))
+	{
 		for (uint32_t i = 0; i < 2; i++)
 			native.hudFailed = native.hudFailed || !create(native.masks[i], 2, DXGI_FORMAT_R8G8_UNORM) ||
 				!create(native.wides[i], 4, DXGI_FORMAT_R8G8_UNORM) || !create(native.ways[i], 16, DXGI_FORMAT_R8G8_UNORM) ||
 				!create(native.layers[i], 1, DXGI_FORMAT_R16G16B16A16_FLOAT);
-		native.hudFailed = native.hudFailed || !create(native.scenes, 1, DXGI_FORMAT_R32_UINT) || !create(native.tiles, 16, DXGI_FORMAT_R8_UNORM) ||
-			!CreateNativeLists(native, TunedMap::Groups(width, 16), TunedMap::Groups(height, 16));
+		native.hudFailed = native.hudFailed || !create(native.scenes, 1, DXGI_FORMAT_R32_UINT) || !create(native.tiles, 16, DXGI_FORMAT_R8_UNORM);
 		native.hudWidth = width, native.hudHeight = height;
 		native.hudPair = 0; // nothing in them yet
-		if (native.hudFailed)
-		{
-			Log::Warn("Cleaner UI: no memory for its images");
-			hud = false;
-			// Nor for the ones that there was, which the GPU hasn't used. The ones of the size before that are left may be in use
-			for (auto* image : made)
-				image->texture.Reset();
-			for (auto* image : { &native.masks[0], &native.masks[1], &native.wides[0], &native.wides[1], &native.ways[0], &native.ways[1],
-				&native.layers[0], &native.layers[1], &native.scenes, &native.tiles, &native.lists })
-				if (image->texture)
-					port.retired.push_back(std::move(image->texture));
-		}
 		changed = true;
+	}
+	if (wanted && native.hudFailed)
+	{
+		Log::Warn("Cleaner UI: no memory for its images");
+		hud = false;
+		// Nor for the ones that there was, which the GPU hasn't used. The ones of the size before that are left may be in use
+		for (auto* image : made)
+			image->texture.Reset();
+		for (auto* image : { &native.masks[0], &native.masks[1], &native.wides[0], &native.wides[1], &native.ways[0], &native.ways[1],
+			&native.layers[0], &native.layers[1], &native.scenes, &native.tiles, &native.lists, &native.bareTiles[0], &native.bareTiles[1],
+			&native.smalls[0], &native.smalls[1], &native.sways[0], &native.sways[1] })
+			if (image->texture)
+				port.retired.push_back(std::move(image->texture));
 	}
 	if (!changed)
 		return true;
@@ -377,6 +426,40 @@ void NativeAccess(ID3D12GraphicsCommandList* list, std::initializer_list<NativeI
 		to(*image, true);
 	if (!barriers.empty())
 		barrier(list, UINT(barriers.size()), barriers.data());
+}
+
+// Cleaner UI by the game's image without interface, for a pair of real frames: its descriptors, in the next set of them
+void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
+{
+	native.bareSet = (native.bareSet + 1) % NativeBareSets;
+	const NativeImage older{ frames[0], frames[0]->GetDesc().Format }, newer{ frames[1], frames[1]->GetDesc().Format };
+	const auto *maps = native.maps, *tiles = native.bareTiles, *smalls = native.smalls, *sways = native.sways, *lists = &native.lists;
+	const uint32_t i = native.bareCurrent, o = i ^ 1;
+	WriteNativeViews(native, native.BareAt(NativeBareCompositionAt), NativeQuadsSway, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists },
+		{ 3, &older }, { 4, &newer }, { 13, &sways[0] } });
+	WriteNativeViews(native, native.BareAt(NativeBareFindAt), NativeHudBare, { { 3, &older }, { 4, &newer }, { 11, &tiles[o] },
+		{ 14, &tiles[i] }, { 16, &smalls[i] }, { 32, lists } });
+	WriteNativeViews(native, native.BareAt(NativeBareCoarseAt), NativeSwayCoarse, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 14, &sways[0] },
+		{ 32, lists } });
+	WriteNativeViews(native, native.BareAt(NativeBareFineAt), NativeSwayFine, { { 3, &older }, { 4, &newer }, { 8, &smalls[o] },
+		{ 9, &smalls[i] }, { 13, &sways[0] }, { 14, &sways[1] }, { 15, &tiles[i] }, { 32, lists } });
+	WriteNativeViews(native, native.BareAt(NativeBareSpreadAt), NativeSwaySpread, { { 13, &sways[1] }, { 14, &sways[0] }, { 15, &tiles[i] },
+		{ 32, lists } });
+	WriteNativeViews(native, native.BareAt(NativeBareTilesAt), NativeHudTilesBare, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 13, &sways[0] },
+		{ 15, &tiles[i] }, { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists } });
+}
+
+// What TunedHudBare.comp has counted, to where the CPU reads it. The lists are left as they were
+void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
+{
+	D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
+	b.Transition = { native.lists.texture.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+		native.lists.read ? native.lists.ReadState() : D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
+	barrier(list, 1, &b);
+	list->CopyBufferRegion(native.bareCounts.Get(), 0, native.lists.texture.Get(), NativeCountsAt(native.tilesX, native.tilesY),
+		TunedMap::BareWatch::Counts * 4);
+	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	barrier(list, 1, &b);
 }
 
 // The lists without tiles, to be written
@@ -586,6 +669,27 @@ bool RecordNativeStem(Recording& r)
 		hud = Ready(device.Get(), { NativeHudMask.blob, NativeHudGrow.blob, NativeHudNear.blob, NativeHudLayer.blob, NativeHudTiles.blob,
 			NativeQuadsLayer.blob, NativePlain(r.sharp, full, columns).blob, (r.sharp ? NativeSharper(full, columns, true, false) : NativeQuadsHud).blob }) &&
 			!port.failed;
+	// By the game's image without interface, or only a look at it if it hasn't been of use
+	const auto whole = [&](ID3D12Resource* image)
+	{
+		const auto desc = image->GetDesc();
+		return desc.Width == w[38] && desc.Height == w[39];
+	};
+	bool bare = hud && r.uiBare[0] && whole(r.uiBare[0]) && whole(r.uiBare[1]) && !(port.nativeFailed & OwnCleanUiBare);
+	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
+		NativeHudTilesBare.blob, NativeQuadsBare.blob, NativeQuadsSway.blob }))
+		hud = bare = false; // while they're created, not the other way for a few pairs, whose images take a lot more memory
+	bool look = false;
+	if (bare)
+	{
+		auto& watch = native->bareWatch;
+		if (std::exchange(native->watchedPair, r.uiPair) != r.uiPair && native->bareCounted)
+		{
+			if (watch.Pair(native->bareCounted, native->tilesX * native->tilesY))
+				Plugin::CleanUiImage(watch);
+		}
+		bare = watch.use, look = watch.look;
+	}
 
 	const NativeHandles sources = NativeSources(stem);
 	const NativeHandles mapHandles{ { 4, Descriptor(stem, Srv, 4) }, { 5, Descriptor(stem, Srv, full ? 4 : 5) }, { 8, Descriptor(stem, Srv, 8) } };
@@ -595,16 +699,17 @@ bool RecordNativeStem(Recording& r)
 		{ 43, Descriptor(stem, Cbv, 4) } };
 	const auto missing = [](const NativeHandles& handles) { return std::ranges::any_of(handles, [](const auto& h) { return !h.second.ptr; }); };
 	const uint32_t width = w[38], height = w[39], cellsX = w[12] + 2, cellsY = w[13] + 2;
-	if (sources.empty() || missing(mapHandles) || missing(warpHandles) || !PrepareNativeImages(*native, cellsX, cellsY, width, height, hud))
+	if (sources.empty() || missing(mapHandles) || missing(warpHandles) || !PrepareNativeImages(*native, cellsX, cellsY, width, height, hud, bare))
 	{
 		native->failed = true;
 		Log::Warn("Rewritten warp: XeFG's passes weren't as expected, or no memory for the motion map. XeFG's own run");
 		return false;
 	}
 
-	// Cleaner UI's passes, as in CommandList::OpticalDispatch: the mask and the interface apart from the scene with the first generated frame
+	// Cleaner UI's passes, as in CommandList::OpticalDispatch: the tiles where the game's image without interface differs, or the mask and the interface apart from the scene with the first generated frame
 	// of a pair, and the lists of tiles with each one
-	const bool pair = hud && native->hudPair != r.uiPair;
+	bare = bare && hud, look = look && hud;
+	const bool finds = (bare || look) && native->barePair != r.uiPair, pair = hud && !bare && native->hudPair != r.uiPair;
 	uint32_t pass[TunedMap::CompositionWords]{};
 	if (hud)
 	{
@@ -619,6 +724,19 @@ bool RecordNativeStem(Recording& r)
 			Plugin::CleanUiPair(native->hudRemembered);
 			native->hudCurrent ^= 1, native->hudPair = r.uiPair;
 		}
+		if (bare && native->barePair + 1 == r.uiPair) // there are the tiles of the pair right before
+			pass[31] += 256;
+		if (finds)
+		{
+			native->bareCurrent ^= 1, native->barePair = r.uiPair;
+			WriteNativeBare(*native, r.uiBare);
+		}
+		// Which of its two counts of a pair TunedHudBare.comp writes and TunedHudTiles.comp reads: the image of its tiles' number
+		pass[0] = 2 * native->bareCurrent;
+		// Whether that one lists the tiles whose interface moves, v11.7's passes have a list there; the other counts, once per pair; and whether
+		// the image is known to be of use
+		if (bare)
+			pass[1] = 1 | (finds ? 2 : 0) | (native->bareWatch.known ? 4 : 0);
 	}
 	auto& n = *native;
 	const uint32_t i = n.hudCurrent, o = i ^ 1, tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
@@ -630,7 +748,12 @@ bool RecordNativeStem(Recording& r)
 		StartNativeLists(r.list, n);
 	if (pair)
 		NativeAccess(r.list, { &n.masks[i], &n.tiles }, { &n.masks[o], &n.layers[o] });
+	auto &bareTiles = n.bareTiles[n.bareCurrent], &bareSmall = n.smalls[n.bareCurrent];
+	if (finds)
+		NativeAccess(r.list, { &bareTiles, &bareSmall }, { &n.bareTiles[n.bareCurrent ^ 1], &n.smalls[n.bareCurrent ^ 1] });
 	RecordNative(r.list, n, mapKernel, w, mapHandles, NativeMapsAt, TunedMap::Groups(cellsX, 16), TunedMap::Groups(cellsY, 16), "own motion map");
+	if (finds)
+		RecordNative(r.list, n, NativeHudBare, pass, sources, n.BareAt(NativeBareFindAt), tilesX, tilesY, "own UI by HUDless");
 	if (pair)
 	{
 		RecordNative(r.list, n, NativeHudMask, pass, sources, NativeMaskAt + 5 * i, tilesX, tilesY, "own UI mask");
@@ -638,6 +761,18 @@ bool RecordNativeStem(Recording& r)
 	}
 	else
 		NativeAccess(r.list, {}, { &n.maps[0], &n.maps[1] });
+	if (finds)
+	{
+		NativeAccess(r.list, {}, { &bareTiles, &bareSmall });
+		CopyNativeCounts(r.list, n);
+	}
+	const bool sways = finds && bare;
+	if (sways)
+	{
+		// How far the interface that moves went: the first two by the list, the third for each tile
+		NativeAccess(r.list, { &n.sways[0] }, { &n.lists });
+		RecordNative(r.list, n, NativeSwayCoarse, pass, sources, n.BareAt(NativeBareCoarseAt), TrialTiles, "own UI sway");
+	}
 	RecordNative(r.list, n, warpKernel, numbers, warpHandles, NativeCompositionAt, stem.groups[0], stem.groups[1], "own warp");
 	if (pair)
 	{
@@ -652,7 +787,22 @@ bool RecordNativeStem(Recording& r)
 		barrier(r.list, 1, &scenes);
 		RecordNative(r.list, n, NativeHudLayer, pass, sources, NativeLayerAt + 8 * i, TrialTiles, "own UI layer");
 	}
-	if (hud)
+	if (sways)
+	{
+		NativeAccess(r.list, { &n.sways[1] }, { &n.sways[0] });
+		RecordNative(r.list, n, NativeSwayFine, pass, sources, n.BareAt(NativeBareFineAt), TrialTiles, "own UI sway, fine");
+		NativeAccess(r.list, { &n.sways[0] }, { &n.sways[1] });
+		RecordNative(r.list, n, NativeSwaySpread, pass, sources, n.BareAt(NativeBareSpreadAt), TunedMap::Groups(tilesX, 8),
+			TunedMap::Groups(tilesY, 8), "own UI sway, around");
+	}
+	if (bare)
+	{
+		NativeAccess(r.list, { &n.lists }, { &n.sways[0] });
+		RecordNative(r.list, n, NativeHudTilesBare, pass, sources, n.BareAt(NativeBareTilesAt), TunedMap::Groups(tilesX, 8),
+			TunedMap::Groups(tilesY, 8), "own UI tiles");
+		NativeAccess(r.list, {}, { &n.lists });
+	}
+	else if (hud)
 	{
 		NativeAccess(r.list, { &n.lists }, { &n.layers[i], &n.ways[i] });
 		RecordNative(r.list, n, NativeHudTiles, pass, sources, NativeTilesAt + 4 * i, TunedMap::Groups(tilesX, 8), TunedMap::Groups(tilesY, 8),
@@ -661,6 +811,7 @@ bool RecordNativeStem(Recording& r)
 	}
 	r.native = native;
 	r.nativeHud = hud;
+	r.nativeBare = bare;
 	r.stemBarriers.clear();
 	r.after = &r.stemBarriers;
 	n.grid[0] = w[16], n.grid[1] = w[17], n.pixels = width * height;
@@ -713,7 +864,14 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	const auto& kernel = !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.ownSplat.shader, hud, hudless) : hud ? NativeQuadsHud : NativeQuads;
 	const uint32_t at = NativeCompositionAt + 7 * r.native->hudCurrent, width = w[38], height = w[39];
 	const uint32_t tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
-	if (hud)
+	if (hud && r.nativeBare)
+	{
+		const uint32_t own = r.native->BareAt(NativeBareCompositionAt);
+		RecordNative(r.list, *r.native, NativePlain(r.sharp, full, r.ownSplat.shader), pc, handles, own, PlainTiles, "own composition");
+		RecordNative(r.list, *r.native, NativeQuadsBare, pc, handles, own, LayerTiles, "own composition by HUDless");
+		RecordNative(r.list, *r.native, NativeQuadsSway, pc, handles, own, MaskTiles, "own composition by HUDless, swaying");
+	}
+	else if (hud)
 	{
 		// A tile is of one of the three: at the same time
 		RecordNative(r.list, *r.native, NativePlain(r.sharp, full, r.ownSplat.shader), pc, handles, at, PlainTiles, "own composition");
@@ -726,13 +884,13 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	Plugin::options.opticalActive = true;
 	Plugin::options.fastWarpActive = 2;
 	Plugin::options.sharpActive = r.sharp ? 2 : 0;
-	Plugin::options.cleanUiActive = hud && r.native->hudRemembered; // without, all of the tiles are plain
-	static std::atomic_bool logged = false, hudLogged = false;
+	Plugin::CleanUiRuns(!hud ? 0 : r.nativeBare ? (r.native->bareWatch.known ? 2 : 3) : r.native->hudRemembered); // without, all of the tiles are plain
+	static std::atomic_bool logged = false, hudLogged = false, bareLogged = false;
 	if (!logged.exchange(true))
 		Log::Info("Rewritten warp: active on D3D12, no warp stored, {}x{} {}, motion vectors {}x{}, composition by {} (HUD mode {}, debug {})",
 			width, height, blend.shader->separate ? "RGB10" : "8-bit", w[12], w[13], quads ? "quads" : "pixels", b[14], b[15]);
-	if (hud && !hudLogged.exchange(true))
-		Log::Info("Cleaner UI: active on D3D12, in the composition");
+	if (hud && !(r.nativeBare ? bareLogged : hudLogged).exchange(true))
+		Log::Info("Cleaner UI: active on D3D12, in the composition{}", r.nativeBare ? ", by the game's HUDless image" : "");
 	return true;
 }
 
@@ -756,7 +914,7 @@ void LateStem(Recording& r)
 	NativeBarriers(r.list, r.stemBarriers, false);
 	r.native->matched = nullptr;
 	r.native = nullptr;
-	r.nativeHud = false;
+	r.nativeHud = r.nativeBare = false;
 	// XeFG's state as it left it
 	Apply(r.list, r.rootSignature, r.pso, r.args);
 }
@@ -846,7 +1004,7 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 	}
 	Plugin::options.opticalActive = false;
 	Plugin::options.fastWarpActive = 0;
-	Plugin::options.cleanUiActive = false;
+	Plugin::options.cleanUiActive = 0;
 	if (++without == 500) // not while the first kernels are being created
 		Log::Info("Optical warp in composition and Rewritten warp: on, but XeFG's own run: {}", NativeReason(r, composition));
 	// For the next evaluation
@@ -872,7 +1030,7 @@ HRESULT STDMETHODCALLTYPE HookCreateDescriptorHeap(ID3D12Device* device, const D
 	if (!heapScope || !desc || !out || desc->Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !(desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
 		return originalCreateDescriptorHeap(device, desc, riid, out);
 	auto more = *desc;
-	more.NumDescriptors += NativeDescriptors * NativeSets;
+	more.NumDescriptors += NativeHeapDescriptors;
 	const HRESULT result = originalCreateDescriptorHeap(device, &more, riid, out);
 	if (FAILED(result))
 		return originalCreateDescriptorHeap(device, desc, riid, out);

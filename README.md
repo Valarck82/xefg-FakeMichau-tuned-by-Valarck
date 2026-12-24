@@ -121,11 +121,12 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     Slightly slower.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
-- **Cleaner UI** (off): needs **UI interpolation**, **Rewritten warp** and **Optical warp in composition** on, and
-  model `18`. The menu says below it how it finds the UI:
+- **Cleaner UI** (off): only for model `18`, with **UI interpolation** on. It turns on **Rewritten warp** and **Optical warp in
+  composition**, which it needs. The menu says below it how it finds the UI:
   - `Using HUDless from ...`: by the image without UI that the game gives. It gives the best result.
   - `Using HUDfix`: by the one that OptiScaler's **HUDFix** takes when **FG Input** is `OptiFG (Upscaler)`. If the menu says that
-    it has the UI in it, try a lower **Limit** next to HUDFix. If it says that it looks wrong, try another one.
+    it has the UI in it, try a lower **Limit** next to HUDFix. If it says that it looks wrong, try another one. If it says that
+    it's another frame's, as happens in Pragmata, turn off OptiScaler's **Use Game's Reflex Markers**.
   - `Checking ..., move the camera`: it can only tell whether the image is good once something moves.
   - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own, as v11.7 did. It cleans less.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.

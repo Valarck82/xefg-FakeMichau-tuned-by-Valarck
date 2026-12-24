@@ -163,8 +163,9 @@ namespace D3D12OnVk
 	void ExpectOutput(ID3D12Device* device, DXGI_FORMAT format);
 
 	// Cleaner UI, around XeFG's evaluation, on a wrapped list: the pair of real frames it's for, one more than the pair before's, 0 for
-	// off and after it. The caller has already checked IsDevice.
-	void CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair);
+	// off and after it. older, newer: the two frames without interface, of the output's size, null if the game doesn't give both. The
+	// caller has already checked IsDevice.
+	void CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Resource* older = nullptr, ID3D12Resource* newer = nullptr);
 
 	// Debug's "Measure and save frames" (TunedCapture.inl): before each evaluation, what of it goes to files in
 	// folder. number: the shot, from 1, 0 for nothing. frame: real frames since the shot's first. all: more than what the

@@ -16,6 +16,76 @@ namespace TunedMap
 	constexpr uint32_t PairsRemembered = 8;
 	constexpr bool Remembered(uint64_t before, uint64_t now) { return before && now > before && now - before <= PairsRemembered; }
 
+	// Cleaner UI where the game gives an image without the interface: whether the image is that. It may be another frame's, or from before the
+	// game's last effects, and then a good part of what moves differs from the shown one, or have the interface too, and then nothing does. By
+	// what shaders/tuned/TunedHudBare.comp counts on the GPU, which gets here some frames later. While nothing moves any image looks right, so
+	// nothing is decided until enough has, and until then nothing goes by the image. One that isn't of use is looked at again now and then.
+	// And it may lack a part of the scene, as what is brightest: shaders/tuned/TunedHudTiles.comp counts what goes along with the scene, which the
+	// interface doesn't. That isn't seen in every scene, so such an image isn't tried again
+	class BareWatch
+	{
+	public:
+		bool use = true, look = false; // the pair goes by the image once it's known, or it doesn't and its image is to be looked at
+		bool known = false;            // that it's of use, seen while something moved
+		uint32_t share = 0;            // of what moves that differs, in %
+		uint32_t late = 0, early = 0;  // of what differs, what is as in the frame before, and as in the one after, in %
+
+		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
+
+		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
+		// many more go along with the scene than the few that would be fine; and from the tenth, the ones of late and early. all: the tiles of
+		// an image. True: use changed, or known
+		bool Pair(const volatile uint32_t* counts, uint32_t all)
+		{
+			const uint32_t tiles = counts[0], pairs = counts[1], moved = counts[2], along = counts[3], lates = counts[10], earlies = counts[11];
+			constexpr uint32_t Enough = 8, Old = 512, Long = 16, First = 32, Most = 1024, Settled = 1024, Restarted = 4096, MostShare = 35, Calm = 4;
+			const bool usedBefore = use, knownBefore = known;
+			const uint32_t passed = pairs - lastPairs, found = tiles - lastTiles, moves = moved - lastMoved;
+			// A whole screen of movement in all: a moment of the camera's
+			const bool decides = passed >= Enough && moves >= all && passed < Restarted; // with more pairs, the counts are another buffer's
+			if (decides && !lacks)
+			{
+				const int32_t much = int32_t(all / 16);
+				strays = int32_t(std::clamp<int64_t>(int64_t(strays) + int32_t(along - lastAlong), -much, much));
+				lacks = strays == much;
+				share = uint32_t(uint64_t(found) * 100 / moves);
+				late = uint32_t(uint64_t(lates - lastLates) * 100 / (std::max)(found, 1u));
+				early = uint32_t(uint64_t(earlies - lastEarlies) * 100 / (std::max)(found, 1u));
+				const bool fits = share <= MostShare && (known || found), still = moves < uint64_t(passed) * all / 10;
+				if (lacks)
+					use = known = false, share = (std::max)(share, 1u);
+				else if (fits) // without interface now is fine, once it has had some
+				{
+					// Where the scene doesn't go far, nothing tells: after a while, it's fine
+					calm += strays <= 0;
+					known = known || strays == -much || calm >= Calm;
+					use = true, bad = 0;
+					if ((good += passed) >= Settled) // one that comes and goes is tried less and less often
+						wait = First;
+				}
+				else if (known && still)
+					; // hardly anything but the interface moves: that doesn't make it a bad one
+				else if (use)
+					{
+					bad += passed, use = known && bad < Long, known = use, calm = 0; // a flash may be a moment
+					if (!use)
+						left = wait, wait = (std::min)(wait * 2, Most), good = 0;
+				}
+				else
+					left = wait = (std::min)(wait * 2, Most);
+			}
+			if (decides || passed >= Old)
+				lastPairs = pairs, lastTiles = tiles, lastMoved = moved, lastAlong = along, lastLates = lates, lastEarlies = earlies;
+			look = !use && !lacks && (!left || !--left);
+			return use != usedBefore || known != knownBefore;
+		}
+
+	private:
+		uint32_t lastTiles = 0, lastPairs = 0, lastMoved = 0, lastAlong = 0, lastLates = 0, lastEarlies = 0, bad = 0, good = 0, wait = 32, left = 0, calm = 0;
+		int32_t strays = 0;
+		bool lacks = false;
+	};
+
 	// Whether the warp of x X y groups is one the plugin's kernels can do. Any output size: in an odd one, the compositions by quads write
 	// a row or a column more, which is outside the image: nowhere
 	inline bool KnownWarp(const uint32_t* w, uint32_t x, uint32_t y)

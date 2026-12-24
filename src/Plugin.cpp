@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "TunedVersion.h"
 #include "Log.h"
 #include "NetworkPort.h"
 #include "Timing.h"
@@ -11,12 +12,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <string_view>
 #include <iterator>
 #include <mutex>
 #include <span>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -156,6 +159,7 @@ namespace
 		auto logTooltip = [] { api->ItemTooltip(ThisModulePath().replace_extension(L".log").string().c_str()); };
 
 		api->Section("Status");
+		api->TextDisabled(VLCK_NAME " \xC2\xB7 " VLCK_DATE " \xC2\xB7 " VLCK_COMMIT);
 
 		if (state == XeFG::LoadState::Failed)
 		{
@@ -222,6 +226,34 @@ namespace
 			api->Text(std::format("Variant: preparing kernels {}/{}", progress.done, progress.total).c_str());
 			api->ItemTooltip("Generated frames use XeFG's own shaders until the variant's kernels are compiled");
 		}
+	}
+
+	// The two options that Cleaner UI goes in: its checkbox is enough
+	void TurnOnForCleanUi()
+	{
+		if (!Plugin::options.opticalCompose)
+			Plugin::options.opticalCompose = true, api->SetBool(self, "OpticalCompose", true);
+		if (!Plugin::options.fastWarp)
+			Plugin::options.fastWarp = true, api->SetBool(self, "Rdna2Warp", true);
+	}
+
+	// What Cleaner UI goes by, for the menu
+	std::string CleanUiSource(int32_t active)
+	{
+		const std::string name = Plugin::HudlessName();
+		if (active == 2)
+			return "Using " + name;
+		if (active == 3)
+			return "Checking " + name + ", move the camera";
+		if (!Plugin::hudlessProvided)
+			return "No HUDless, using UI detection";
+		// OptiScaler's setting is how late HUDfix takes the image: too late, and the game has already drawn the UI
+		const bool hudFix = Plugin::hudlessFrom == Plugin::HudlessFrom::HudFix;
+		if (Plugin::hudlessShare == 0)
+			return name + " has the UI in it, using UI detection" + (hudFix ? ". Try a lower HUDFix Limit" : "");
+		if (Plugin::hudlessOther)
+			return name + " is another frame's, using UI detection" + (hudFix ? ". Try without Use Game's Reflex Markers" : "");
+		return name + " looks wrong, using UI detection" + (hudFix ? ". Try another HUDFix Limit" : "");
 	}
 
 	void DrawSettings()
@@ -418,19 +450,27 @@ namespace
 			{
 				Plugin::options.cleanUi = cleanUi;
 				api->SetBool(self, "CleanUi", cleanUi);
+				if (cleanUi)
+					TurnOnForCleanUi();
 			}
 
 			api->ItemTooltip(!uiInterpolation
 				? "Not needed: with UI interpolation off the UI isn't moved with the scene, so it leaves no copies to clean."
 				: "Removes the faint copies that the game's UI (crosshair, map, texts) leaves beside it while the camera\n"
-							 "moves, and keeps it sharper. Changes the image and adds a small pass per real frame. Needs Optical\n"
-							 "warp in composition and Rewritten warp. For games without a HUDless image, or with UI interpolation on.\n"
-							 "Only for model 18.");
+							 "moves, and keeps it sharper. The UI stays as smooth as the scene. It knows the UI by the game's HUDless\n"
+							 "image, and where there's none, or it isn't usable, it finds the UI on its own. Changes the image and\n"
+							 "adds a small pass per real frame. Turns on Optical warp in composition and Rewritten warp, which it\n"
+							 "needs. Only for model 18.");
 			api->Disabled(false);
 			if (!uiInterpolation)
 				api->TextDisabled("Not needed: UI interpolation is off");
 			else if (cleanUi)
-				api->Text(Plugin::options.cleanUiActive ? "Last generated frame: UI cleaned" : "Last generated frame: UI not cleaned, or pending");
+			{
+				const int32_t active = Plugin::options.cleanUiActive;
+				api->Text(active ? "Last generated frame: UI cleaned" : "Last generated frame: UI not cleaned, or pending");
+				if (active)
+					api->TextDisabled(CleanUiSource(active).c_str());
+			}
 		}
 
 		api->Disabled(!hudlessProvided);
@@ -492,7 +532,7 @@ namespace
 				Plugin::options.opticalActive = false;
 				Plugin::options.fastWarpActive = 0;
 				Plugin::options.columnSplatActive = false;
-				Plugin::options.cleanUiActive = false;
+				Plugin::options.cleanUiActive = 0;
 			};
 		const auto setOptical = [=](bool enabled)
 			{
@@ -708,8 +748,10 @@ namespace
 		if (offers.ownPasses)
 		{
 			bool optical = Plugin::options.opticalCompose;
+			api->Disabled(Plugin::options.cleanUi && optical); // off, there would be no Cleaner UI either
 			if (api->Checkbox("Optical warp in composition", &optical))
 				setOptical(optical);
+			api->Disabled(false);
 			api->ItemTooltip("The final pass works two of the moved colors out again instead of reading them from memory, which saves\n"
 							 "memory traffic. Any resolution, 8 or 10-bit output. On DX12 it also needs Rewritten warp. Only for\n"
 							 "model 18.\n"
@@ -718,8 +760,10 @@ namespace
 				api->Text(Plugin::options.opticalActive ? "Last composition: active" : "Last composition: original or pending");
 
 			bool fastWarp = Plugin::options.fastWarp;
+			api->Disabled(Plugin::options.cleanUi && fastWarp);
 			if (api->Checkbox("Rewritten warp", &fastWarp))
 				setFastWarp(fastWarp);
+			api->Disabled(false);
 			api->ItemTooltip("XeFG's warp, its heaviest pass after the U-Net, written again with about half the math and fewer\n"
 							 "reads. Same image. With Optical warp in composition it also stops storing its images, and\n"
 							 "blends their colors without rounding them to 10 bits first: some pixels change by 1/1023,\n"
@@ -868,14 +912,115 @@ void Plugin::CleanUiPair(bool remembered)
 		without = 0;
 }
 
+const char* Plugin::HudlessName()
+{
+	switch (hudlessFrom)
+	{
+	case HudlessFrom::Nvngx: return "HUDless from nvngx";
+	case HudlessFrom::Streamline: return "HUDless from Streamline";
+	case HudlessFrom::HudFix: return "HUDfix";
+	case HudlessFrom::FsrFg: return "HUDless from FSR FG";
+	case HudlessFrom::XeFg: return "HUDless from XeFG";
+	default: return "HUDless";
+	}
+}
+
+// Its version, as its menu has it, and the settings that say which frame an image without interface is of: for the logs that people send
+static void LogOptiScaler(HMODULE module, const std::filesystem::path& ini)
+{
+	std::string version = "unknown";
+	const auto found = FindResourceW(module, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16)); // RT_VERSION
+	const auto loaded = found ? LoadResource(module, found) : nullptr;
+	if (const auto data = loaded ? static_cast<const wchar_t*>(LockResource(loaded)) : nullptr)
+	{
+		// A string's name, its end, up to a wchar_t so that the text starts at 4 bytes, and the text
+		const std::wstring_view all(data, SizeofResource(module, found) / sizeof(wchar_t)), name(L"ProductVersion\0", 15);
+		if (auto at = all.find(name); at != all.npos)
+		{
+			for (at += name.size(); at < all.size() && !all[at]; ++at);
+			version.clear();
+			for (; at < all.size() && all[at]; ++at)
+				version += all[at] < 128 ? char(all[at]) : '?';
+		}
+	}
+	const auto setting = [&](const wchar_t* section, const wchar_t* key)
+	{
+		char out[32]{};
+		wchar_t value[32]{};
+		GetPrivateProfileStringW(section, key, L"auto", value, DWORD(std::size(value)), ini.c_str());
+		for (size_t i = 0; i + 1 < std::size(value) && value[i]; i++)
+			out[i] = value[i] < 128 ? char(value[i]) : '?';
+		return std::string(out);
+	};
+	Log::Info("OptiScaler {}, saved settings: FG input {}, output {}, HUDfix {}, limit {}, frames ahead {}, the game's Reflex markers {}", version,
+		setting(L"FrameGen", L"FGInput"), setting(L"FrameGen", L"FGOutput"), setting(L"OptiFG", L"HUDFix"), setting(L"OptiFG", L"HUDLimit"),
+		setting(L"FrameGen", L"AllowedFrameAhead"), setting(L"DLSSG", L"UseGamesReflexMarkers"));
+}
+
+// Which of OptiScaler's inputs its settings had when the game started, it doesn't change afterwards. Nothing else tells HUDfix's image from
+// one that a game gives
+static Plugin::HudlessFrom ReadOptiInput(const void* inOptiScaler)
+{
+	using From = Plugin::HudlessFrom;
+	HMODULE module = nullptr;
+	wchar_t path[MAX_PATH]{}, value[32]{};
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		static_cast<const wchar_t*>(inOptiScaler), &module))
+		return From::OptiScaler;
+	if (const DWORD length = GetModuleFileNameW(module, path, MAX_PATH); !length || length >= MAX_PATH)
+		return From::OptiScaler;
+	const auto ini = std::filesystem::path(path).parent_path() / L"OptiScaler.ini";
+	LogOptiScaler(module, ini);
+	GetPrivateProfileStringW(L"FrameGen", L"FGInput", L"auto", value, DWORD(std::size(value)), ini.c_str());
+	for (const auto& [name, from] : { std::pair{ L"DLSSG", From::Streamline }, { L"Upscaler", From::HudFix }, { L"FSRFG", From::FsrFg },
+		{ L"FSRFG30", From::FsrFg }, { L"XeFG", From::XeFg }, { L"NvngxFG", From::Nvngx } })
+	{
+		if (!_wcsicmp(value, name))
+			return from;
+	}
+	return From::OptiScaler;
+}
+
+void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
+{
+	hudlessShare = int32_t(watch.share);
+	hudlessOther = !watch.use && (watch.late > 50 || watch.early > 50);
+	static uint32_t times = 0;
+	if (++times > 20)
+		return;
+	if (watch.use && watch.known)
+		Log::Info("Cleaner UI: using {}, which differs from the frame in {} % of what moves", HudlessName(), watch.share);
+	else if (!watch.use)
+		Log::Info("Cleaner UI: {} looks wrong, it differs from the frame in {} % of what moves, and of that {} % is as in the frame before "
+			"and {} % as in the one after. Using UI detection", HudlessName(), watch.share, watch.late, watch.early);
+}
+
+void Plugin::CleanUiRuns(int32_t active)
+{
+	constexpr uint32_t Held = 16, Many = 60; // generated frames in a row, and lines
+	static int32_t last = -1, logged = -1;
+	static uint32_t same = 0, times = 0;
+	options.cleanUiActive = active;
+	same = std::exchange(last, active) == active ? same + 1 : 1;
+	if (!options.cleanUi)
+		logged = -1; // and it's told again when it's turned on
+	else if (same >= Held && active != logged && times < Many)
+	{
+		logged = active, ++times;
+		Log::Info("Cleaner UI runs: {}", active ? CleanUiSource(active) : "not in this composition, or not yet");
+	}
+}
+
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
 {
 	api = optiApi;
 	self = plugin;
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
-	// valarck: which build a log is from. Goes up with every release, together with CHANGELOG.md
-	Log::Info("dlssg-to-xefg (Valarck) build {}", 82);
+	// valarck: which build a log is from
+	Log::Info("dlssg-to-xefg (Valarck) {}, of {}, commit {} (internal build {})", VLCK_NAME, VLCK_DATE, VLCK_COMMIT, VLCK_BUILD);
+
+	Plugin::optiInput = ReadOptiInput(optiApi);
 
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
 	SetModel(api->GetInt(self, "Model", Plugin::options.model));
@@ -913,5 +1058,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", false);
 	Plugin::options.columnSplat = api->GetBool(self, "ColumnSplat", false);
 	Plugin::options.cleanUi = api->GetBool(self, "CleanUi", false);
+	if (Plugin::options.cleanUi)
+		TurnOnForCleanUi();
 	return api->RegisterTab(self, "dlssg-to-xefg (Valarck)", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
 }

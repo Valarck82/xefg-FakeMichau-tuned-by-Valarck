@@ -383,6 +383,21 @@ static bool Capture(ID3D12Device* device, CaptureCopies& copies, ID3D12Resource*
 	return true;
 }
 
+// The first time, and when it changes: Cleaner UI goes by it, and what people send tells whether a game gives it
+static void LogHudless(ID3D12Resource* hudless)
+{
+	static int64_t logged = -1;
+	static uint32_t times = 0;
+	const auto desc = hudless ? hudless->GetDesc() : D3D12_RESOURCE_DESC{};
+	const int64_t now = int64_t(desc.Width) << 32 | uint64_t(desc.Height) << 12 | uint64_t(desc.Format);
+	if (std::exchange(logged, now) == now || ++times > 20)
+		return;
+	if (hudless)
+		Log::Info("HUDless image: {}, {}x{}, format {}", Plugin::HudlessName(), desc.Width, desc.Height, (uint32_t)desc.Format);
+	else
+		Log::Info("HUDless image: none");
+}
+
 // The format a shader reads a depth buffer's depth through, UNKNOWN for what isn't one
 static DXGI_FORMAT DepthViewFormat(DXGI_FORMAT format)
 {
@@ -1350,6 +1365,17 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);
 	auto hudless = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr);
 	Plugin::hudlessProvided = hudless != nullptr;
+	// By OptiScaler's input. If its settings don't say, what comes from one of its own has one and the same matrix for both of these, unless
+	// it went through Streamline, and a game that calls nvngx has one for each
+	const auto toPrevious = params.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr);
+	const bool own = toPrevious && toPrevious == params.GetOr<void*>("DLSSG.PrevClipToClip", nullptr);
+	Plugin::hudlessFrom = own || Plugin::optiInput != Plugin::HudlessFrom::OptiScaler ? Plugin::optiInput.load() : Plugin::HudlessFrom::Nvngx;
+	LogHudless(hudless);
+
+	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it
+	const bool wantsBare = Plugin::options.uiInterpolation && Plugin::options.cleanUi && Plugin::offers.cleanUi &&
+		Plugin::options.opticalCompose && Plugin::options.fastWarp;
+	const auto bare = wantsBare ? hudless : nullptr;
 
 	if (Plugin::options.uiInterpolation)
 		hudless = nullptr;
@@ -1565,7 +1591,36 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		const bool copiedHudless = Capture(device.Get(), copies, hudless, InputState, frame.hudless);
 		captured &= !hudless || copiedHudless;
 	}
+
+	// Only a whole one of the back buffer's size: Cleaner UI's kernels take both at the same pixels
+	frame.bareValid = false;
+	if (!wantsBare && frame.bare)
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.bare)));
+	bool takesBare = false;
+	// A game may give the back buffer itself: it has the interface too, and it isn't in the state that such an image comes in
+	if (bare && bare != backbuffer && !(D3D12OnVk::IsDevice(device.Get()) && D3D12OnVk::SameImage(bare, backbuffer)))
+	{
+		const auto region = Subrect(params, "HUDLess", bare);
+		const auto whole = [&](const xefgd_resource_t& part, const D3D12_RESOURCE_DESC& desc)
+			{
+				return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 && desc.DepthOrArraySize == 1 &&
+					desc.Width == settings.width && desc.Height == settings.height && !part.base.x && !part.base.y &&
+					part.size.x == settings.width && part.size.y == settings.height;
+			};
+		takesBare = whole(region, bare->GetDesc()) && whole(data.backBuffer, backbuffer->GetDesc());
+	}
+	if (takesBare && !Hdr16())
+	{
+		// Its own format may be a typeless one, which the kernels can't read
+		auto desc = bare->GetDesc();
+		desc.Flags &= CopyFlags;
+		desc.Format = StoredFormat(TypedFormat(desc.Format));
+		if ((frame.bareValid = Ensure(device.Get(), frame.bare, desc)))
+			copies.Add(frame.bare.Get(), XeFGInputState, bare, InputState);
+	}
 	copies.Flush();
+	if (takesBare && Hdr16())
+		frame.bareValid = CaptureColor(cmdList, bare, InputState, {}, frame.bare, frame.exactHudless, false);
 
 	if (hudless)
 		data.hudlessColor = Subrect(params, "HUDLess", hudless);
@@ -1687,6 +1742,21 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	fill(context->frames[context->previous], params.prev);
 	fill(context->frames[context->current], params.next);
 
+	// Cleaner UI: the two real frames without interface, or neither
+	ID3D12Resource* bare[2]{};
+	bool waitsBare = false;
+	if (const auto &older = context->frames[context->previous], &newer = context->frames[context->current]; older.bareValid && newer.bareValid)
+		bare[0] = older.bare.Get(), bare[1] = newer.bare.Get(), context->bareWaits = 0;
+	else if (older.bareValid || newer.bareValid)
+	{
+		// Only one: it was turned on just now, or the game left a frame out. Nothing is cleaned for a pair or two, which finding the interface
+		// from nothing hardly would, and its images aren't created for that. A game that only gives it now and then goes without
+		if (std::exchange(context->bareWaitPair, context->pair) != context->pair)
+			++context->bareWaits;
+		waitsBare = context->bareWaits <= 2;
+	}
+	const uint64_t cleanPair = Plugin::options.cleanUi && !waitsBare ? context->pair : 0;
+
 	// Publish the entire list exactly once. Later calls never replace a pointer, even if
 	// the game changes the destination or toggles an option (builds 7, 10 and 11).
 	// Keep upstream's initialization of empty slots for non-optimized calls.
@@ -1735,7 +1805,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	{
 		const auto grid = context->frames[context->current].data.motionVectors.size;
 		D3D12OnVk::MotionGrid(cmdList, grid.x, grid.y, Plugin::options.columnSplat);
-		D3D12OnVk::CleanUi(cmdList, Plugin::options.cleanUi ? context->pair : 0);
+		D3D12OnVk::CleanUi(cmdList, cleanPair, bare[0], bare[1]);
 	}
 
 	// At 2X the only frame is the middle one, as XeFG runs it
@@ -1762,7 +1832,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			scaleFlows ? flowTime : 0.0f, { scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1, frameIndex - 1, frameCount },
 			context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !Timing::CurrentShot().number,
 			{ settings.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp && !Timing::CurrentShot().number,
-				Plugin::options.cleanUi ? context->pair : 0 });
+				cleanPair, { bare[0], bare[1] } });
 	}
 
 	// Bind only the current position and only for this Execute. OptiScaler need not

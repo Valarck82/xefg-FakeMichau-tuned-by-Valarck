@@ -3,6 +3,26 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 26+vlck v12 (build 88)
+
+Changes since v11.6:
+
+- **Cleaner UI** goes by the image without UI that many games give, instead of guessing which parts of the picture are UI. Crosshairs,
+  texts, bars and maps stay sharp and in their place in the generated frames while the camera moves.
+- **Cleaner UI** follows UI that sways with the camera, so its letters no longer come out double or cut.
+- **Cleaner UI** can use the image of OptiScaler's **HUDFix**, with **FG Input** at `OptiFG (Upscaler)`.
+- **Cleaner UI** still finds the UI on its own where there's no such image or it isn't usable. The menu and the log say which one it's
+  using.
+- **Cleaner UI** turns on **Optical warp in composition** and **Rewritten warp** by itself, which it needs.
+- **Cleaner UI**: a small dot crosshair in the center of the screen no longer leaves most of its copy next to it.
+- **Cleaner UI**, **Rewritten warp** and **Optical warp in composition** now work with MFG Unlocker installed.
+- A `libxess_fg.dll` placed next to this plugin's dll is now used before the one that comes with the game.
+- New folder, `custom\dlssg-to-xefg-vlck`, so that FakeMichau's original can be installed too. It shows as `dlssg-to-xefg-vlck` in **FG
+  Nvngx**, and doesn't replace v11.7 or older: see
+  [how to update](https://github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck#updating-from-v117-or-older).
+- New version names: FakeMichau's build that it starts from, plus this fork's own number. The menu and the log show the name, the date
+  and the commit.
+
 ## v11.7 (build 82)
 
 Changes since v11.6:

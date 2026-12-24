@@ -66,6 +66,7 @@ namespace NetworkPort
 	{
 		bool on = false;
 		uint64_t uiPair = 0; // the pair of real frames for Cleaner UI, 0: off
+		ID3D12Resource* uiBare[2]{}; // the older and the newer of them without interface, null if the game doesn't give both
 	};
 	void Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, Pair pair = {}, bool paddedSplat = false,
 		bool sharp = false, OwnPasses own = {});

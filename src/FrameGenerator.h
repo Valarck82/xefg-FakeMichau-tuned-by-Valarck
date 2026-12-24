@@ -64,6 +64,9 @@ private:
 		ComPtr<ID3D12Resource> hudless;
 		ComPtr<ID3D12Resource> depth;
 		ComPtr<ID3D12Resource> mvecs;
+		// The HUDless color for Cleaner UI, while XeFG interpolates the UI and so doesn't get it. The texture stays when a real frame has none
+		ComPtr<ID3D12Resource> bare;
+		bool bareValid = false;
 		// The game's own 16-bit HDR colors where the two above are HDR10 ones, only where they're needed (CaptureColor)
 		ComPtr<ID3D12Resource> exactBackbuffer;
 		ComPtr<ID3D12Resource> exactHudless;
@@ -100,6 +103,9 @@ private:
 		bool pairValid = false;
 		bool missed = false; // a real frame wasn't captured since the current one: no pair with the next
 		uint64_t pair = 0; // goes up by one with each real frame, by more at a cut, and never the same in two contexts
+		// The last pair with the image without interface of only one of its frames, and how many in a row there have been
+		uint64_t bareWaitPair = 0;
+		uint32_t bareWaits = 0;
 
 		// XMX networks only: their constants' way to the GPU
 		std::unique_ptr<XmxUploads::Context> uploads;

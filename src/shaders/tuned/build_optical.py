@@ -53,12 +53,15 @@ write("TunedOptical", [("OpticalComposition", ()), ("MapComposition", ("MAP",)),
 # LIST: which of TunedHudLists.glsl's a composition goes through
 PLAIN, MASK, LAYER = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles"
 write("TunedCompositionQuads", [("QuadComposition", ()), ("QuadCompositionList", (PLAIN,)), ("QuadCompositionHud", ("HUD", MASK)),
-                                ("QuadCompositionLayer", ("HUD", "LAYER", LAYER))])
+                                ("QuadCompositionLayer", ("HUD", "LAYER", LAYER)), ("QuadCompositionBare", ("BARE", LAYER)),
+                                ("QuadCompositionSway", ("BARE", "SWAY", MASK))])
 write("TunedHud", [("HudMask", ()), ("HudMaskSmall", ("SMALL",))])
-write("TunedHudTiles", [("HudTiles", ())])
+write("TunedHudTiles", [("HudTiles", ()), ("HudTilesBare", ("BARE",))])
 write("TunedHudGrow", [("HudGrow", ())])
 write("TunedHudNear", [("HudNear", ())])
 write("TunedHudLayer", [("HudLayer", ())])
+write("TunedHudBare", [("HudBare", ())])
+write("TunedHudSway", [("SwayCoarse", ("COARSE",)), ("SwayFine", ("FINE",)), ("SwaySpread", ("SPREAD",))])
 write("TunedSharpQuads", [("SharpComposition", ()), ("SharpColumns", ("COLUMNS",)),
                           ("SharpCompositionList", (PLAIN,)), ("SharpColumnsList", ("COLUMNS", PLAIN)),
                           ("SharpCompositionHud", ("HUD", MASK)), ("SharpColumnsHud", ("COLUMNS", "HUD", MASK)),

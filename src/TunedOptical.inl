@@ -1,11 +1,12 @@
 // Included inside D3D12OnVk.cpp after CommandList. Optical warp in composition, for any GPU with what its kernels need (Device::opticalSupported).
 #include "shaders/tuned/TunedCompositionQuadsSpv.h"
+#include "shaders/tuned/TunedHudBareSpv.h"
+#include "shaders/tuned/TunedHudSwaySpv.h"
 #include "shaders/tuned/TunedHudGrowSpv.h"
 #include "shaders/tuned/TunedHudLayerSpv.h"
 #include "shaders/tuned/TunedHudNearSpv.h"
 #include "shaders/tuned/TunedHudSpv.h"
 #include "shaders/tuned/TunedHudTilesSpv.h"
-#include "TunedMap.h"
 #include "shaders/tuned/TunedOpticalSpv.h"
 #include "shaders/tuned/TunedSharpQuadsSpv.h"
 
@@ -137,8 +138,8 @@ Resource* CreateStorageImage(Device* device, uint32_t width, uint32_t height, DX
 	return nullptr;
 }
 
-// And a buffer
-Resource* CreateStorageBuffer(Device* device, uint64_t size)
+// And a buffer. type: D3D12_HEAP_TYPE_READBACK for one that the CPU reads, mapped
+Resource* CreateStorageBuffer(Device* device, uint64_t size, D3D12_HEAP_TYPE type = D3D12_HEAP_TYPE_DEFAULT)
 {
 	D3D12_RESOURCE_DESC desc{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, size, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 },
 		D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
@@ -146,8 +147,8 @@ Resource* CreateStorageBuffer(Device* device, uint64_t size)
 	auto buffer = CreateResource(device, desc, reqs);
 	if (!buffer)
 		return nullptr;
-	buffer->memory = device->Allocate(reqs.size, D3D12_HEAP_TYPE_DEFAULT, reqs.memoryTypeBits, &buffer->mapped);
-	if (buffer->memory && BindMemory(buffer, buffer->memory, 0))
+	buffer->memory = device->Allocate(reqs.size, type, reqs.memoryTypeBits, &buffer->mapped);
+	if (buffer->memory && BindMemory(buffer, buffer->memory, 0) && (type == D3D12_HEAP_TYPE_DEFAULT || buffer->mapped))
 		return buffer;
 	Object::Release(buffer);
 	return nullptr;
@@ -232,6 +233,11 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			!CreateVariant(pso, layout, HudLayer, pso.hudLayer) || !(device->wideSubgroups ? CreateVariant(pso, layout, HudMask, pso.hudMask)
 				: CreateVariant(pso, layout, HudMaskSmall, pso.hudMask))))
 			Log::Warn("Cleaner UI: not available");
+		if (pso.hudMask && (!createSharp(QuadCompositionBare, pso.quadBare) || !createSharp(QuadCompositionSway, pso.quadSway) ||
+			!CreateVariant(pso, layout, HudTilesBare, pso.hudTilesBare) || !CreateVariant(pso, layout, SwayCoarse, pso.swayCoarse) ||
+			!CreateVariant(pso, layout, SwayFine, pso.swayFine) || !CreateVariant(pso, layout, SwaySpread, pso.swaySpread) ||
+			!CreateVariant(pso, layout, HudBare, pso.hudBare)))
+			Log::Warn("Cleaner UI: not by the game's HUDless image");
 		// Vulkan makes a pipeline with the size asked for, or fails. The size that a driver chooses for one, it doesn't tell without an extension
 		if (pso.sharpComposition)
 			Log::Info("Compositions: Sharper motion's and Cleaner UI's by the layer in {}", device->compositionThreads
@@ -296,7 +302,15 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 		Emit({ optical.motionMap, optical.mapLayout, optical.mapSet, optical.mapX, optical.mapY, 1 }, warp.words, warp.count);
 		if (hud && hud->mask.set)
 			Emit(hud->mask, hud->words, MapWords);
+		if (hud && hud->bare.set)
+			Emit(hud->bare, hud->words, MapWords);
 		Barrier(device, cmd, {}, hud);
+		if (hud && hud->bare.set)
+		{
+			// Nothing on the GPU reads or writes either after it, until the next pair's
+			device->vk.vkCmdCopyBuffer(cmd, hud->lists, hud->counts, 1, &hud->counted);
+			device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
+		}
 		warp.info.pipeline = optical.mapWarp;
 		warp.info.layout = optical.mapLayout;
 		warp.info.set = optical.mapSet;
@@ -311,7 +325,7 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 	const DispatchInfo* next[4]{};
 	uint32_t waiting = 0;
 	if (map && hud)
-		for (const DispatchInfo* pass : { &hud->grow, &hud->trials, &hud->layer, &hud->tiles })
+		for (const DispatchInfo* pass : { &hud->grow, &hud->trials, &hud->layer, &hud->coarse, &hud->fine, &hud->spread, &hud->tiles })
 			if (pass->set)
 				next[waiting++] = pass;
 	uint32_t done = 0;
@@ -354,24 +368,90 @@ bool CommandList::PrepareHud(HudImages& images)
 	auto& pso = *pipeline;
 	if (!pso.hudMask || pso.hudFailed) // the last of its kernels to be created
 		return false;
-	const uint32_t width = optical.width, height = optical.height;
+	const uint32_t width = optical.width, height = optical.height, tilesX = Groups(width, 16), tilesY = Groups(height, 16);
+	const auto keep = [&](Resource*& resource, Resource* created)
+	{
+		// Another output size: the GPU may still be using the one before
+		if (auto* old = std::exchange(resource, created))
+		{
+			std::scoped_lock lock(device->mutex);
+			device->held[device->poolSlot].push_back(old);
+		}
+		pso.hudFailed |= !created;
+	};
+	// A texel for every pixels x pixels of the output
+	const auto create = [&](Resource*& image, uint32_t pixels, DXGI_FORMAT format)
+	{
+		keep(image, pso.hudFailed ? nullptr : CreateStorageImage(device, Groups(width, pixels), Groups(height, pixels), format));
+	};
+	const auto ready = [&]
+	{
+		if (!pso.hudFailed)
+			return false; // with the next evaluation
+		Log::Warn("Cleaner UI: no memory for its images");
+		// Nor for the ones that there was
+		for (auto* image : { &pso.hudMasks[0], &pso.hudMasks[1], &pso.hudWides[0], &pso.hudWides[1], &pso.hudWays[0], &pso.hudWays[1],
+			&pso.hudLayers[0], &pso.hudLayers[1], &pso.hudScenes, &pso.hudTileMap, &pso.hudLists, &pso.hudBareTiles[0], &pso.hudBareTiles[1], &pso.hudCounts,
+			&pso.hudSmalls[0], &pso.hudSmalls[1], &pso.hudSways[0], &pso.hudSways[1] })
+			keep(*image, nullptr);
+		return false;
+	};
+	const auto view = [](Resource* image) -> VkDescriptorImageInfo
+		{ return { VK_NULL_HANDLE, image->ImageView({ VK_IMAGE_VIEW_TYPE_2D, image->format->vk, 0, 1, 0, 1 }), VK_IMAGE_LAYOUT_GENERAL }; };
+
+	// shaders/tuned/TunedHudLists.glsl: how each list starts, a uint per tile for each and for the pairs' stamps, two rows more, and what
+	// TunedHudBare.comp counts
+	const VkDeviceSize counted = HudLists * sizeof(HudListStart) + (VkDeviceSize(tilesX) * tilesY * (HudLists + 1) + tilesX * 2) * 4;
+	if (!pso.hudCounts || pso.hudBareTiles[0]->desc.Width != tilesX || pso.hudBareTiles[0]->desc.Height != tilesY)
+	{
+		for (auto*& image : pso.hudBareTiles)
+			create(image, 16, DXGI_FORMAT_R8G8_UNORM);
+		for (auto*& image : pso.hudSmalls)
+			create(image, 4, DXGI_FORMAT_R8_UNORM);
+		for (auto*& image : pso.hudSways)
+			create(image, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
+		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Counts * 4));
+		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4, D3D12_HEAP_TYPE_READBACK));
+		pso.hudPair = pso.barePair = 0; // nothing in them yet
+		return ready();
+	}
+	images.lists = { pso.hudLists->buffer, 0, VK_WHOLE_SIZE };
+	images.counts = pso.hudCounts->buffer;
+	images.counted = { counted, 0, TunedMap::BareWatch::Counts * 4 };
+	const auto whole = [&](const Resource* image) { return image && image->image && image->desc.Width == width && image->desc.Height == height; };
+	if (pso.hudBare && whole(device->uiBare[0]) && whole(device->uiBare[1]))
+	{
+		if (std::exchange(pso.watchedPair, device->uiPair) != device->uiPair)
+		{
+			const auto* counts = reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped);
+			if (pso.bareWatch.Pair(counts, tilesX * tilesY))
+				Plugin::CleanUiImage(pso.bareWatch);
+		}
+		images.byBare = pso.bareWatch.use;
+		if (images.byBare || pso.bareWatch.look)
+		{
+			const uint32_t current = pso.barePair == device->uiPair ? pso.bareCurrent : pso.bareCurrent ^ 1;
+			for (uint32_t i = 0; i < 2; ++i)
+			{
+				images.bare[i] = view(device->uiBare[i]);
+				images.bareTiles[i] = view(pso.hudBareTiles[current ^ i]);
+				images.smalls[i] = view(pso.hudSmalls[current ^ i]);
+				images.sways[i] = view(pso.hudSways[i]);
+				if (!images.bare[i].imageView || !images.bareTiles[i].imageView || !images.smalls[i].imageView || !images.sways[i].imageView)
+					return false;
+			}
+		}
+		if (images.byBare)
+		{
+			static std::atomic_bool logged = false;
+			if (!logged.exchange(true))
+				Log::Info("Cleaner UI: active, in the composition, by the game's HUDless image");
+			return true;
+		}
+	}
+
 	if (!pso.hudLayers[0] || pso.hudLayers[0]->desc.Width != width || pso.hudLayers[0]->desc.Height != height)
 	{
-		const auto keep = [&](Resource*& resource, Resource* created)
-		{
-			// Another output size: the GPU may still be using the one before
-			if (auto* old = std::exchange(resource, created))
-			{
-				std::scoped_lock lock(device->mutex);
-				device->held[device->poolSlot].push_back(old);
-			}
-			pso.hudFailed |= !created;
-		};
-		// A texel for every pixels x pixels of the output
-		const auto create = [&](Resource*& image, uint32_t pixels, DXGI_FORMAT format)
-		{
-			keep(image, pso.hudFailed ? nullptr : CreateStorageImage(device, Groups(width, pixels), Groups(height, pixels), format));
-		};
 		for (uint32_t i = 0; i < 2; ++i)
 		{
 			create(pso.hudMasks[i], 2, DXGI_FORMAT_R8G8_UNORM);
@@ -381,24 +461,10 @@ bool CommandList::PrepareHud(HudImages& images)
 		}
 		create(pso.hudScenes, 1, DXGI_FORMAT_R32_UINT); // and half of that
 		create(pso.hudTileMap, 16, DXGI_FORMAT_R8_UNORM); // a group of the compositions
-		// shaders/tuned/TunedHudLists.glsl: how each list starts, a uint per tile for each and for the pairs' stamps, and two rows more
-		const uint64_t tilesX = Groups(width, 16), tilesY = Groups(height, 16);
-		keep(pso.hudLists, pso.hudFailed ? nullptr :
-			CreateStorageBuffer(device, HudLists * sizeof(HudListStart) + (tilesX * tilesY * (HudLists + 1) + tilesX * 2 + 4) * 4));
 		pso.hudPair = 0; // nothing in them yet
-		if (pso.hudFailed)
-		{
-			Log::Warn("Cleaner UI: no memory for its images");
-			// Nor for the ones that there was
-			for (auto* image : { &pso.hudMasks[0], &pso.hudMasks[1], &pso.hudWides[0], &pso.hudWides[1], &pso.hudWays[0], &pso.hudWays[1],
-				&pso.hudLayers[0], &pso.hudLayers[1], &pso.hudScenes, &pso.hudTileMap, &pso.hudLists })
-				keep(*image, nullptr);
-		}
-		return false;
+		return ready();
 	}
 	const uint32_t current = pso.hudPair == device->uiPair ? pso.hudCurrent : pso.hudCurrent ^ 1;
-	const auto view = [](Resource* image) -> VkDescriptorImageInfo
-		{ return { VK_NULL_HANDLE, image->ImageView({ VK_IMAGE_VIEW_TYPE_2D, image->format->vk, 0, 1, 0, 1 }), VK_IMAGE_LAYOUT_GENERAL }; };
 	for (uint32_t i = 0; i < 2; ++i)
 	{
 		images.masks[i] = view(pso.hudMasks[current ^ i]);
@@ -412,7 +478,6 @@ bool CommandList::PrepareHud(HudImages& images)
 	images.scenes = view(pso.hudScenes);
 	if (!images.tiles.imageView || !images.scenes.imageView)
 		return false;
-	images.lists = { pso.hudLists->buffer, 0, VK_WHOLE_SIZE };
 	static std::atomic_bool logged = false;
 	if (!logged.exchange(true))
 		Log::Info("Cleaner UI: active, in the composition");
@@ -686,10 +751,17 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	const bool quads = map && pipeline->quadComposition && (hudless || !(rootWords[14] >= 2 && rootWords[14] <= 5)) && !rootWords[15];
 	HudImages images; // Cleaner UI
 	const bool hud = quads && !hudless && device->uiPair && PrepareHud(images);
-	if (hud)
+	if (hud && images.byBare)
+	{
+		addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[0]); // with the map, XeFG's own aren't bound there
+		addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[1]);
+		addImage(13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.sways[0]);
+		addBuffer(32, &images.lists);
+	}
+	else if (hud)
 	{
 		addImage(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.wides[0]);
-		addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.layers[1]); // with the map, XeFG's own aren't bound there
+		addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.layers[1]);
 		addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.layers[0]);
 		addImage(13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.masks[0]);
 		addBuffer(32, &images.lists);
@@ -733,19 +805,88 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	}
 	HudPasses passes{};
 	const uint32_t tilesX = Groups(optical.width, 16), tilesY = Groups(optical.height, 16); // a group of the compositions by quads
+	const auto prepare = [&](DispatchInfo& pass, VkPipeline kernel, UINT x, UINT y, VkBuffer indirect = VK_NULL_HANDLE)
+	{
+		addBuffer(32, &images.lists);
+		pass = { kernel, pipeline->opticalLayout, write(), x, y, 1, indirect };
+		return pass.set != VK_NULL_HANDLE;
+	};
 	if (hud)
 	{
-		const auto prepare = [&](DispatchInfo& pass, VkPipeline kernel, UINT x, UINT y, VkBuffer indirect = VK_NULL_HANDLE)
-		{
-			addBuffer(32, &images.lists);
-			pass = { kernel, pipeline->opticalLayout, write(), x, y, 1, indirect };
-			return pass.set != VK_NULL_HANDLE;
-		};
 		passes.lists = images.lists.buffer;
 		std::copy_n(pc, MapWords, passes.words);
-		passes.words[31] = uint32_t(device->uiPair % 255) + 1; // the pair's stamp, and whether there's a mask of the pair before
-		if (TunedMap::Remembered(pipeline->hudPair, device->uiPair))
+		// The pair's stamp, and whether there's a mask of the pair before. By the game's image, whether there are the tiles of the one right
+		// before: if it's only looked at, it doesn't matter
+		passes.words[31] = uint32_t(device->uiPair % 255) + 1;
+		if (images.byBare ? pipeline->barePair + 1 == device->uiPair : TunedMap::Remembered(pipeline->hudPair, device->uiPair))
 			passes.words[31] += 256;
+		// Which of its two counts of a pair TunedHudBare.comp writes and TunedHudTiles.comp reads: the image of its tiles' number
+		passes.words[0] = 2 * (pipeline->barePair == device->uiPair ? pipeline->bareCurrent : pipeline->bareCurrent ^ 1);
+		// Whether that one lists the tiles whose interface moves, v11.7's passes have a list there; the other counts, once per pair; and
+		// whether the image is known to be of use
+		if (images.byBare)
+			passes.words[1] = 1 | (pipeline->barePair != device->uiPair ? 2 : 0) | (pipeline->bareWatch.known ? 4 : 0);
+		if (images.bare[1].imageView && pipeline->barePair != device->uiPair)
+		{
+			n = 0;
+			addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[0]);
+			addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[1]);
+			addImage(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bareTiles[1]);
+			addImage(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.bareTiles[0]);
+			addImage(16, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.smalls[0]);
+			addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[0]);
+			addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[1]);
+			if (!prepare(passes.bare, pipeline->hudBare, tilesX, tilesY))
+				return false;
+			passes.counts = images.counts;
+			passes.counted = images.counted;
+			pipeline->bareCurrent ^= 1;
+			pipeline->barePair = device->uiPair;
+			// How far the interface that moves went: the first two by the list, the third for each tile
+			for (uint32_t i = 0; i < 3 && images.byBare; ++i)
+			{
+				n = 0;
+				if (i == 1)
+				{
+					addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[0]);
+					addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[1]);
+					addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
+					addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[0]);
+					addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[1]);
+				}
+				if (i < 2)
+				{
+					addImage(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.smalls[1]);
+					addImage(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.smalls[0]);
+				}
+				if (i > 0)
+				{
+					addImage(13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.sways[i - 1]);
+					addImage(15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bareTiles[0]);
+				}
+				addImage(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.sways[i & 1]);
+				if (!(i == 2 ? prepare(passes.spread, pipeline->swaySpread, Groups(tilesX, 8), Groups(tilesY, 8))
+					: prepare(i ? passes.fine : passes.coarse, i ? pipeline->swayFine : pipeline->swayCoarse, HudListAt(TrialTiles), 0, images.lists.buffer)))
+					return false;
+			}
+		}
+	}
+	if (hud && images.byBare)
+	{
+		n = 0;
+		addImage(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.smalls[1]);
+		addImage(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.smalls[0]);
+		addImage(13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.sways[0]);
+		addImage(15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bareTiles[0]);
+		addBuffer(17, &optical.flow);
+		addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
+		addImage(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[0]);
+		addImage(28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[1]);
+		if (!prepare(passes.tiles, pipeline->hudTilesBare, Groups(tilesX, 8), Groups(tilesY, 8)))
+			return false;
+	}
+	else if (hud)
+	{
 		// The tiles, for each generated frame
 		n = 0;
 		addImage(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.ways[0]);
@@ -815,8 +956,8 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		const auto tiles = [&](VkPipeline kernel, HudList list)
 			{ Emit({ kernel, pipeline->opticalLayout, set, HudListAt(list), 0, 0, images.lists.buffer }, pc, MapWords); };
 		tiles(plain, PlainTiles);
-		tiles(sharp ? sharper : pipeline->quadHud, MaskTiles);
-		tiles(pipeline->quadLayer, LayerTiles);
+		tiles(images.byBare ? pipeline->quadSway : sharp ? sharper : pipeline->quadHud, MaskTiles);
+		tiles(images.byBare ? pipeline->quadBare : pipeline->quadLayer, LayerTiles);
 	}
 	else if (quads)
 		Emit({ sharp ? sharper : pipeline->quadComposition, pipeline->opticalLayout, set, tilesX, tilesY, 1 }, pc, MapWords);
@@ -828,7 +969,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	Plugin::options.sharpActive = sharp ? 2 : 0;
 	Plugin::options.opticalActive = true;
 	device->withoutOptical = 0;
-	Plugin::options.cleanUiActive = hud && pipeline->hudRemembered; // without, all of the tiles are plain
+	Plugin::CleanUiRuns(!hud ? 0 : images.byBare ? (pipeline->bareWatch.known ? 2 : 3) : pipeline->hudRemembered); // without, all of the tiles are plain
 	static std::atomic_bool logged = false;
 	if (!logged.exchange(true))
 		Log::Info("Optical warp in composition active, {}x{} {}", width, height, packed ? "8-bit" : "RGB10");
