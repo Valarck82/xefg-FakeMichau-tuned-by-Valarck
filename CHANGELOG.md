@@ -3,6 +3,13 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## v11.6 (build 81)
+
+The same as v11.5, with one change:
+
+- **Cleaner UI**: minimaps that scroll, like the one in Persona 3 Reload, get far fewer specks and broken edges. Very fast
+  scrolling still shows some.
+
 ## v11.5 (build 80)
 
 The same as v11, with one change:

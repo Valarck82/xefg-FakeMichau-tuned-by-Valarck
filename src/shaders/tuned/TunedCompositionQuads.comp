@@ -62,8 +62,8 @@ float weight(uvec4 n, uint quad, uint k)
 void main()
 {
 #ifdef LIST
-    uvec2 tile; bool light;
-    if (!takeTile(LIST, tile, light)) return;
+    uvec2 tile; bool light, moves;
+    if (!takeTile(LIST, tile, light, moves)) return;
     const uvec3 thread = uvec3(tile * 8u + gl_LocalInvocationID.xy, 0u);
 #define THREAD thread
 #else
@@ -246,7 +246,7 @@ void main()
                         Layered l;
                         l.here[0] = ownA[i]; l.here[1] = ownB[i];
                         l.from[0] = fromA[i]; l.from[1] = fromB[i];
-                        color[i] = hudApart(l, shade, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
+                        color[i] = hudApart(l, shade, moves, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
                             BLEND(oA[i], oB[i], w[2][i]), mix(1.0, w1[i], LINEAR(0.2, 0.1, most(abs(oA[i] - oB[i])))), color[i]);
                     }
                 }

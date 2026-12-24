@@ -44,6 +44,9 @@ const uint Few = 12u, FewStay = 6u, Large = 3u; // Large: tiles with Enough arou
 // vectors say, but as much as a bit farther, out of the region, or as where the mask knows that it's a light. In a tile with so many
 // pixels of those, that differ by more than Lit
 const int Outside = 8;
+// Interface that moves, as a map that scrolls: pixels of it that have another color than what was known. So many of those that had told Sure
+// frames, or any where it moved in the last pair, in the tile or next to it. One of a mark that was wrong at the start isn't that
+const uint Broken = 4u, Sure = 4u;
 const float Lit = 0.012, Alike = 0.025;     // and by how much not from each other
 // Of the layer's a. Under 0, but for Opaque, it's what is known of a pixel that isn't to be used
 const float Unknown = 0.98828125;           // may have interface. 1 is known not to, TunedHud.glsl
@@ -59,9 +62,12 @@ float packed(float a, uint times) { return (floor(a * 256.0 + 0.5) * 8.0 + float
 
 shared uint some, good;                     // pixels: near any interface, and told apart, those that hide the scene also in the high half
 shared int outside[4];                      // how those pixels differ from the vectors' scene, by 4096, and how many there are
-shared uint large;                          // tiles around with Enough
+shared uint broken;                         // those whose interface isn't what it was, and in the high half the ones that had told Sure
+shared uint large, moving;                  // tiles around with Enough, and where it moved
 shared uint pieces[16];                     // of each 4 x 4: 1 for each pixel that is told apart, and 32 for each that is lost
 
+// By a tile's x in way, what it's written as below
+bool moved(float was) { return abs(abs(was - 0.885) - 0.085) < 0.02; }
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
 float least(vec3 v) { return min(min(v.x, v.y), v.z); }
 bool inside(vec2 p) { return all(greaterThan(p, vec2(0.5))) && all(lessThan(p * pc.size.zw, vec2(1.0) - 0.5 * pc.size.zw)); }
@@ -108,11 +114,11 @@ float bound(vec3 seen, vec3 behind)
 vec4 asMasked(vec3 seen, float masked) { const float is = smoothstep(0.05, 0.4, masked); return vec4(seen * is, is > 0.98 ? Opaque : packed(min(1.0 - is, Unknown), 0u)); }
 
 // The layer of a pixel. near: whether there's any interface around; sure: how near; lit: whether it's a light by the mask; differs: from
-// the scene behind it, by the vectors, or Unseen
+// the scene behind it, by the vectors, or Unseen; broke: for broken, if it hid most of the scene and has another color now
 const float Unseen = 9.0;
-vec4 told(ivec2 id, vec2 p, out bool near, out bool lit, out float sure, out vec3 differs)
+vec4 told(ivec2 id, vec2 p, out bool near, out bool lit, out float sure, out vec3 differs, out uint broke)
 {
-    near = false; lit = false; sure = 0.0; differs = vec3(Unseen);
+    near = false; lit = false; sure = 0.0; differs = vec3(Unseen); broke = 0u;
     if (any(greaterThanEqual(uvec2(id), pc.limit.xy))) return vec4(0.0, 0.0, 0.0, 1.0); // the output ends inside of this tile
     const vec2 region = textureLod(sampler2D(wide, bilinear), p * pc.size.zw, 0.0).xy;
     const vec2 found = textureLod(sampler2D(mask, bilinear), p * pc.size.zw, 0.0).xy;
@@ -128,6 +134,7 @@ vec4 told(ivec2 id, vec2 p, out bool near, out bool lit, out float sure, out vec
     const uint bits = uint(abs(was.w) * 2048.0 + 0.5);
     uint times = bits & Most;
     float k = float(bits >> 3) / 256.0;
+    if (times > 0u && k < 0.3 && most(abs(b - was.xyz)) > k + 0.04) broke = times >= Sure ? 65537u : 1u; // whatever the scene is
     vec3 adds = was.xyz;
     bool lost = false;
 
@@ -199,20 +206,26 @@ void main()
     }
     if (gl_LocalInvocationIndex == 0u)
     {
-        some = 0u; good = 0u;
+        some = 0u; good = 0u; broken = 0u;
         const ivec2 end = textureSize(ways, 0) - 1;
-        uint count = 0u;
-        [[unroll]] for (int i = 0; i < 9; i++) if (i != 4) count += uint(texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), end), 0).x > 0.9);
-        large = count;
+        uint count = 0u, moves = 0u;
+        [[unroll]] for (int i = 0; i < 9; i++)
+        {
+            const float had = texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), end), 0).x;
+            count += uint(i != 4 && had > 0.9); moves += uint(moved(had));
+        }
+        large = count; moving = pc.flowLast.w > 255u ? moves : 0u;
     }
     if (gl_LocalInvocationIndex < 4u) outside[gl_LocalInvocationIndex] = 0;
     if (gl_LocalInvocationIndex < 16u) pieces[gl_LocalInvocationIndex] = 0u;
     barrier();
     bool near, lit;
+    uint broke;
     float sure;
     vec3 differs;
-    vec4 next = told(id, vec2(id) + 0.5, near, lit, sure, differs);
+    vec4 next = told(id, vec2(id) + 0.5, near, lit, sure, differs, broke);
     if (near) atomicOr(some, 1u);
+    if (broke > 0u) atomicAdd(broken, broke);
     const bool small = large < Large;
     [[branch]] if (small && (lit || sure < 0.4) && differs.x != Unseen)
     {
@@ -237,9 +250,10 @@ void main()
         // What the tiles were in the last pair: 1 with Enough, and less with a few, for these not to count as a large interface
         const float was = texelFetch(ways, ivec2(tile), 0).x;
         const bool enough = (good & 0xFFFFu) >= (was > 0.9 ? Stays : Enough), few = small && good >> 16u >= (was > 0.5 ? FewStay : Few);
-        // Another value over a light that goes with the camera, for TunedHudTiles.comp: 0.92 and 0.85
+        // Other values for TunedHudTiles.comp: 0.97 and 0.8 if the interface moves, and 0.92 and 0.85 over a light that goes with the camera
         const bool light = small && outside[3] >= Outside && most(abs(vec3(outside[0], outside[1], outside[2]))) > Lit * 4096.0 * float(outside[3]);
-        imageStore(way, ivec2(tile), vec4(enough ? light ? 0.92 : 1.0 : few ? light ? 0.85 : 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
+        const bool moves = broken >> 16u >= Broken || moving > 0u && broken > 0u;
+        imageStore(way, ivec2(tile), vec4(enough ? moves ? 0.97 : light ? 0.92 : 1.0 : few ? moves ? 0.8 : light ? 0.85 : 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
     }
     // Nothing to write, nor left from the last pairs in either of the two images
     if (some == 0u && last < 0.1) return;

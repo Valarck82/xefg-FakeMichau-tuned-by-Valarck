@@ -128,7 +128,7 @@ float hudAlike(vec4 a, vec4 b, vec3 sA, vec3 sB)
 // that it's right. so: whether each warp's scene moves as the vectors say; region: hudRegion here and where they come from; flowed and w1:
 // the optical flow's color, and the vectors' share against it; shade: how much brighter mA's scene is than mB's under a light that goes
 // with the camera. TunedCompositionQuads.comp only does it where it changes something
-vec3 hudApart(Layered l, vec3 shade, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
+vec3 hudApart(Layered l, vec3 shade, bool moves, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
 {
     // The interface here: what is known of it by each frame has to be alike, and opaque it's as well with the mask
     const float t = pc.flowStep.w / (1.0 + pc.flowStep.w), k = min(l.here[0].w, l.here[1].w);
@@ -159,9 +159,9 @@ vec3 hudApart(Layered l, vec3 shade, vec2 so, float region, float regionA, float
         by = mix(by, flowed, (1.0 - w1) * (1.0 - both * agree));
         trust *= LINEAR(0.03, 0.08, most(abs(mA - mB)));
     }
-    // Something that neither frame has here, nor the color by the mask
-    trust *= mix(1.0, hudStray(by, color, sA, sB, bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
-        bare ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region)));
+    // Something that neither frame has here, nor the color by the mask. An interface that moves is taken for the scene in parts: nearly nothing
+    trust *= mix(1.0, hudStray(by, color, sA, sB, moves ? vec2(0.04, 0.0132) : bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
+        bare || moves ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region)));
     // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0 - k, most(over)), max(aA > 0.0 ? 1.0 - aA : 1.0, aB > 0.0 ? 1.0 - aB : 1.0));
     return mix(color, by, trust * LINEAR(0.025, 0.05, most(abs(by - color))) * LINEAR(0.02, 0.06, some));
