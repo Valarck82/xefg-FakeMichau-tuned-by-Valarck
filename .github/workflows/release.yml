@@ -52,7 +52,7 @@ jobs:
           sha256sum --check <<< "${digest#sha256:}  $zip"
           unzip -l "$zip"
 
-          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' > notes.md
+          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
           printf '\nBuild %s, from the source at %s. GPLv3.\n' "$build" "$GITHUB_SHA" >> notes.md
           gh release create "$version" "$zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "dlssg-to-xefg by FakeMichau (tuned by valarck) $version" --notes-file notes.md --latest
