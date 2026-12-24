@@ -1,5 +1,5 @@
-# Publishes CHANGELOG.md's first entry as a release, with that entry as its notes. It doesn't build anything: the zip is the
-# one that build.yml made from this same source in testing, byte for byte
+# Publishes the draft release that build.yml made from this same source in testing, with CHANGELOG.md's first entry as its
+# notes. It doesn't build anything: the zip that was tested is the one that comes out
 name: Release
 
 on:
@@ -8,7 +8,6 @@ on:
     paths: [CHANGELOG.md]
 
 permissions:
-  actions: read
   contents: write
 
 jobs:
@@ -17,47 +16,29 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILT_IN: testing
         run: |
-          repo=repos/$GITHUB_REPOSITORY
-          # "## Build 26+vlck v12 (build 83)": FakeMichau's release it starts from, this fork's version and its build number
-          heading=$(grep -m1 '^## ' CHANGELOG.md)
-          [[ $heading =~ ^'## '('Build '([0-9]+)'+vlck '(v[0-9]+))' (build '([0-9]+)')'$ ]] || { echo "::error::CHANGELOG.md's first entry: $heading"; exit 1; }
-          title=${BASH_REMATCH[1]} base=${BASH_REMATCH[2]} version=${BASH_REMATCH[3]} build=${BASH_REMATCH[4]}
-          [[ $title == "$(sed -n 's/^#define VLCK_\(BASE\|VERSION\) "\(.*\)".*/\2/p' src/TunedVersion.h | paste -sd+)" ]] || { echo "::error::src/TunedVersion.h isn't $title"; exit 1; }
-          tag=build-$base+vlck-$version
+          source .github/version.sh
+          releases=repos/$GITHUB_REPOSITORY/releases
+          gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" > found.json
+          if [[ $(jq -r 'select(.draft | not) | .tag_name' found.json) ]]; then echo "$tag is already published"; exit 0; fi
 
-          published=$(gh api "$repo/releases?per_page=100" --jq '.[].tag_name')
-          if grep -qxF "$tag" <<< "$published"; then echo "$tag is already published"; exit 0; fi
+          drafts=$(jq -s length found.json)
+          [[ $drafts == 1 ]] || { echo "::error::$drafts drafts of $tag, there must be one"; exit 1; }
+          read -r id commit files name digest < <(jq -r '"\(.id) \(.target_commitish) \(.assets | length) \(.assets[0].name) \(.assets[0].digest)"' found.json)
+          [[ $files == 1 && $name == "$zip" ]] || { echo "::error::The draft has $files files, the first one is $name"; exit 1; }
+          git diff --exit-code --stat "$commit" HEAD -- src third_party dlssg-to-xefg.sln dlssg-to-xefg.vcxproj LICENSE ||
+            { echo "::error::The draft was built from ${commit::7}, whose source isn't this one"; exit 1; }
+          echo "$name $digest, built from $commit"
 
-          name=$(bash .github/build-name.sh)
-          [[ $name == *".build$build."* ]] || { echo "::error::CHANGELOG.md says build $build, but the source is $name"; exit 1; }
-
-          # Only from this repository's own pushes: a pull request can leave artifacts here too
-          found=()
-          while read -r run id digest; do
-            [[ $run ]] || continue
-            ours=$(gh api "$repo/actions/runs/$run" \
-              --jq '.event == "push" and .head_branch == env.BUILT_IN and .conclusion == "success"')
-            if [[ $ours == true ]]; then found+=("$run $id $digest"); fi
-          done < <(gh api "$repo/actions/artifacts?name=$name&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.id) \(.id) \(.digest)"')
-          [[ ${#found[@]} == 1 ]] || { echo "::error::${#found[@]} builds of $name in $BUILT_IN, there must be one"; exit 1; }
-          read -r run id digest <<< "${found[0]}"
-          commit=$(gh api "$repo/actions/runs/$run" --jq .head_sha)
-          date=$(gh api "$repo/commits/$commit" --jq '.commit.committer.date[:10]')
-
-          zip=dlssg-to-xefg-$base-vlck-$version.zip
-          gh api "$repo/actions/artifacts/$id/zip" > "$zip"
-          sha256sum --check <<< "${digest#sha256:}  $zip"
-          unzip -l "$zip"
-
+          date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d "$commit")
           awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
           printf '\n%s · build %s · %s · %s · GPLv3\n' "$title" "$build" "$date" "${commit::7}" >> notes.md
-          gh release create "$tag" "$zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$title (${commit::7})" --notes-file notes.md --latest
+          gh api -X PATCH "$releases/$id" -f name="$title (${commit::7})" -F body=@notes.md -f target_commitish="$GITHUB_SHA" \
+            -F draft=false -f make_latest=true --jq .html_url

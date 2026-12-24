@@ -1,5 +1,5 @@
-# Builds the dll when the source changes in testing, and leaves the zip in the run's artifacts. Nothing is published here:
-# release.yml publishes this same zip once it has been tested. It holds OptiScaler's custom\dlssg-to-xefg-vlck\dlssg layout, so it
+# Builds the dll when the source changes in testing, and leaves the zip in a draft release, which only the repository's owner
+# sees. release.yml publishes that same draft once it has been tested. The zip holds OptiScaler's custom\dlssg-to-xefg-vlck\dlssg layout, so it
 # extracts straight into the OptiScaler folder
 name: Build
 
@@ -9,7 +9,7 @@ on:
     paths: [src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -19,6 +19,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+
+      # Before anything is built: the version, and that it isn't out already
+      - name: Version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/version.sh
+          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .tag_name")
+          [[ -z $state ]] || { echo "::error::$tag is already published"; exit 1; }
 
       # The only ones of dxil-spirv's submodules its C API needs
       - name: dxil-spirv dependencies
@@ -46,19 +56,20 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
 
       - name: Package
-        id: package
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          source .github/version.sh
           mkdir -p package/custom/dlssg-to-xefg-vlck/dlssg
           cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg-vlck/dlssg
           cp LICENSE package/custom/dlssg-to-xefg-vlck
-          find package -type f -exec sha256sum {} +
-          name=$(bash .github/build-name.sh)
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          (cd package && find . -type f -exec sha256sum {} + && 7z a "../$zip" custom)
+          sha256sum "$zip"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.package.outputs.name }}
-          path: package
-          if-no-files-found: error
-          retention-days: 90
+          # A newer build of the same version takes the place of its draft
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id"); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
+          gh release create "$tag" "$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "$title (${GITHUB_SHA::7})" --notes "Build $build, not published yet"
