@@ -7,7 +7,7 @@
 const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u;
 const uint Row = 64u, Header = 16u;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
-const uint Hold = 0x80000000u;
+const uint Hold = 0x80000000u; // with a tile: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it
 uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
 uint stampAt(ivec2 tile) { return uint(int(tileAt(4u, 0u)) + tile.y * int(tilesOf().x) + tile.x); }

@@ -875,7 +875,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 	// valarck: which build a log is from. Goes up with every release, together with CHANGELOG.md
-	Log::Info("dlssg-to-xefg (Valarck) build {}", 79);
+	Log::Info("dlssg-to-xefg (Valarck) build {}", 80);
 
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
 	SetModel(api->GetInt(self, "Model", Plugin::options.model));

@@ -26,7 +26,7 @@ layout(set = 0, binding = 11) uniform texture2D ways;      // and its tiles, as 
 layout(set = 0, binding = 13) uniform texture2D wide;      // TunedHudGrow.comp's
 layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D layer;
 layout(set = 0, binding = 15) uniform texture2D mask;      // TunedHud.comp's
-layout(set = 0, binding = 16, rg8) uniform writeonly image2D way; // x: whether the tile is used, y: above 0 if the layer has something in it
+layout(set = 0, binding = 16, rg8) uniform writeonly image2D way; // x: whether the tile is used, above 0.5, y: above 0 if the layer has something in it
 layout(set = 0, binding = 19) uniform sampler bilinear;
 layout(set = 0, binding = 20) uniform texture2D frameA;
 layout(set = 0, binding = 21) uniform texture2D frameB;
@@ -237,7 +237,9 @@ void main()
         // What the tiles were in the last pair: 1 with Enough, and less with a few, for these not to count as a large interface
         const float was = texelFetch(ways, ivec2(tile), 0).x;
         const bool enough = (good & 0xFFFFu) >= (was > 0.9 ? Stays : Enough), few = small && good >> 16u >= (was > 0.5 ? FewStay : Few);
-        imageStore(way, ivec2(tile), vec4(enough ? 1.0 : few ? 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
+        // Another value over a light that goes with the camera, for TunedHudTiles.comp: 0.92 and 0.85
+        const bool light = small && outside[3] >= Outside && most(abs(vec3(outside[0], outside[1], outside[2]))) > Lit * 4096.0 * float(outside[3]);
+        imageStore(way, ivec2(tile), vec4(enough ? light ? 0.92 : 1.0 : few ? light ? 0.85 : 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
     }
     // Nothing to write, nor left from the last pairs in either of the two images
     if (some == 0u && last < 0.1) return;

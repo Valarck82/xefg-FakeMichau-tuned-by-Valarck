@@ -126,8 +126,9 @@ float hudAlike(vec4 a, vec4 b, vec3 sA, vec3 sB)
 }
 // The pixel with the interface apart from the scene, instead of color, which is made with the mask alone: also only where all this says
 // that it's right. so: whether each warp's scene moves as the vectors say; region: hudRegion here and where they come from; flowed and w1:
-// the optical flow's color, and the vectors' share against it. TunedCompositionQuads.comp only does it where it changes something
-vec3 hudApart(Layered l, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
+// the optical flow's color, and the vectors' share against it; shade: how much brighter mA's scene is than mB's under a light that goes
+// with the camera. TunedCompositionQuads.comp only does it where it changes something
+vec3 hudApart(Layered l, vec3 shade, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
 {
     // The interface here: what is known of it by each frame has to be alike, and opaque it's as well with the mask
     const float t = pc.flowStep.w / (1.0 + pc.flowStep.w), k = min(l.here[0].w, l.here[1].w);
@@ -150,7 +151,8 @@ vec3 hudApart(Layered l, vec2 so, float region, float regionA, float regionB, ve
     const float both = min(cleanA, cleanB), agree = max(LINEAR(0.3, 0.15, k * most(abs(a - b))), 0.25);
     const float onlyA = cleanA * (1.0 - cleanB), onlyB = cleanB * (1.0 - cleanA);
     trust *= max(both * agree, max(onlyA * so.x * hudFree(aA, regionA), onlyB * so.y * hudFree(aB, regionB)));
-    vec3 by = mix(b, a, clamp(mix(mix(w0, 1.0, onlyA), 0.0, onlyB), 0.0, 1.0)) * k + over;
+    const float w = clamp(mix(mix(w0, 1.0, onlyA), 0.0, onlyB), 0.0, 1.0);
+    vec3 by = (mix(b, a, w) + (w0 - w) * shade) * k + over;
     // Without interface here, XeFG's own share of the optical flow, unless the two of them say the same; and nothing if there's no copy
     if (bare)
     {

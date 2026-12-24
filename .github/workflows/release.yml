@@ -26,11 +26,11 @@ jobs:
         run: |
           repo=repos/$GITHUB_REPOSITORY
           heading=$(grep -m1 '^## ' CHANGELOG.md)
-          [[ $heading =~ ^'## '(v[0-9]+)' (build '([0-9]+)')'$ ]] || { echo "::error::CHANGELOG.md's first entry: $heading"; exit 1; }
-          version=${BASH_REMATCH[1]} build=${BASH_REMATCH[2]}
+          [[ $heading =~ ^'## '(v[0-9]+(\.[0-9]+)?)' (build '([0-9]+)')'$ ]] || { echo "::error::CHANGELOG.md's first entry: $heading"; exit 1; }
+          version=${BASH_REMATCH[1]} build=${BASH_REMATCH[3]}
 
           published=$(gh api "$repo/releases?per_page=100" --jq '.[].tag_name')
-          if grep -qx "$version" <<< "$published"; then echo "$version is already published"; exit 0; fi
+          if grep -qxF "$version" <<< "$published"; then echo "$version is already published"; exit 0; fi
 
           name=$(bash .github/build-name.sh)
           [[ $name == *".build$build."* ]] || { echo "::error::CHANGELOG.md says build $build, but the source is $name"; exit 1; }

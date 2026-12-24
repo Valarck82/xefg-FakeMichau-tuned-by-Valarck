@@ -3,6 +3,13 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## v11.5 (build 80)
+
+The same as v11, with one change:
+
+- **Cleaner UI**: with a light that goes with the camera, like the flashlight in STALKER 2, the dark disc that was left next to
+  the aiming dot is now much fainter.
+
 ## v11 (build 79)
 
 Now based on FakeMichau's build 26. **This build hasn't been tested on a real GPU yet.** If something goes wrong, v10 is still
