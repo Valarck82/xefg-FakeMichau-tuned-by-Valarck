@@ -1,0 +1,58 @@
+# Publishes CHANGELOG.md's first entry as a release, with that entry as its notes. It doesn't build anything: the zip is the
+# one that build.yml made from this same source in testing, byte for byte
+name: Release
+
+on:
+  push:
+    branches: [valarck]
+    paths: [CHANGELOG.md]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_IN: testing
+        run: |
+          repo=repos/$GITHUB_REPOSITORY
+          heading=$(grep -m1 '^## ' CHANGELOG.md)
+          [[ $heading =~ ^'## '(v[0-9]+)' (build '([0-9]+)')'$ ]] || { echo "::error::CHANGELOG.md's first entry: $heading"; exit 1; }
+          version=${BASH_REMATCH[1]} build=${BASH_REMATCH[2]}
+
+          published=$(gh api "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qx "$version" <<< "$published"; then echo "$version is already published"; exit 0; fi
+
+          name=$(bash .github/build-name.sh)
+          [[ $name == *".build$build."* ]] || { echo "::error::CHANGELOG.md says build $build, but the source is $name"; exit 1; }
+
+          # Only from this repository's own pushes: a pull request can leave artifacts here too
+          found=()
+          while read -r run id digest; do
+            [[ $run ]] || continue
+            ours=$(gh api "$repo/actions/runs/$run" \
+              --jq '.event == "push" and .head_branch == env.BUILT_IN and .conclusion == "success"')
+            if [[ $ours == true ]]; then found+=("$id $digest"); fi
+          done < <(gh api "$repo/actions/artifacts?name=$name&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.id) \(.id) \(.digest)"')
+          [[ ${#found[@]} == 1 ]] || { echo "::error::${#found[@]} builds of $name in $BUILT_IN, there must be one"; exit 1; }
+          read -r id digest <<< "${found[0]}"
+
+          zip=dlssg-to-xefg.tuned-by-valarck.$version.zip
+          gh api "$repo/actions/artifacts/$id/zip" > "$zip"
+          sha256sum --check <<< "${digest#sha256:}  $zip"
+          unzip -l "$zip"
+
+          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' > notes.md
+          printf '\nBuild %s, from the source at %s. GPLv3.\n' "$build" "$GITHUB_SHA" >> notes.md
+          gh release create "$version" "$zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "dlssg-to-xefg by FakeMichau (tuned by valarck) $version" --notes-file notes.md --latest
