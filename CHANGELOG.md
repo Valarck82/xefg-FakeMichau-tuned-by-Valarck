@@ -5,36 +5,40 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
 
 ## v11 (build 79)
 
-Now based on FakeMichau's build 26. What it brings:
+Now based on FakeMichau's build 26. **This build hasn't been tested on a real GPU yet.** If something goes wrong, v10 is still
+in the releases, and `dlssg_to_xefg_intel_is_better.log`, next to the dll, says what: logs are very welcome.
 
-- **Nvidia RTX cards** run XeFG's networks on their tensor cores with CUDA, on DX12 and Vulkan. We haven't been able to try
-  it on one yet.
-- **Variant** takes the place of *Wave matrices* and *Network port*. Auto picks the kernels for each GPU, CUDA on RTX cards.
-  *Int8 dot products* is now called *DP4a*, and turning *Network port* off is now *Stock*. Your saved settings still work.
-- **16-bit HDR** (scRGB) games get generated frames.
-- **Better edges on moving things** in games with inverted depth and an upscaler.
-- **New shaders for RDNA 4.**
-- **Model**, on Intel GPUs, or with a file of Intel's on the others, picks which of XeFG's networks runs.
-- **Reduced MVs and depth** goes down to half the output resolution also with an upscaler, up to 1.9x.
+**Fixed**
 
-The original's new *Tweaks* switch isn't here: its three options are still separate, with *Sharper motion* and *Reduced MVs
-and depth* off until you turn them on.
-
-What changes in this fork's options:
-
-- **Faster splat** is no longer part of *Apply recommended*: with it on, you don't get those better edges.
-  If you had it on, press *Apply recommended* again or turn it off by hand.
-- The reuse of the flow nets and the U-Net also works with CUDA. *U-Net resolution* and *Faster networks* don't.
-- **Cleaner UI** no longer takes a light that goes with the camera, like the flashlight in STALKER 2, for interface, and
-  crosshairs come out whole and clean on top of it. Fewer traces are left when a menu is closed with the camera still.
-- **Generated frames in games that give depth and motion vectors of different sizes**, seen in Stellar Blade with OptiFG and
-  in Silver Palace: XeFG turned all of them down. Now both get the same size before.
+- **Frame generation failed on every frame in games that give depth and motion vectors of different sizes**, as in Stellar
+  Blade with OptiFG and in Silver Palace. Now both get the same size before XeFG has them.
+- **Cleaner UI** no longer takes a soft light that goes with the camera, like the flashlight in STALKER 2, for interface.
+  Crosshairs stay whole on top of one, and fewer traces are left when a menu is closed with the camera still.
 - After a pause in frame generation, such as a menu, the first generated frame no longer mixes in the image from before it.
 - If a shader can't be created on a GPU, only the option that uses it is turned off. In v10 some took others with them.
-- **Measure and save frames** locks the options that it turns on and off while it measures.
+- Several smaller fixes, among them for games that change resolution or create their graphics device again.
 
-This build hasn't been tested on a real GPU yet. If something goes wrong,
-`dlssg_to_xefg_intel_is_better.log`, next to the dll, says what.
+**New, from build 26**
+
+- **CUDA** for Nvidia RTX cards: XeFG's networks run on their tensor cores, on DX12 and Vulkan.
+- **16-bit HDR** (scRGB) games get generated frames.
+- **Better edges on moving things** in games with inverted depth and an upscaler.
+- New shaders for RDNA 4.
+- **Reduced MVs and depth** goes down to half the output resolution also with an upscaler, up to 1.9x.
+- **Model**, on Intel GPUs, or with a file of Intel's on the others, picks which of XeFG's networks runs.
+
+**Changed in the menu**
+
+- *Wave matrices* is now called **Variant**, and *Int8 dot products*, **DP4a**. *Network port* is gone: turning it off is now
+  *Stock* in Variant. Your saved settings still work.
+- **Faster splat** is no longer part of *Apply recommended*: with it on, you don't get those better edges. If you had it on,
+  press *Apply recommended* again or turn it off by hand.
+- The reuse of the flow nets and the U-Net also works with CUDA. *U-Net resolution* and *Faster networks* don't.
+- **Measure and save frames** locks the options that it turns on and off while it measures.
+- The original's new *Tweaks* switch isn't here: its three options are still separate, with *Sharper motion* and *Reduced MVs
+  and depth* off until you turn them on.
+
+**Please test** Stellar Blade with OptiFG, Silver Palace, the flashlight in STALKER 2 with Cleaner UI, and CUDA on Nvidia.
 
 ## v10 (build 77)
 
