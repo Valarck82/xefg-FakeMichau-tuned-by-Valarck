@@ -38,8 +38,6 @@ in the releases, and `dlssg_to_xefg_intel_is_better.log`, next to the dll, says 
 - The original's new *Tweaks* switch isn't here: its three options are still separate, with *Sharper motion* and *Reduced MVs
   and depth* off until you turn them on.
 
-**Please test** Stellar Blade with OptiFG, Silver Palace, the flashlight in STALKER 2 with Cleaner UI, and CUDA on Nvidia.
-
 ## v10 (build 77)
 
 Changes since v9 (build 76):
