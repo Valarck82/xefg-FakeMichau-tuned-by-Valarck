@@ -1,5 +1,5 @@
 # Builds the dll when the source changes in testing, and leaves the zip in the run's artifacts. Nothing is published here:
-# release.yml publishes this same zip once it has been tested. It holds OptiScaler's custom\dlssg-to-xefg\dlssg layout, so it
+# release.yml publishes this same zip once it has been tested. It holds OptiScaler's custom\dlssg-to-xefg-vlck\dlssg layout, so it
 # extracts straight into the OptiScaler folder
 name: Build
 
@@ -49,9 +49,9 @@ jobs:
         id: package
         shell: bash
         run: |
-          mkdir -p package/custom/dlssg-to-xefg/dlssg
-          cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg/dlssg
-          cp LICENSE package/custom/dlssg-to-xefg
+          mkdir -p package/custom/dlssg-to-xefg-vlck/dlssg
+          cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg-vlck/dlssg
+          cp LICENSE package/custom/dlssg-to-xefg-vlck
           find package -type f -exec sha256sum {} +
           name=$(bash .github/build-name.sh)
           echo "name=$name" >> "$GITHUB_OUTPUT"

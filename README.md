@@ -53,28 +53,44 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 You need [OptiScaler](https://github.com/optiscaler/OptiScaler).
 
 1. Download the zip from this fork's [latest release](../../releases/latest).
-2. Extract it into your OptiScaler folder (the one with `OptiScaler.ini`). It adds a `custom` folder. It takes the
-   same place as the original dlssg-to-xefg, so it replaces it if you had it.
+2. Extract it into your OptiScaler folder (the one with `OptiScaler.ini`). It adds `custom\dlssg-to-xefg-vlck`.
+   The original has another folder, so you can have both installed.
 3. The OptiScaler folder also needs `libxess_fg.dll` from XeFG 1.3.1 or 1.3.4, unless the game already comes with
-   one. To use yours instead of the game's, put it next to this plugin's dll, in `custom\dlssg-to-xefg\dlssg`.
+   one. To use yours instead of the game's, put it next to this plugin's dll, in `custom\dlssg-to-xefg-vlck\dlssg`.
 4. Start the game, open the OptiScaler menu and set up frame generation in one of these two ways:
 
    **The game has DLSS Frame Generation**
 
    - **FG Input**: `DLSSG via Nvngx`
-   - **FG Nvngx**: `dlssg-to-xefg`
+   - **FG Nvngx**: `dlssg-to-xefg-vlck`
    - Turn on DLSS Frame Generation in the game's settings.
 
    **The game doesn't have it, or you want another input**
 
    - **FG Input**: any other one, for example `OptiFG (Upscaler)` or `FSR 3.1 FG`
    - **FG Output**: `DLSSG`
-   - **FG Nvngx Replacement**: `dlssg-to-xefg`
+   - **FG Nvngx Replacement**: `dlssg-to-xefg-vlck`
    - This way also needs the Streamline dlls in OptiScaler's `streamline` folder.
 
 5. Click **Save Settings** and restart the game.
 
 After that you'll find a **dlssg-to-xefg (Valarck)** tab under Plugins in the OptiScaler menu.
+
+With both installed, the **FG Nvngx** list has `dlssg-to-xefg`, the original, and `dlssg-to-xefg-vlck`, this fork. Each one has
+its own settings and log. After changing from one to the other, click **Save Settings** and restart the game, so that only the
+one in use is loaded.
+
+### Updating from v11.7 or older
+
+Those versions used the original's folder, `custom\dlssg-to-xefg`. A new one doesn't replace them: until you change it, OptiScaler
+keeps loading the old one. With the game closed:
+
+1. If you put `libxess_fg.dll` or `igxess_fg.dll` in `custom\dlssg-to-xefg\dlssg`, move them to
+   `custom\dlssg-to-xefg-vlck\dlssg`.
+2. Delete `custom\dlssg-to-xefg`. If you want the original too, extract its zip after that.
+3. In `OptiScaler.ini`, set `FGNvngxReplacement=dlssg-to-xefg-vlck`, or pick it in the menu later as in step 4 above.
+4. To keep your settings, rename `[Plugin.dlssg-to-xefg]` to `[Plugin.dlssg-to-xefg-vlck]` in the same file. Otherwise they start
+   at their defaults, and **Apply recommended** turns the speed-ups on again.
 
 ## Settings
 
