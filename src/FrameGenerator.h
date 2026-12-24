@@ -86,7 +86,7 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
-		uint64_t pair = 0; // goes up by one with each real frame, across contexts
+		uint64_t pair = 0; // goes up by one with each real frame, by more at a cut, and never the same in two contexts
 
 		~Context();
 	};

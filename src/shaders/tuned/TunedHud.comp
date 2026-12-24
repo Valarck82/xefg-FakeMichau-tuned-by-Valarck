@@ -128,17 +128,31 @@ vec2 found(out bool held)
 
     // By its shape, which also tells a translucent interface, or by its color where it's flat
     const float shape = smoothstep(0.55, 0.8, alike.x) * smoothstep(0.15, 0.4, alike.x - max(alike.y, alike.z));
-    // Nor that alone: where the vectors are wrong the scene also looks more alike in place. What's opaque hardly changes, and through what's
-    // translucent the change is a share of the one that the vectors say there is behind
-    float changes = stillError;
-    [[branch]] if (older && newer)
+    float level = smoothstep(4.0, 9.0, min(olderError, newerError) / (stillError + Noise));
+    [[branch]] if (level > 0.0 && stillError > 3.0e-4)
     {
-        float along = 0.0, whole = 0.0;
-        [[unroll]] for (int i = 0; i < G; i++) { const vec4 here = a[i] - b[i], behind = d[i] - c[i]; along += dot(here, behind); whole += dot(behind, behind); }
-        const float through = along / (whole + 1.0e-6);
-        if (through > 0.2 && through < 0.9) changes -= through * along;
+        // Nor that alone: where the vectors are wrong the scene also looks more alike in place. What's opaque hardly changes, and through
+        // what's translucent the change is a share of the one that the vectors say there is behind
+        float changes = stillError;
+        [[branch]] if (older && newer)
+        {
+            float along = 0.0, whole = 0.0;
+            [[unroll]] for (int i = 0; i < G; i++) { const vec4 here = a[i] - b[i], behind = d[i] - c[i]; along += dot(here, behind); whole += dot(behind, behind); }
+            const float through = along / (whole + 1.0e-6);
+            if (through > 0.2 && through < 0.9) changes -= through * along;
+        }
+        // And around a thin mark there's the scene: in one of the blocks some pixels are the same, and not what the vectors say, and the others
+        // something else than them in both frames
+        bool thin = false;
+        [[unroll]] for (int i = 0; i < G; i++)
+        {
+            const vec4 same = step(abs(a[i] - b[i]), vec4(0.006));
+            const float count = dot(same, One), mark = dot(same, a[i]) / max(count, 1.0);
+            const vec4 other = mix(vec4(mark), d[i], same), another = mix(vec4(mark), c[i], same);
+            thin = thin || count > 1.5 && all(greaterThan(min(abs(a[i] - other), abs(b[i] - another)), 0.1 + 0.05 * same));
+        }
+        if (!thin) level *= 1.0 - smoothstep(3.0e-4, 1.2e-3, changes);
     }
-    const float level = smoothstep(4.0, 9.0, min(olderError, newerError) / (stillError + Noise)) * (1.0 - smoothstep(3.0e-4, 1.2e-3, changes));
     const float now = max(shape, level);
     if (was > Found)
     {

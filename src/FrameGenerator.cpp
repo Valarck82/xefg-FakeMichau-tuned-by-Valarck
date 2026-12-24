@@ -2,6 +2,7 @@
 #include "RealVendor.h"
 #include "WaveMatrix.h"
 #include "D3D12OnVk.h"
+#include "TunedMap.h"
 #include "Log.h"
 #include "NetworkPort.h"
 #include "Plugin.h"
@@ -887,12 +888,23 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 
 	offers.defaultNetwork = model == XeFGModel;
 	const bool own = model == XeFGModel && (!vulkan || D3D12OnVk::OwnPasses(device));
-	const auto failed = vulkan ? NetworkPort::OwnFailures{} : NetworkPort::OwnPassesFailed();
+	auto failed = NetworkPort::OwnPassesFailed();
+	if (vulkan) // the others are of native D3D12's kernels, which one of D3D12OnVk's devices doesn't run
+		failed = { .networks = failed.networks, .port = failed.port, .sharpPass = failed.sharpPass };
 	offers.ownPasses = own && !failed.warps;
 	offers.columnSplat = own && !failed.warps && !failed.splat;
 	offers.cleanUi = own && !failed.warps && !failed.cleanUi;
-	offers.ownFailed = own && (failed.warps || failed.splat || failed.cleanUi);
-	offers.fastNetworks = dots && (vulkan ? D3D12OnVk::DotSubgroupSize(device) == 32 : WaveMatrix::DotWaveSize() == 32 &&
+	// Apart from the ones that aren't there because the device or the network can't have them
+	offers.warpsFailed = own && failed.warps;
+	offers.splatFailed = own && (failed.warps || failed.splat);
+	offers.cleanUiFailed = own && (failed.warps || failed.cleanUi);
+	const bool modes = own && !failed.warps;
+	offers.sharperFailed = modes && failed.sharper, offers.sharperHudlessFailed = modes && failed.sharperHudless;
+	offers.plainFailed = modes && failed.plain, offers.plainHudlessFailed = modes && failed.plainHudless;
+	offers.networksFailed = dots && failed.networks;
+	offers.portFailed = port && failed.port;
+	offers.sharpPassFailed = model == XeFGModel && failed.sharpPass;
+	offers.fastNetworks = dots && !failed.networks && (vulkan ? D3D12OnVk::DotSubgroupSize(device) == 32 : WaveMatrix::DotWaveSize() == 32 &&
 		WaveMatrix::Prepare(device).dots.dots == D3D12OnVk::DotProducts::Preferred); // NetworkPort.cpp's FastNetworks()
 	offers.skipWaits = vulkan;
 	offers.reuse = port;
@@ -1055,6 +1067,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.initFlags = (depthInverted ? XEFGD_INIT_FLAG_INVERTED_DEPTH : 0) |
 		(params.GetOr<uint32_t>("DLSSG.MvecJittered", 0) ? XEFGD_INIT_FLAG_JITTERED_MV : 0);
 	wanted.uiMode = hudless ? XEFGD_UI_MODE_BACKBUFFER_HUDLESS : XEFGD_UI_MODE_AUTO;
+	NetworkPort::LogDevice(device.Get(), mvecs);
 	wanted.model = PickModel(device.Get());
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
@@ -1184,8 +1197,12 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	data.resetHistory = reset;
 
 	// XeFG needs both frames to have hudless or neither
-	static uint64_t pairs = 0;
-	context->pair = ++pairs;
+	// By context: with one count for all, each of two that take turns would see every other one, and Cleaner UI would never have a pair before.
+	// What it learnt doesn't go past a cut
+	static std::atomic_uint64_t contexts = 0;
+	if (!context->pair)
+		context->pair = ++contexts << 32;
+	context->pair += reset ? TunedMap::PairsRemembered + 1 : 1;
 	context->pairValid = captured && previous.valid && !reset && (frame.hudless != nullptr) == (previous.hudless != nullptr);
 	frame.valid = captured;
 	return paired;
@@ -1402,7 +1419,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	}
 
 	if (first)
+	{
 		Timing::RealFrame();
+		Plugin::LogOptions(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1));
+	}
 
 	// What reads the game's resources at a set's first evaluation goes to the capture list where there is one. It runs
 	// right before cmdList with the resources in the same states, so anything recorded there could be in cmdList too.

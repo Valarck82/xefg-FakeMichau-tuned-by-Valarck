@@ -13,8 +13,8 @@
 // scene as there can be: with less, the generated frame would keep more of a real frame's than there is. A pixel that isn't told by what
 // was known of it is lost, by another interface or by vectors that are wrong, and isn't used until it's told again.
 //
-// A tile of 16 x 16 pixels, a group of the compositions, with enough pixels told is made by TunedCompositionQuads.comp with LAYER. A
-// thread per pixel, once per pair of real frames, of the tiles that TunedHudNear.comp lists
+// A tile of 16 x 16 pixels, a group of the compositions, with enough pixels told, or a few of a small mark, is made by
+// TunedCompositionQuads.comp with LAYER. A thread per pixel, once per pair of real frames, of the tiles that TunedHudNear.comp lists
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(push_constant) uniform Params
 {
@@ -36,7 +36,10 @@ layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
 layout(set = 0, binding = 33, r32ui) uniform uimage2D scenes;
 #include "TunedHudLists.glsl"
 
-const uint Enough = 96u;                    // pixels told apart for a tile to be used
+// Pixels told apart for a tile to be used, and for it to go on being: with a single number it comes and goes from pair to pair
+const uint Enough = 128u, Stays = 64u;
+// The same for the ones that hide the scene, for a tile that isn't by a large interface: an aiming mark has only those
+const uint Few = 12u, FewStay = 6u, Large = 3u; // Large: tiles with Enough around it
 // Of the layer's a. Under 0, but for Opaque, it's what is known of a pixel that isn't to be used
 const float Unknown = 0.98828125;           // may have interface. 1 is known not to, TunedHud.glsl
 const float Opaque = -1.0 / 256.0;          // taken for it without knowing: the compositions go by the mask
@@ -48,7 +51,7 @@ const float Slowest = 0.125;                // the least that a new scene counts
 const float Noise = 2.5e-4;                 // variance of the scenes that doesn't tell anything
 float packed(float a, uint times) { return (floor(a * 256.0 + 0.5) * 8.0 + float(times)) / 2048.0; }
 
-shared uint some, good;                     // pixels: near any interface, and told apart
+shared uint some, good;                     // pixels: near any interface, and told apart, those that hide the scene also in the high half
 shared uint pieces[16];                     // of each 4 x 4: 1 for each pixel that is told apart, and 32 for each that is lost
 
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -94,7 +97,7 @@ float bound(vec3 seen, vec3 behind)
     return clamp(least(min((seen + slack) / (behind + 0.001), (1.0 - seen + slack) / (1.001 - behind))), 0.0, 1.0);
 }
 // As the mask alone takes it
-vec4 asMasked(vec3 seen, float masked) { const float is = smoothstep(0.05, 0.4, masked); return vec4(seen * is, is > 0.98 ? Opaque : min(1.0 - is, Unknown)); }
+vec4 asMasked(vec3 seen, float masked) { const float is = smoothstep(0.05, 0.4, masked); return vec4(seen * is, is > 0.98 ? Opaque : packed(min(1.0 - is, Unknown), 0u)); }
 
 // The layer of a pixel. near: whether there's any interface around
 vec4 told(ivec2 id, vec2 p, out bool near)
@@ -156,7 +159,8 @@ vec4 told(ivec2 id, vec2 p, out bool near)
     }
     // Interface that isn't told apart: as the mask alone takes it
     if (times == 0u) return sure > 0.7 || masked > 0.05 ? asMasked(b, masked) : vec4(0.0, 0.0, 0.0, Unknown);
-    if (k > Free) return vec4(0.0, 0.0, 0.0, packed(1.0, times));
+    // From 1 up, a half doesn't have the last one of those bits
+    if (k > Free) return vec4(0.0, 0.0, 0.0, packed(1.0, min(times + 1u, 6u) & 6u));
     if (sure < 0.4) return vec4(0.0, 0.0, 0.0, Unknown);
     return vec4(adds, times >= Used && !lost ? packed(k, times) : -packed(k, times));
 }
@@ -182,12 +186,21 @@ void main()
     if (near) atomicOr(some, 1u);
     const uint piece = gl_LocalInvocationID.y / 4u * 4u + gl_LocalInvocationID.x / 4u;
     const bool apart = next.w >= 0.0 && next.w < Free;
-    if (apart) { atomicAdd(good, 1u); atomicAdd(pieces[piece], 1u); }
+    if (apart) { atomicAdd(good, next.w < 0.5 ? 65537u : 1u); atomicAdd(pieces[piece], 1u); }
     else if (next.w < 0.0 && next.w != Opaque) atomicAdd(pieces[piece], 32u);
     barrier();
     // Without a pair before, all of both images has to be written: they have what was in them the last time
     const float last = pc.flowLast.w > 255u ? texelFetch(ways, ivec2(tile), 0).y : 1.0;
-    if (gl_LocalInvocationIndex == 0u) imageStore(way, ivec2(tile), vec4(good >= Enough ? 1.0 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
+    if (gl_LocalInvocationIndex == 0u)
+    {
+        // What the tiles were in the last pair: 1 with Enough, and less with a few, for these not to count as a large interface
+        const ivec2 end = textureSize(ways, 0) - 1;
+        const float was = texelFetch(ways, ivec2(tile), 0).x;
+        uint large = 0u;
+        [[unroll]] for (int i = 0; i < 9; i++) if (i != 4) large += uint(texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), end), 0).x > 0.9);
+        const bool enough = (good & 0xFFFFu) >= (was > 0.9 ? Stays : Enough), few = large < Large && good >> 16u >= (was > 0.5 ? FewStay : Few);
+        imageStore(way, ivec2(tile), vec4(enough ? 1.0 : few ? 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
+    }
     // Nothing to write, nor left from the last pairs in either of the two images
     if (some == 0u && last < 0.1) return;
     // Not a loose dot among others that are lost

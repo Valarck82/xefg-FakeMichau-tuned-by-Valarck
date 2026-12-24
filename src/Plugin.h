@@ -157,7 +157,11 @@ namespace Plugin
 		std::atomic_bool ownPasses = true;      // Optical warp in composition, Rewritten warp
 		std::atomic_bool columnSplat = true;    // Faster splat, which needs them
 		std::atomic_bool cleanUi = true;        // and Cleaner UI
-		std::atomic_bool ownFailed = false;     // some of these four aren't there because the driver couldn't create their shaders
+		// What isn't there because its shaders couldn't be created: of these four, which the tab leaves out, and Faster networks
+		std::atomic_bool warpsFailed = false, splatFailed = false, cleanUiFailed = false, networksFailed = false;
+		std::atomic_bool portFailed = false, sharpPassFailed = false; // and the network port, and Sharper motion in a pass of its own
+		// The first two in one of their modes: with Sharper motion on or off, and UI interpolation on or, the Hudless ones, off
+		std::atomic_bool sharperFailed = false, sharperHudlessFailed = false, plainFailed = false, plainHudlessFailed = false;
 		std::atomic_bool fastNetworks = true;
 		std::atomic_bool skipWaits = true;
 		std::atomic_bool reuse = true;          // the network port runs
@@ -179,4 +183,10 @@ namespace Plugin
 	};
 
 	void Report(const Status& status);
+
+	// Once per real frame: the options and the generated frames in the log, when they have changed, for the ones that people send
+	void LogOptions(uint32_t generatedFrames);
+
+	// Once per pair of real frames with Cleaner UI: whether it had what it learnt with the pair before. If it goes on without, it's logged
+	void CleanUiPair(bool remembered);
 } // namespace Plugin

@@ -112,6 +112,7 @@ namespace
 		StemLow,     // 41888, the same for depth and motion vectors smaller than the output (two, by the depth's direction)
 		Blend,       // 6032, replaced by SharpBlend.hlsl while that is on
 		Splat,       // 4004, the motion vector splat for inverted depth (TunedNative.inl)
+		UNetOther,   // the U-Net's for less than Shader Model 6.6, not ported: only known not to touch the warp's images (NativeSeen)
 	};
 
 	struct Known
@@ -163,6 +164,18 @@ namespace
 		{ 42068, 0x650b97d5a03a5927, Layer::StemLow, 0 },
 		{ 6108, 0x1213971ea7ad8726, Layer::Blend, 0 },
 		{ 4004, 0x93ba36c35641a467, Layer::Splat, 0 },
+		// What XeFG has for its U-Net where the runtime has Shader Model 6.5 or 6.4 (Windows 10's own)
+		{ 29060, 0xeda91d19c73c71bf, Layer::UNetOther, 0 },
+		{ 35372, 0x1f662a5e8df9e4af, Layer::UNetOther, 0 },
+		{ 39976, 0x459d23a8406c86ed, Layer::UNetOther, 0 },
+		{ 47748, 0x4c6d0b7c32f4a07e, Layer::UNetOther, 0 },
+		{ 53336, 0x9b44d989c694d017, Layer::UNetOther, 0 },
+		{ 53968, 0x121a0adb2c8c68fe, Layer::UNetOther, 0 },
+		{ 53968, 0x3767d02618a879fa, Layer::UNetOther, 0 },
+		{ 56472, 0x7ca6c59639112f16, Layer::UNetOther, 0 },
+		{ 56476, 0x7629da4be55a0921, Layer::UNetOther, 0 },
+		{ 61536, 0x5eea74baa3b8059c, Layer::UNetOther, 0 },
+		{ 61536, 0x7c85efcdeb84064e, Layer::UNetOther, 0 },
 	};
 
 	// Where XeFG's root signature puts a register: root parameter and descriptor offset in its table
@@ -229,7 +242,7 @@ namespace
 	constexpr const char* PartNames[Parts] = { "coarse flow net", "refinement flow net", "fusion U-Net" };
 	constexpr const char* LayerNames[] = { "CoarseIn", "CoarseDown", "CoarseConv", "CoarseHead", "RefineIn", "RefineDown",
 		"RefineConv", "RefineHead", "UNet0", "UNet1", "UNet2", "UNet3", "UNet4", "UNet5", "UNet6", "UNet7", "UNet8", "UNet9",
-		"UNet10", "FlowUp", "Stem", "StemLow", "Blend", "Splat" };
+		"UNet10", "FlowUp", "Stem", "StemLow", "Blend", "Splat", "UNetOther" };
 
 	// Every compute pipeline XeFG created, by blob size and hash: what a part that didn't match should have found
 	struct Seen
@@ -672,7 +685,9 @@ namespace
 		Part coarse, refine, unet;
 		Products products;
 		std::vector<ComPtr<ID3D12Resource>> retired; // tensors of other sizes, maybe still in flight
-		bool failed = false;
+		bool failed = false;                      // nothing of the dll's runs on this device
+		bool networkFailed = false;               // a kernel of the network's couldn't be created: XeFG's networks run, the rest goes on
+		bool sharpFailed = false;                 // or SharpBlend.hlsl's, for Sharper motion in a pass of its own
 	};
 
 	// Never destroyed: at process exit the device may be gone before static destructors run
@@ -738,8 +753,37 @@ namespace
 	bool FastKernelFailed(const uint8_t* blob); // or one of TunedNetworks.h's
 	std::vector<Blob> NativeVersions(const Job& job); // of one of them, in the order they're tried
 	std::string NativeName(const uint8_t* blob); // empty: not one of them
+	uint32_t NativeRootWords(const uint8_t* blob); // of its root signature, 0: not one of them
 
-	// What a kernel that can't be created may be due to, for the log: D3D12's runtime, the highest Shader Model and the driver
+	// The module that a function is in, and the ones that it goes to if it's detoured, each once
+	std::string ModulesOf(const void* function)
+	{
+		std::string names, last;
+		for (int i = 0; i < 5; i++)
+		{
+			HMODULE module = nullptr;
+			if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				static_cast<LPCWSTR>(function), &module))
+			{
+				const auto file = ModulePath(module).filename().u8string();
+				if (const std::string name(file.begin(), file.end()); name != last)
+					names += (names.empty() ? "" : " -> ") + name, last = name;
+			}
+			// jmp to an offset, or to an address that is at one
+			const auto* code = static_cast<const uint8_t*>(function);
+			int32_t offset;
+			if (code[0] == 0xE9)
+				memcpy(&offset, code + 1, 4), function = code + 5 + offset;
+			else if (code[0] == 0xFF && code[1] == 0x25)
+				memcpy(&offset, code + 2, 4), memcpy(&function, code + 6 + offset, sizeof(function));
+			else
+				break;
+		}
+		return names.empty() ? "none" : names;
+	}
+
+	// What a kernel that can't be created may be due to, for the log: D3D12's runtime, the highest Shader Model, the driver, and what the
+	// device and the two calls are of, since something else's may be hooked in
 	std::string Runtime(ID3D12Device* device)
 	{
 		const HMODULE core = GetModuleHandleW(L"D3D12Core.dll");
@@ -756,13 +800,18 @@ namespace
 		if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(),
 			IID_PPV_ARGS(&adapter))))
 			adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
-		return std::format("D3D12 runtime {} from {}, Shader Model {}.{}, driver {}.{}.{}.{}", sdk ? std::to_string(*sdk) : "unknown",
-			core ? ModulePath(core).string() : "Windows", highest >> 4, highest & 15, HIWORD(driver.HighPart), LOWORD(driver.HighPart),
-			HIWORD(driver.LowPart), LOWORD(driver.LowPart));
+		const auto path = core ? ModulePath(core).u8string() : std::u8string(u8"Windows"); // string() throws for what the code page lacks
+		const auto* functions = *reinterpret_cast<const void* const* const*>(device);
+		return std::format("D3D12 runtime {} from {}, Shader Model {}.{}, driver {}.{}.{}.{}, device of {}, CreateRootSignature of {}, "
+			"CreateComputePipelineState of {}", sdk ? std::to_string(*sdk) : "unknown",
+			std::string(path.begin(), path.end()), highest >> 4, highest & 15, HIWORD(driver.HighPart), LOWORD(driver.HighPart),
+			HIWORD(driver.LowPart), LOWORD(driver.LowPart), ModulesOf(functions), ModulesOf(functions[16]), ModulesOf(functions[11]));
 	}
 
-	HRESULT CreateKernel(const Job& job, const Blob& blob, Kernel& kernel)
+	// start: of what it was creating when it failed, the root signature or, if there's one, the pipeline
+	HRESULT CreateKernel(const Job& job, const Blob& blob, Kernel& kernel, std::chrono::steady_clock::time_point& start)
 	{
+		start = std::chrono::steady_clock::now();
 		const auto [data, size] = blob;
 		// DXIL carries its root signature, the SPIR-V kernels' are apart
 		Blob rootSignature = job.owner ? job.rootSignature : blob;
@@ -786,6 +835,7 @@ namespace
 			IID_PPV_ARGS(&kernel.rootSignature)); FAILED(result))
 			return result;
 
+		start = std::chrono::steady_clock::now();
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{ kernel.rootSignature.Get(), { data, size } };
 		creatingKernel = true;
 		const HRESULT result = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
@@ -796,24 +846,34 @@ namespace
 	bool CreateKernel(const Job& job, Kernel& kernel)
 	{
 		const auto versions = NativeVersions(job);
-		for (size_t i = 0; i < versions.size(); i++)
+		// Each one twice, for what only fails once
+		for (size_t i = 0; i < versions.size() * 2; i++)
 		{
-			const auto start = std::chrono::steady_clock::now();
-			const HRESULT result = CreateKernel(job, versions[i], kernel);
-			const auto name = NativeName(versions[i].data);
+			const Blob& version = versions[i / 2];
+			std::chrono::steady_clock::time_point start;
+			const HRESULT result = CreateKernel(job, version, kernel, start);
+			auto name = NativeName(version.data);
+			if (name.empty())
+				name = "a kernel of the network's";
 			if (SUCCEEDED(result))
 			{
 				if (i)
-					Log::Info("Network port: {} could be created", name);
+					Log::Info("Network port: {} could be created{}", name, i % 2 ? " the second time" : "");
 				return true;
 			}
-			Log::Warn("Network port: the driver couldn't create {}, {} bytes: {:08X} after {:.0f} ms, device {:08X}{}",
-				name.empty() ? "a kernel of the network's" : name, versions[i].size, uint32_t(result),
-				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
-				uint32_t(D3D12OnVk::IsDevice(job.device.Get()) ? S_OK : job.device->GetDeviceRemovedReason()), i + 1 < versions.size() ? ". Trying " + NativeName(versions[i + 1].data) : "");
+			// What failed and not whose fault it is: the runtime, a layer that is hooked in or the driver
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			const HRESULT removed = D3D12OnVk::IsDevice(job.device.Get()) ? S_OK : job.device->GetDeviceRemovedReason();
+			const uint32_t words = NativeRootWords(version.data);
+			Log::Warn("Network port: couldn't create {}, {} bytes{}, at its {}: {:08X} after {:.2f} ms, device {:08X}{}", name, version.size,
+				words ? std::format(", a root signature of {} DWORDs", words) : "", kernel.rootSignature ? "pipeline" : "root signature",
+				uint32_t(result), ms, uint32_t(removed),
+				FAILED(removed) || i + 1 == versions.size() * 2 ? "" : i % 2 ? ". Trying " + NativeName(versions[i / 2 + 1].data) : ". Trying again");
 			kernel = {};
-			if (static bool logged = false; !D3D12OnVk::IsDevice(job.device.Get()) && !std::exchange(logged, true))
-				Log::Info("Network port: {}", Runtime(job.device.Get()));
+			if (FAILED(removed))
+				break;
+			if (i % 2 == 0)
+				Sleep(20);
 		}
 		return false;
 	}
@@ -821,7 +881,7 @@ namespace
 	void Work()
 	{
 		std::chrono::steady_clock::time_point started;
-		uint32_t created = 0;
+		uint32_t created = 0, failed = 0;
 
 		for (;;)
 		{
@@ -839,13 +899,15 @@ namespace
 			bool ok = true;
 			if (!stale)
 			{
-				if (!created)
+				if (!created && !failed)
 					started = std::chrono::steady_clock::now();
 				ok = CreateKernel(job, kernel);
-				created++;
+				created += ok, failed += !ok;
 			}
+			// Not a kernel that can't be created: the port has to wait for another device, and nothing is left off on that one
+			const bool removed = !ok && !stale && !D3D12OnVk::IsDevice(job.device.Get()) && FAILED(job.device->GetDeviceRemovedReason());
 
-			bool faster = false; // one of TunedNetworks.h's failed
+			bool faster = false, sharp = false; // one of TunedNetworks.h's failed, or SharpBlend.hlsl's
 			const char* native = nullptr; // or one of TunedNative.inl's
 			{
 				std::scoped_lock guard(lock);
@@ -853,23 +915,31 @@ namespace
 				{
 					if (ok)
 						port.kernels[job.blob.data] = std::move(kernel);
+					else if (removed)
+						port.failed = true;
 					else if (job.owner)
 						port.products.state = Products::Failed;
 					else if (FastKernelFailed(job.blob.data))
 						faster = true;
+					else if (job.blob.data == B(SharpBlend).data || job.blob.data == B(SharpBlendHalf).data)
+						sharp = port.sharpFailed = true;
 					else if (!(native = NativeKernelFailed(job.blob.data)))
-						port.failed = true;
+						port.networkFailed = true;
 				}
 			}
 
-			if (!ok && !stale && job.owner)
+			if (removed)
+				Log::Error("Network port: the device was removed while creating a kernel");
+			else if (!ok && !stale && job.owner)
 				Log::Warn("Network port: creating a kernel with fewer products failed, the ones that read the weights run");
 			else if (faster)
 				Log::Warn("Network port: creating one of the faster networks' kernels failed, the usual ones run");
+			else if (sharp)
+				Log::Error("Sharp blend: its shader can't be created here, XeFG's own blend runs where it isn't in the dll's composition");
 			else if (native)
-				Log::Error("{}: off, this driver can't create its shaders. The rest goes on", native);
+				Log::Error("{}: off, its shaders can't be created here. The rest goes on", native);
 			else if (!ok && !stale)
-				Log::Error("Network port: creating a kernel failed, XeFG's shaders run");
+				Log::Error("Network port: creating a kernel failed, XeFG's networks run");
 
 			// Nothing of the job's device is held once the worker is idle (Release waits for that)
 			job.device.Reset();
@@ -886,11 +956,11 @@ namespace
 			}
 			queue.idle.notify_all();
 
-			if (drained && created)
+			if (drained && (created || failed))
 			{
 				const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-				Log::Info("Network port: {} kernels created in {:.0f} ms", created, ms);
-				created = 0;
+				Log::Info("Network port: {} kernels created in {:.0f} ms{}", created, ms, failed ? std::format(", {} couldn't be", failed) : "");
+				created = failed = 0;
 			}
 		}
 	}
@@ -1259,6 +1329,9 @@ namespace
 		return !port.failed;
 	}
 
+	// The same for what replaces XeFG's networks
+	bool PrepareNetwork(ID3D12Device* device) { return Prepare(device) && !port.networkFailed; }
+
 	// XeFG's descriptor for register reg of type type in the captured dispatch
 	D3D12_GPU_DESCRIPTOR_HANDLE Descriptor(const Capture& c, D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg)
 	{
@@ -1318,7 +1391,7 @@ namespace
 	{
 		std::scoped_lock guard(lock);
 		ComPtr<ID3D12Device> device;
-		if (FAILED(list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
+		if (FAILED(list->GetDevice(IID_PPV_ARGS(&device))) || !PrepareNetwork(device.Get()))
 			return false;
 
 		constexpr uint32_t Words = 33, Sentinel = 0xD0E5 | 32 << 16, WaitFrames = 240;
@@ -1719,7 +1792,7 @@ namespace
 		Profile::Part profilePart("coarse");
 		// Before any descriptor offset: it sets the descriptor size
 		ComPtr<ID3D12Device> device;
-		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
+		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !PrepareNetwork(device.Get()))
 			return Result::Failed;
 
 		const auto& c = r.captured;
@@ -1841,7 +1914,7 @@ namespace
 	{
 		Profile::Part profilePart("refine");
 		ComPtr<ID3D12Device> device;
-		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
+		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !PrepareNetwork(device.Get()))
 			return Result::Failed;
 
 		const auto& c = r.captured;
@@ -2125,7 +2198,7 @@ namespace
 	{
 		Profile::Part profilePart("unet");
 		ComPtr<ID3D12Device> device;
-		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
+		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !PrepareNetwork(device.Get()))
 			return Result::Failed;
 
 		const auto& c = r.captured;
@@ -2597,7 +2670,7 @@ namespace
 	Result RecordBlend(Recording& r, const Capture& blend)
 	{
 		ComPtr<ID3D12Device> device;
-		if (!r.stem.shader || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
+		if (!r.stem.shader || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()) || port.sharpFailed)
 			return Result::Failed;
 
 		const auto* s = Constants(r.stem, 6);
@@ -3172,6 +3245,18 @@ void NetworkPort::Release(ID3D12Device* device)
 	queue.idle.wait(guard, [] { return !queue.busy; });
 }
 
+void NetworkPort::LogDevice(ID3D12Device* device, ID3D12Resource* input)
+{
+	static ID3D12Device* logged = nullptr;
+	if (std::exchange(logged, device) == device || D3D12OnVk::IsDevice(device))
+		return;
+	D3D12_HEAP_PROPERTIES heap{};
+	D3D12_HEAP_FLAGS flags{};
+	const bool known = input && SUCCEEDED(input->GetHeapProperties(&heap, &flags));
+	Log::Info("{}. The game's motion vectors {}, d3d11.dll {}", Runtime(device), !known ? "of an unknown heap" : flags & D3D12_HEAP_FLAG_SHARED ?
+		"shared with another device or API" : "not shared", GetModuleHandleW(L"d3d11.dll") ? "loaded" : "not loaded");
+}
+
 void NetworkPort::Trim()
 {
 	Part parts[3];
@@ -3192,7 +3277,9 @@ void NetworkPort::Trim()
 NetworkPort::OwnFailures NetworkPort::OwnPassesFailed()
 {
 	const uint32_t failed = nativeFailed;
-	return { (failed & OwnWarps) != 0, (failed & OwnSplat) != 0, (failed & OwnCleanUi) != 0 };
+	std::scoped_lock guard(lock);
+	return { (failed & OwnWarps) != 0, (failed & OwnSplat) != 0, (failed & OwnCleanUi) != 0, port.fastFailed, (failed & OwnSharper) != 0,
+		(failed & OwnSharperHudless) != 0, (failed & OwnQuads) != 0, (failed & OwnPixels) != 0, port.networkFailed, port.sharpFailed };
 }
 
 uint32_t NetworkPort::SubgroupSize(const void* blob)
@@ -3412,11 +3499,13 @@ void NetworkPort::End()
 			pairFlows = {};
 	}
 
-	if (recording && recording->sharp && !recording->blended)
+	if (recording && recording->sharp)
 	{
-		static bool logged = false;
-		if (!std::exchange(logged, true))
-			Log::Warn("Sharp blend: XeFG's blend isn't one it knows, XeFG's own runs");
+		// Not for an evaluation or two that XeFG skips
+		static uint32_t without = 0; // in a row
+		without = recording->blended ? 0 : without + 1;
+		if (without == 30)
+			Log::Warn("Sharp blend: XeFG's blend hasn't been seen in {} evaluations: it isn't one it knows, or XeFG skips them", without);
 	}
 
 	if (recording && !recording->captured.empty())

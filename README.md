@@ -74,7 +74,7 @@ You need [OptiScaler](https://github.com/optiscaler/OptiScaler).
 
 5. Click **Save Settings** and restart the game.
 
-After that you'll find this version's tab under Plugins in the OptiScaler menu.
+After that you'll find a **dlssg-to-xefg (Valarck)** tab under Plugins in the OptiScaler menu.
 
 ## Settings
 

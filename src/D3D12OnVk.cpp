@@ -1174,6 +1174,7 @@ namespace
 		Resource* hudLists = nullptr;
 		uint32_t hudCurrent = 0;
 		uint64_t hudPair = 0;
+		bool hudRemembered = false; // the last pair went on from the one before
 		bool hudFailed = false;
 		VkPipelineLayout mapLayout = VK_NULL_HANDLE;
 		VkDescriptorSetLayout mapSet = VK_NULL_HANDLE;

@@ -3,7 +3,7 @@ them), from the same sources: glslang to SPIR-V, SPIRV-Cross to HLSL and dxc to 
 of this: what D3D12 needs different is changed here.
 python3 build_optical_dxil.py <spirv-cross> <dxc command>...
 
-A kernel's root signature: its root constants, a table of one descriptor for each of the bindings that are XeFG's, in the order of the
+A kernel's root signature: its root constants (PACKED), a table of one descriptor for each of the bindings that are XeFG's, in the order of the
 array of bindings that goes with the blob, and a last table with all of the dll's own images and buffers, if it takes any, which are one
 after another in the heap."""
 import re
@@ -57,6 +57,9 @@ kernels = {
 # The ones that RDNA2 draws in waves of 32, faster there: another blob each, of Shader Model 6.6, which is the first one that can ask
 WAVES_OF_32 = {"QuadsLayer", "Sharp", "SharpList", "SharpHud", "SharpColumns", "SharpColumnsList", "SharpColumnsHud", "SharpFull",
                "SharpFullList", "SharpFullHud", "SharpHudless", "SharpColumnsHudless", "SharpFullHudless"}
+# The ones that take only the root constants that they read, one after another. A root signature may be of 64 DWORDs, but on an RTX 3080 a
+# game (STALKER 2) had a device that refused MapComposition's, with all of them, and took these others' of 61 and 62
+PACKED = {"TunedOptical", "TunedCompositionQuads", "TunedSharpQuads"}
 # XeFG's views of these are of structured buffers, the others' are raw. The first compositions' numbers for them
 STRUCTURED = {5: "uint4", 6: "float4", 7: "float4"}
 
@@ -116,6 +119,39 @@ def to_hlsl(source, defines, words, own, folder):
     return hlsl, [number for number, _ in outside], [number | (128 if inside[number] == "u" else 0) for number in own]
 
 
+def words_read(blob, folder):
+    """The root constants that a kernel reads"""
+    (folder / "r.dxil").write_bytes(blob)
+    text = run(*dxc, "-dumpbin", "r.dxil", cwd=folder)
+    rows = dict(re.findall(r"(%\S+) = call \S+ @dx\.op\.cbufferLoadLegacy\S*\(i32 59, \S+ %\S+, i32 (\d+)\)", text))
+    assert len(rows) == len(re.findall(r"call \S+ @dx\.op\.cbufferLoad", text)), "root constants by an index"
+    return sorted({int(rows[value]) * 4 + int(i) for value, i in re.findall(r"extractvalue %dx\.types\.CBufRet\S* (%\S+), (\d)", text)})
+
+
+def packed(hlsl, words, read):
+    """The kernel with only those root constants, put together where they are used, so that the math doesn't change: dxc orders it by where
+    its values are loaded. Nobody reads the others, 0"""
+    block = re.search(r"^cbuffer \w+ : register\(b0\)\n\{\n(.*?)\n\};", hlsl, re.M | re.S)
+    fields = re.findall(r"^\s+(\w+)4 (\w+)(?:\[(\d+)\])? : packoffset\(c(\d+)\);$", block[1], re.M)
+    assert len(fields) == block[1].count(";") and sum(int(count or 1) for _, _, count, _ in fields) * 4 == words
+    scalars, whole = [], []
+    for kind, name, count, row in fields:
+        for i in range(int(count or 1)):
+            at = [f"{name}{i}{c}" for c in "xyzw"]
+            for c in range(4):
+                word = (int(row) + i) * 4 + c
+                if word in read:
+                    scalars.append(f"    {kind} {at[c]} : packoffset(c{read.index(word) // 4}.{'xyzw'[read.index(word) % 4]});")
+                else:
+                    at[c] = "0"
+            whole.append(f"#define {name}{i} {kind}4({', '.join(at)})")
+        hlsl = re.sub(rf"\b{name}\[(\d)\]" if count else rf"\b{name}\b", lambda m: name + (m[1] if count else "0"), hlsl.replace(block[0], "BLOCK"))
+        hlsl = hlsl.replace("BLOCK", block[0])
+        assert not count or not re.search(rf"\b{name}\b", hlsl.replace(block[0], "")), f"{name} by an index"
+    hlsl = hlsl.replace(block[0], "cbuffer PackedParams : register(b0)\n{\n" + "\n".join(scalars) + "\n};\n" + "\n".join(whole))
+    return hlsl.replace(f"num32BitConstants={words}", f"num32BitConstants={len(read)}")
+
+
 def build(name, source, defines, constants, words, own):
     """The lines of the header for a kernel"""
     with tempfile.TemporaryDirectory(dir=".") as directory:
@@ -135,7 +171,14 @@ def build(name, source, defines, constants, words, own):
             assert blob[:4] == b"DXBC" and any(blob[4:20]), "not signed"
             return blob
 
-        blobs = {"": compiled(hlsl, "cs_6_4")}
+        blobs, read = {"": compiled(hlsl, "cs_6_4")}, []
+        if source in PACKED:
+            read = words_read(blobs[""], folder)
+            hlsl = packed(hlsl, words, read)
+            words = len(read)
+            blobs = {"": compiled(hlsl, "cs_6_4")}
+            assert words_read(blobs[""], folder) == list(range(words))
+        assert words + len(xefg) + bool(mine) <= 60, name
         if name in WAVES_OF_32:
             blobs["Wave32"] = compiled(hlsl.replace("\n[numthreads", "\n[WaveSize(32)]\n[numthreads"), "cs_6_6")
     lines = []
@@ -144,10 +187,12 @@ def build(name, source, defines, constants, words, own):
         lines += ["\t" + ",".join(str(b) for b in blob[i:i + 32]) + "," for i in range(0, len(blob), 32)]
         lines.append("};")
     lines.append(f"inline constexpr uint8_t Native{name}Xefg[] = {{ {', '.join(map(str, xefg)) or '0'} }}, "
-                 f"Native{name}Own[] = {{ {', '.join(map(str, mine)) or '0'} }};")
+                 f"Native{name}Own[] = {{ {', '.join(map(str, mine)) or '0'} }}"
+                 + (f", Native{name}Words[] = {{ {', '.join(map(str, read))} }}" if read else "") + ";")
     lines.append(f"inline constexpr NativeKernel Native{name}{{ {{ Native{name}Dxil, sizeof(Native{name}Dxil) }}, Native{name}Xefg, "
                  f"{len(xefg)}, Native{name}Own, {len(mine)}, {words}"
-                 + (f", {{ Native{name}Wave32Dxil, sizeof(Native{name}Wave32Dxil) }}" if "Wave32" in blobs else "") + " };")
+                 + (f", {{ Native{name}Wave32Dxil, sizeof(Native{name}Wave32Dxil) }}" if "Wave32" in blobs else ", {}" if read else "")
+                 + (f", Native{name}Words" if read else "") + " };")
     return lines + [""]
 
 

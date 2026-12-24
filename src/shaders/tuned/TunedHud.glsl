@@ -112,18 +112,22 @@ layout(set = 0, binding = 3) uniform texture2D layerA;
 layout(set = 0, binding = 4) uniform texture2D layerB;
 const float Known = 0.97, None = 0.9985;
 struct Layered { vec4 here[2], from[2]; }; // the layers of the older frame and the newer one: at the pixel, and where its warps come from
-// Near the interface, and what the mask remembers
-vec2 hudRegion(vec2 p) { return vec2(textureLod(sampler2D(hudWide, bilinear), p * INVERSE_SIZE, 0.0).x, textureLod(sampler2D(hudMask, bilinear), p * INVERSE_SIZE, 0.0).y); }
+// Near the interface
+float hudRegion(vec2 p) { return textureLod(sampler2D(hudWide, bilinear), p * INVERSE_SIZE, 0.0).x; }
 // Whether there's no interface in a pixel, by its a and by what is around it
-float hudFree(float a, vec2 region, float none, float unknown)
+float hudFree(float a, float region) { return a < Known ? 0.0 : a > None ? LINEAR(0.5, 0.4, region) : LINEAR(0.55, 0.45, region); }
+// How alike the interface of a pixel is by each frame: its layers a and b, and what is seen in them
+float hudAlike(vec4 a, vec4 b, vec3 sA, vec3 sB)
 {
-    return a < Known ? 0.0 : a > None ? LINEAR(none + 0.1, none, region.x) : LINEAR(unknown + 0.1, unknown, region.x) * LINEAR(0.05, 0.02, region.y);
+    const float k = min(a.w, b.w);
+    const vec4 change = abs(a - b);
+    const vec3 ownA = sA - k / a.w * (sA - a.xyz), ownB = sB - k / b.w * (sB - b.xyz);
+    return LINEAR(0.2, 0.1, most(abs(ownA - ownB))) * LINEAR(0.3, 0.15, max(most(change.xyz), change.w));
 }
 // The pixel with the interface apart from the scene, instead of color, which is made with the mask alone: also only where all this says
 // that it's right. so: whether each warp's scene moves as the vectors say; region: hudRegion here and where they come from; flowed and w1:
-// the optical flow's color, and the vectors' share against it; used: what XeFG took of each, the vectors' scenes, first the one before, and
-// the flow's; hidden: the least a of the quad where they come from, so that there are no loose pixels
-vec3 hudApart(Layered l, vec2 so, vec2 region, vec2 regionA, vec2 regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color, vec3 used, vec2 hidden)
+// the optical flow's color, and the vectors' share against it. TunedCompositionQuads.comp only does it where it changes something
+vec3 hudApart(Layered l, vec2 so, float region, float regionA, float regionB, vec3 mA, vec3 mB, vec3 sA, vec3 sB, float w0, vec3 flowed, float w1, vec3 color)
 {
     // The interface here: what is known of it by each frame has to be alike, and opaque it's as well with the mask
     const float t = pc.flowStep.w / (1.0 + pc.flowStep.w), k = min(l.here[0].w, l.here[1].w);
@@ -132,19 +136,12 @@ vec3 hudApart(Layered l, vec2 so, vec2 region, vec2 regionA, vec2 regionB, vec3 
     const vec3 ownA = sA - k / l.here[0].w * (sA - l.here[0].xyz), ownB = sB - k / l.here[1].w * (sB - l.here[1].xyz), over = mix(ownA, ownB, t);
     const bool bare = k > Known;
     float trust = LINEAR(0.2, 0.1, most(abs(ownA - ownB))) * LINEAR(0.3, 0.15, max(most(change.xyz), change.w));
-    const float alike = trust;
-    if (bare) trust *= hudFree(max(l.here[0].w, l.here[1].w), region, 0.75, 0.6);
     // The scene, by each frame: how much of it is left there. A large piece of interface goes with the scene in the middle, as if there were none
     const float aA = l.from[0].w, aB = l.from[1].w;
     const vec3 a = clamp((mA - l.from[0].xyz) / max(aA, 0.35), 0.0, 1.0), b = clamp((mB - l.from[1].xyz) / max(aB, 0.35), 0.0, 1.0);
-    // Where the interface hides one of them and the other is out of the screen, or doesn't move so, neither has the scene: instead of a copy of the
-    // interface, what the two frames show here, from one to the other little by little. Not where their interface isn't alike
-    const vec2 none = LINEAR(0.6, 0.35, hidden) * (1.0 - so.yx) * alike;
-    const vec3 still = mix(sA, sB, t);
-    color = clamp(color + used.x * none.x * (still - mA) + used.y * none.y * (still - mB) + used.z * max(none.x, none.y) * (still - flowed), 0.0, 1.0);
     // What is clean of it is used as XeFG would without interface. Where only one is, that one, if its scene does move as the vectors say
-    float cleanA = LINEAR(0.35, 0.6, aA) * (aA > Known ? LINEAR(0.82, 0.72, regionA.x) : 1.0);
-    float cleanB = LINEAR(0.35, 0.6, aB) * (aB > Known ? LINEAR(0.82, 0.72, regionB.x) : 1.0);
+    float cleanA = LINEAR(0.35, 0.6, aA) * (aA > Known ? LINEAR(0.82, 0.72, regionA) : 1.0);
+    float cleanB = LINEAR(0.35, 0.6, aB) * (aB > Known ? LINEAR(0.82, 0.72, regionB) : 1.0);
     // Where they don't agree, and it isn't known whether there's interface in one of them, the other one
     const float unlike = LINEAR(0.04, 0.12, most(abs(a - b))), unsureA = float(aA > Known && aA < None), unsureB = float(aB > Known && aB < None);
     const float lessA = unlike * unsureA * (1.0 - unsureB) * cleanB, lessB = unlike * unsureB * (1.0 - unsureA) * cleanA;
@@ -152,7 +149,7 @@ vec3 hudApart(Layered l, vec2 so, vec2 region, vec2 regionA, vec2 regionB, vec3 
     // If both are, and still don't agree, that's mostly the vectors' fault, and XeFG's own color has it as well
     const float both = min(cleanA, cleanB), agree = max(LINEAR(0.3, 0.15, k * most(abs(a - b))), 0.25);
     const float onlyA = cleanA * (1.0 - cleanB), onlyB = cleanB * (1.0 - cleanA);
-    trust *= max(both * agree, max(onlyA * so.x * hudFree(aA, regionA, 0.4, 0.45), onlyB * so.y * hudFree(aB, regionB, 0.4, 0.45)));
+    trust *= max(both * agree, max(onlyA * so.x * hudFree(aA, regionA), onlyB * so.y * hudFree(aB, regionB)));
     vec3 by = mix(b, a, clamp(mix(mix(w0, 1.0, onlyA), 0.0, onlyB), 0.0, 1.0)) * k + over;
     // Without interface here, XeFG's own share of the optical flow, unless the two of them say the same; and nothing if there's no copy
     if (bare)
@@ -162,7 +159,7 @@ vec3 hudApart(Layered l, vec2 so, vec2 region, vec2 regionA, vec2 regionB, vec3 
     }
     // Something that neither frame has here, nor the color by the mask
     trust *= mix(1.0, hudStray(by, color, sA, sB, bare ? vec2(0.15, 0.0495) : vec2(0.1, 0.03)),
-        bare ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region.x)));
+        bare ? 1.0 : max(LINEAR(0.06, 0.03, most(abs(sA - sB))), LINEAR(0.85, 0.95, region)));
     // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0 - k, most(over)), max(aA > 0.0 ? 1.0 - aA : 1.0, aB > 0.0 ? 1.0 - aB : 1.0));
     return mix(color, by, trust * LINEAR(0.025, 0.05, most(abs(by - color))) * LINEAR(0.02, 0.06, some));

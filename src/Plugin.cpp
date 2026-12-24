@@ -364,15 +364,23 @@ namespace
 				Plugin::options.unetSideHalf = enabled;
 				api->SetBool(self, "UNetSideHalf", enabled);
 			};
-		const auto setOptical = [](bool enabled)
+		// What the tab says of the last frame, until there's another one: on native D3D12, without one of the two warps, nothing says so
+		const auto nothingActive = []
 			{
 				Plugin::options.opticalActive = false;
+				Plugin::options.fastWarpActive = 0;
+				Plugin::options.columnSplatActive = false;
+				Plugin::options.cleanUiActive = false;
+			};
+		const auto setOptical = [=](bool enabled)
+			{
+				nothingActive();
 				Plugin::options.opticalCompose = enabled;
 				api->SetBool(self, "OpticalCompose", enabled);
 			};
-		const auto setFastWarp = [](bool enabled)
+		const auto setFastWarp = [=](bool enabled)
 			{
-				Plugin::options.fastWarpActive = 0;
+				nothingActive();
 				Plugin::options.fastWarp = enabled;
 				api->SetBool(self, "Rdna2Warp", enabled);
 			};
@@ -590,15 +598,19 @@ namespace
 		}
 
 		// The options that this driver leaves without shaders aren't there (NetworkPort::OwnPassesFailed), which is said instead of keeping quiet
-		if (offers.ownFailed)
-		{
-			std::string missing;
-			for (const auto& [there, name] : { std::pair{ bool(offers.ownPasses), "Optical warp in composition, Rewritten warp" },
-				std::pair{ bool(offers.columnSplat), "Faster splat" }, std::pair{ bool(offers.cleanUi), "Cleaner UI" } })
-				if (!there)
-					missing += (missing.empty() ? "" : ", ") + std::string(name);
-			api->Text(("Not available, this GPU's driver can't create their shaders (more in the log):\n" + missing).c_str());
-		}
+		std::string missing;
+		for (const auto& [failed, name] : { std::pair{ &offers.warpsFailed, "Optical warp in composition, Rewritten warp" },
+			std::pair{ &offers.splatFailed, "Faster splat" }, std::pair{ &offers.cleanUiFailed, "Cleaner UI" },
+			std::pair{ &offers.sharperFailed, "both warps with Sharper motion on" },
+			std::pair{ &offers.sharperHudlessFailed, "both warps with Sharper motion on and UI interpolation off" },
+			std::pair{ &offers.plainFailed, "both warps with Sharper motion off" },
+			std::pair{ &offers.plainHudlessFailed, "both warps with Sharper motion and UI interpolation off" },
+			std::pair{ &offers.sharpPassFailed, "Sharper motion without Optical warp in composition" },
+			std::pair{ &offers.networksFailed, "Faster networks" }, std::pair{ &offers.portFailed, "the network port" } })
+			if (*failed)
+				missing += (missing.empty() ? "" : ", ") + std::string(name);
+		if (!missing.empty())
+			api->Text(("Not available, their shaders can't be created here (more in the log):\n" + missing).c_str());
 
 		if (offers.fastNetworks)
 		{
@@ -692,6 +704,44 @@ void Plugin::Report(const Status& reported)
 	reportedAt = GetTickCount64();
 }
 
+void Plugin::LogOptions(uint32_t generatedFrames)
+{
+	const auto& o = Plugin::options;
+	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "XMX network", o.xmxNetwork },
+		{ "wave matrices", int32_t(o.waveMatrices.load()) }, { "network port", o.networkPort }, { "UI interpolation", o.uiInterpolation },
+		{ "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "skip waits", o.skipWaits },
+		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
+		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
+		{ "reduced inputs", o.halfInputs }, { "debug lines", o.debugLines } };
+	static int32_t logged[std::size(now)];
+	static uint64_t at = 0;
+	// Not every time where they change all the time: by a game that picks the frames as it goes, or by Measure
+	if (std::ranges::equal(now, logged, {}, [](const auto& option) { return option.second; }) || (at && GetTickCount64() - at < 5000) ||
+		Timing::MeasureState().running)
+		return;
+	std::string text;
+	for (size_t i = 0; i < std::size(now); i++)
+	{
+		text += std::format("{}{} {}", i ? ", " : "", now[i].first, now[i].second);
+		logged[i] = now[i].second;
+	}
+	at = GetTickCount64();
+	Log::Info("Options: {}", text);
+}
+
+void Plugin::CleanUiPair(bool remembered)
+{
+	constexpr uint32_t Many = 30;
+	static uint32_t without = 0, times = 0;
+	if (!remembered && ++without == Many && times < 10)
+		Log::Warn("Cleaner UI: it started from nothing in {} pairs of real frames in a row, so it does little", Many);
+	else if (remembered && without >= Many && times++ < 10)
+		Log::Info("Cleaner UI: it goes on from pair to pair again, after {}", without);
+	if (remembered)
+		without = 0;
+}
+
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
 {
 	api = optiApi;
@@ -699,7 +749,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 	// valarck: which build a log is from. Goes up with every release, together with CHANGELOG.md
-	Log::Info("Delta FG build {}", 76);
+	Log::Info("dlssg-to-xefg (Valarck) build {}", 77);
 
 	Plugin::options.xmxNetwork = api->GetBool(self, "XmxNetwork", Plugin::options.xmxNetwork);
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
@@ -730,5 +780,5 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", false);
 	Plugin::options.columnSplat = api->GetBool(self, "ColumnSplat", false);
 	Plugin::options.cleanUi = api->GetBool(self, "CleanUi", false);
-	return api->RegisterTab(self, "Delta FG", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
+	return api->RegisterTab(self, "dlssg-to-xefg (Valarck)", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
 }

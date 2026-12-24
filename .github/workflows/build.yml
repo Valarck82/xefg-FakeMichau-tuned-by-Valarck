@@ -60,7 +60,7 @@ jobs:
           $heading, $notes = $entry -split "\r?\n", 2
           if ($heading -notmatch '^(v\d+) \(build (\d+)\)') { throw "CHANGELOG.md's first entry: $heading" }
           $version, $build = $Matches[1], $Matches[2]
-          if (-not (Select-String -Path src\Plugin.cpp -SimpleMatch "Delta FG build {}`", $build)")) { throw "src\Plugin.cpp isn't build $build" }
+          if (-not (Select-String -Path src\Plugin.cpp -SimpleMatch "dlssg-to-xefg (Valarck) build {}`", $build)")) { throw "src\Plugin.cpp isn't build $build" }
           $published = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name'
           if ($LASTEXITCODE) { exit 1 }
           if ($published -contains $version) { "$version is already published"; exit 0 }

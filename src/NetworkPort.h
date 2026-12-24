@@ -20,6 +20,10 @@
 // DLSSG_TO_XEFG_PORT=0 turns the port off for good
 namespace NetworkPort
 {
+	// In every log, to tell a game where a kernel can't be created from another where it can, on the same GPU: D3D12's runtime, the driver and
+	// where the device may come from. Before WaveMatrix hooks it. input: one of the game's resources
+	void LogDevice(ID3D12Device* device, ID3D12Resource* input);
+
 	// libxess_fg created pipeline state pso from shader blob (its own bytecode, before any replacement)
 	void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size);
 
@@ -90,12 +94,17 @@ namespace NetworkPort
 	// on that device from now on
 	bool MatricesFailed();
 
-	// What of OwnPasses is off because the driver couldn't create one of its kernels: XeFG's passes run in its place from now on
+	// What of OwnPasses is off because one of its kernels couldn't be created: XeFG's passes run in its place from now on
 	struct OwnFailures
 	{
 		bool warps = false; // and all the others, which need them
 		bool splat = false;
 		bool cleanUi = false;
+		bool networks = false; // Faster networks, which has nothing to do with the others
+		// The warps too, but only while Sharper motion is on, with UI interpolation on or off, or while it's off, the same
+		bool sharper = false, sharperHudless = false, plain = false, plainHudless = false;
+		bool port = false;      // the network port, and Faster networks and all of the reuse with it
+		bool sharpPass = false; // Sharper motion where it isn't in the composition
 	};
 	OwnFailures OwnPassesFailed();
 

@@ -359,7 +359,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		// A texel for every pixels x pixels of the output
 		const auto create = [&](Resource*& image, uint32_t pixels, DXGI_FORMAT format)
 		{
-			keep(image, CreateStorageImage(device, Groups(width, pixels), Groups(height, pixels), format));
+			keep(image, pso.hudFailed ? nullptr : CreateStorageImage(device, Groups(width, pixels), Groups(height, pixels), format));
 		};
 		for (uint32_t i = 0; i < 2; ++i)
 		{
@@ -372,10 +372,17 @@ bool CommandList::PrepareHud(HudImages& images)
 		create(pso.hudTileMap, 16, DXGI_FORMAT_R8_UNORM); // a group of the compositions
 		// shaders/tuned/TunedHudLists.glsl: how each list starts, a uint per tile for each and for the pairs' stamps, and two rows more
 		const uint64_t tilesX = Groups(width, 16), tilesY = Groups(height, 16);
-		keep(pso.hudLists, CreateStorageBuffer(device, HudLists * sizeof(HudListStart) + (tilesX * tilesY * (HudLists + 1) + tilesX * 2 + 4) * 4));
+		keep(pso.hudLists, pso.hudFailed ? nullptr :
+			CreateStorageBuffer(device, HudLists * sizeof(HudListStart) + (tilesX * tilesY * (HudLists + 1) + tilesX * 2 + 4) * 4));
 		pso.hudPair = 0; // nothing in them yet
 		if (pso.hudFailed)
+		{
 			Log::Warn("Cleaner UI: no memory for its images");
+			// Nor for the ones that there was
+			for (auto* image : { &pso.hudMasks[0], &pso.hudMasks[1], &pso.hudWides[0], &pso.hudWides[1], &pso.hudWays[0], &pso.hudWays[1],
+				&pso.hudLayers[0], &pso.hudLayers[1], &pso.hudScenes, &pso.hudTileMap, &pso.hudLists })
+				keep(*image, nullptr);
+		}
 		return false;
 	}
 	const uint32_t current = pso.hudPair == device->uiPair ? pso.hudCurrent : pso.hudCurrent ^ 1;
@@ -726,7 +733,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		passes.lists = images.lists.buffer;
 		std::copy_n(pc, MapWords, passes.words);
 		passes.words[31] = uint32_t(device->uiPair % 255) + 1; // the pair's stamp, and whether there's a mask of the pair before
-		if (pipeline->hudPair + 1 == device->uiPair)
+		if (TunedMap::Remembered(pipeline->hudPair, device->uiPair))
 			passes.words[31] += 256;
 		// The tiles, for each generated frame
 		n = 0;
@@ -780,6 +787,8 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			addImage(33, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.scenes);
 			if (!prepare(passes.layer, pipeline->hudLayer, HudListAt(TrialTiles), 0, images.lists.buffer))
 				return false;
+			pipeline->hudRemembered = passes.words[31] >= 256;
+			Plugin::CleanUiPair(pipeline->hudRemembered);
 			pipeline->hudCurrent ^= 1;
 			pipeline->hudPair = device->uiPair;
 		}
@@ -808,7 +817,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	Plugin::options.sharpActive = sharp ? 2 : 0;
 	Plugin::options.opticalActive = true;
 	device->withoutOptical = 0;
-	Plugin::options.cleanUiActive = hud;
+	Plugin::options.cleanUiActive = hud && pipeline->hudRemembered; // without, all of the tiles are plain
 	static std::atomic_bool logged = false;
 	if (!logged.exchange(true))
 		Log::Info("Optical warp in composition active, {}x{} {}", width, height, packed ? "8-bit" : "RGB10");

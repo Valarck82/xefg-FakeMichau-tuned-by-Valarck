@@ -25,6 +25,7 @@ struct NativeKernel
 	const uint8_t* own;
 	uint32_t ownCount, words;
 	Blob wave32{};
+	const uint8_t* from{};
 };
 constexpr uint8_t NativeWrite = 128;
 #include "TunedOpticalDxil.h"

@@ -11,6 +11,11 @@ namespace TunedMap
 	// Groups of size that cover n, or the texels of an image with one for every size pixels
 	constexpr uint32_t Groups(uint32_t n, uint32_t size) { return (n + size - 1) / size; }
 
+	// Whether Cleaner UI goes on from what it learnt with a pair of real frames: the last one, or one of the few before it, if the ones in
+	// between weren't interpolated, or not by the dll's kernels. What it learnt goes by the pixel of the screen. 0: none
+	constexpr uint32_t PairsRemembered = 8;
+	constexpr bool Remembered(uint64_t before, uint64_t now) { return before && now > before && now - before <= PairsRemembered; }
+
 	// Whether the warp of x X y groups is one the plugin's kernels can do. Any output size: in an odd one, the compositions by quads write
 	// a row or a column more, which is outside the image: nowhere
 	inline bool KnownWarp(const uint32_t* w, uint32_t x, uint32_t y)

@@ -19,6 +19,7 @@ struct NativeKernel
 	const uint8_t* own;
 	uint32_t ownCount, words;
 	Blob wave32{}; // the same in waves of 32, which RDNA2 takes (Port::wave32)
+	const uint8_t* from{}; // which of the numbers it's recorded with are the words, if it takes only the ones it reads
 };
 constexpr uint8_t NativeWrite = 128;
 #include "shaders/tuned/TunedOpticalDxil.h"
@@ -61,6 +62,7 @@ struct Native
 	uint32_t hudWidth = 0, hudHeight = 0;
 	uint64_t hudPair = 0;
 	uint32_t hudCurrent = 0;
+	bool hudRemembered = false; // the last pair went on from the one before
 	// The warp whose last composition was one that the kernels do, and that composition's HUD mode and debug squares
 	ID3D12PipelineState* matched = nullptr;
 	uint32_t uiMode = 0, debug = 0;
@@ -81,9 +83,16 @@ struct Native
 // By reference in a Recording: never moves. With lock held
 auto& natives = *new std::vector<std::unique_ptr<Native>>;
 
-// What can't run because a kernel couldn't be created, not in any of its versions. Without the warps, none of the others can either
-enum NativeOption : uint32_t { OwnWarps = 1, OwnSplat = 2, OwnSharper = 4, OwnCleanUi = 8 };
+// What can't run because a kernel couldn't be created, not in any of its versions. Without the warps, none of the others can either, and each
+// kind of composition is only needed for itself: Quads, by pixels where UI interpolation is off, and Sharper motion's with it on and off
+enum NativeOption : uint32_t { OwnWarps = 1, OwnSplat = 2, OwnSharper = 4, OwnCleanUi = 8, OwnQuads = 16, OwnPixels = 32, OwnSharperHudless = 64 };
 std::atomic_uint32_t nativeFailed = 0;
+
+// What of it leaves XeFG's warp and composition running, by the composition that the last evaluation had
+uint32_t NativeNeeds(const Native& native, bool sharp)
+{
+	return OwnWarps | (sharp ? native.Hudless() ? OwnSharperHudless : OwnSharper : native.Quads() ? OwnQuads : OwnPixels);
+}
 
 const char* NativeKernelFailed(const uint8_t* blob)
 {
@@ -91,19 +100,33 @@ const char* NativeKernelFailed(const uint8_t* blob)
 		return nullptr;
 	const auto among = [&](std::initializer_list<const NativeKernel*> kernels)
 		{ return std::ranges::any_of(kernels, [&](const auto* kernel) { return kernel->blob.data == blob; }); };
-	if (among({ &NativeSplat, &NativeSplatClear, &NativeMotionMapColumns, &NativeSharpColumns, &NativeSharpColumnsList, &NativeSharpColumnsHud,
-		&NativeSharpColumnsHudless }))
+	if (among({ &NativeSplat, &NativeSplatClear, &NativeMotionMapColumns, &NativeSharpColumns, &NativeSharpColumnsHudless }))
 	{
 		nativeFailed |= OwnSplat;
 		return "Faster splat";
 	}
-	if (among({ &NativeSharp, &NativeSharpFull, &NativeSharpHudless, &NativeSharpFullHudless }))
+	if (among({ &NativeSharp, &NativeSharpFull }))
 	{
 		nativeFailed |= OwnSharper;
 		return "Rewritten warp and Optical warp in composition while Sharper motion is on";
 	}
+	if (among({ &NativeSharpHudless, &NativeSharpFullHudless }))
+	{
+		nativeFailed |= OwnSharperHudless;
+		return "Rewritten warp and Optical warp in composition while Sharper motion is on and UI interpolation off";
+	}
+	if (among({ &NativeQuads }))
+	{
+		nativeFailed |= OwnQuads;
+		return "Rewritten warp and Optical warp in composition while Sharper motion is off";
+	}
+	if (among({ &NativeMapComposition }))
+	{
+		nativeFailed |= OwnPixels;
+		return "Rewritten warp and Optical warp in composition while UI interpolation and Sharper motion are off";
+	}
 	if (among({ &NativeHudMask, &NativeHudTiles, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeQuadsList, &NativeQuadsHud, &NativeQuadsLayer,
-		&NativeSharpList, &NativeSharpHud, &NativeSharpFullList, &NativeSharpFullHud }))
+		&NativeSharpList, &NativeSharpHud, &NativeSharpFullList, &NativeSharpFullHud, &NativeSharpColumnsList, &NativeSharpColumnsHud }))
 	{
 		nativeFailed |= OwnCleanUi;
 		return "Cleaner UI";
@@ -112,9 +135,9 @@ const char* NativeKernelFailed(const uint8_t* blob)
 	return "Rewritten warp, and what needs it (Optical warp in composition, Faster splat and Cleaner UI)";
 }
 
-// In waves of 32 first, where the port has them. The motion map comes in two versions: an RTX 3080 that ran the one
-// where each thread reads for itself (DIRECT) couldn't create, by its log, the one that reads once per group. So DIRECT goes first on GPUs
-// that aren't AMD's, which are the ones that the other one is measured on, and is the one left for the rest
+// In waves of 32 first, where the port has them. The motion map comes in two versions, that read once per
+// group or each thread for itself (DIRECT). DIRECT goes first on GPUs that aren't AMD's, which are the ones that the other one is
+// measured on, and is the one left for the rest
 std::vector<Blob> NativeVersions(const Job& job)
 {
 	const auto found = std::ranges::find_if(NativeKernels, [&](const auto* kernel) { return kernel->blob.data == job.blob.data; });
@@ -140,6 +163,15 @@ std::string NativeName(const uint8_t* blob)
 		if (NativeKernels[i]->blob.data == blob || (NativeKernels[i]->wave32.data && NativeKernels[i]->wave32.data == blob))
 			return std::string("the kernel ") + NativeNames[i] + (NativeKernels[i]->blob.data == blob ? "" : " in waves of 32");
 	return {};
+}
+
+// The DWORDs that a kernel's root signature takes of the 64 that one may have, 0 for a kernel that isn't of this file
+uint32_t NativeRootWords(const uint8_t* blob)
+{
+	for (const auto* kernel : NativeKernels)
+		if (kernel->blob.data == blob || (kernel->wave32.data && kernel->wave32.data == blob))
+			return kernel->words + kernel->xefgCount + (kernel->ownCount ? 1 : 0);
+	return 0;
 }
 
 // XeFG's heap that a GPU handle is of, null if the dll has no descriptors there
@@ -251,8 +283,12 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 	if (hud && (native.hudWidth != width || native.hudHeight != height))
 	{
 		// A texel for every pixels x pixels of the output
+		std::vector<NativeImage*> made;
 		const auto create = [&](NativeImage& image, uint32_t pixels, DXGI_FORMAT format)
-			{ return CreateNativeImage(image, TunedMap::Groups(width, pixels), TunedMap::Groups(height, pixels), format); };
+		{
+			made.push_back(&image);
+			return CreateNativeImage(image, TunedMap::Groups(width, pixels), TunedMap::Groups(height, pixels), format);
+		};
 		for (uint32_t i = 0; i < 2; i++)
 			native.hudFailed = native.hudFailed || !create(native.masks[i], 2, DXGI_FORMAT_R8G8_UNORM) ||
 				!create(native.wides[i], 4, DXGI_FORMAT_R8G8_UNORM) || !create(native.ways[i], 16, DXGI_FORMAT_R8G8_UNORM) ||
@@ -265,6 +301,13 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 		{
 			Log::Warn("Cleaner UI: no memory for its images");
 			hud = false;
+			// Nor for the ones that there was, which the GPU hasn't used. The ones of the size before that are left may be in use
+			for (auto* image : made)
+				image->texture.Reset();
+			for (auto* image : { &native.masks[0], &native.masks[1], &native.wides[0], &native.wides[1], &native.ways[0], &native.ways[1],
+				&native.layers[0], &native.layers[1], &native.scenes, &native.tiles, &native.lists })
+				if (image->texture)
+					port.retired.push_back(std::move(image->texture));
 		}
 		changed = true;
 	}
@@ -341,7 +384,10 @@ void SetNative(ID3D12GraphicsCommandList* list, const Native& native, const Nati
 	const NativeHandles& xefg, uint32_t own, const char* label)
 {
 	Use(list, K(kernel.blob.data));
-	setConstants(list, 0, kernel.words, words, 0);
+	uint32_t read[64];
+	for (uint32_t i = 0; kernel.from && i < kernel.words; i++)
+		read[i] = words[kernel.from[i]];
+	setConstants(list, 0, kernel.words, kernel.from ? read : words, 0);
 	UINT table = 1;
 	for (uint32_t i = 0; i < kernel.xefgCount; i++)
 		setTable(list, table++, xefg.at(kernel.xefg[i]));
@@ -393,6 +439,12 @@ const NativeKernel& NativeSharper(bool full, bool columns, bool hud, bool hudles
 		: NativeSharp;
 }
 
+// The composition of the whole image, for the kind of the last evaluation's
+const NativeKernel& NativeComposition(const Native& native, bool sharp, bool full, bool columns)
+{
+	return sharp ? NativeSharper(full, columns, false, native.Hudless()) : native.Quads() ? NativeQuads : NativeMapComposition;
+}
+
 // The composition of the tiles without interface, where there's Cleaner UI
 const NativeKernel& NativePlain(bool sharp, bool full, bool columns)
 {
@@ -422,21 +474,19 @@ bool RecordNativeSplat(Recording& r, const Capture& splat)
 		native->undone = 0; // turned on again, it tries again
 	const auto* c = Constants(splat);
 	ComPtr<ID3D12Device> device;
-	if (nativeFailed & (OwnWarps | OwnSplat | (r.sharp ? OwnSharper : 0)) || !Plugin::options.columnSplat || !c || c->size() < NativeSplat.words || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) ||
+	if (nativeFailed & (OwnWarps | OwnSplat) || !Plugin::options.columnSplat || !c || c->size() < NativeSplat.words || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) ||
 		!Prepare(device.Get()))
 		return false;
 	const uint32_t* w = c->data();
 	// The sharp blend in a pass of its own reads XeFG's splat (RecordNativeStem)
-	if (!native || native->failed || !native->matched || native->undone >= Native::MostUndone || (r.sharp && !native->Sharpens()) || w[0] != native->grid[0] || w[1] != native->grid[1] ||
+	if (!native || native->failed || !native->matched || nativeFailed & NativeNeeds(*native, r.sharp) || native->undone >= Native::MostUndone || (r.sharp && !native->Sharpens()) || w[0] != native->grid[0] || w[1] != native->grid[1] ||
 		w[2] != w[0] || w[3] != w[1] || (w[0] + 1) * w[1] > native->pixels || splat.groups[0] < TunedMap::Groups(w[0], 8) ||
 		splat.groups[1] < TunedMap::Groups(w[1], 8) || splat.groups[2] != 1 || !handles.at(0).ptr || !handles.at(1).ptr)
 		return false;
-	std::vector<Blob> kernels{ NativeSplat.blob, NativeSplatClear.blob, NativeMotionMapColumns.blob };
-	if (r.sharp && native->Hudless())
-		kernels.push_back(NativeSharpColumnsHudless.blob);
-	else if (r.sharp)
-		kernels.push_back(NativeSharpColumns.blob);
-	if (r.sharp && !native->Hudless() && r.uiPair)
+	// All that RecordNativeStem asks for after it, or each frame until they are created would undo it
+	const auto& composition = NativeComposition(*native, r.sharp, false, true);
+	std::vector<Blob> kernels{ NativeSplat.blob, NativeSplatClear.blob, NativeMotionMapColumns.blob, composition.blob };
+	if (r.sharp && !native->Hudless() && r.uiPair && !(nativeFailed & OwnCleanUi))
 		kernels.insert(kernels.end(), { NativeSharpColumnsList.blob, NativeSharpColumnsHud.blob });
 	if (!Ready(device.Get(), kernels) || port.failed)
 		return false;
@@ -473,6 +523,7 @@ void UndoNativeSplat(Recording& r)
 	Plugin::options.columnSplatActive = false;
 	const auto target = Descriptor(splat, Uav, 0);
 	auto* native = NativeOf(target.ptr);
+	native->grid[0] = 0; // not again until the dll's warp has run
 	if (++native->undone == Native::MostUndone)
 		Log::Warn("Faster splat: XeFG's had to run after all {} times in a row, off until it's turned on again", Native::MostUndone);
 	const uint32_t* w = Constants(splat)->data();
@@ -494,7 +545,7 @@ bool RecordNativeStem(Recording& r)
 	const Capture& stem = r.stem;
 	const auto* c = Constants(stem, 6);
 	ComPtr<ID3D12Device> device;
-	if (nativeFailed & (OwnWarps | (r.sharp ? OwnSharper : 0)) || !c || c->size() != 51 || !TunedMap::KnownWarp(c->data(), stem.groups[0], stem.groups[1]) || stem.groups[2] != 1 ||
+	if (nativeFailed & OwnWarps || !c || c->size() != 51 || !TunedMap::KnownWarp(c->data(), stem.groups[0], stem.groups[1]) || stem.groups[2] != 1 ||
 		FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
 		return false;
 	const bool full = stem.shader->layer == Layer::Stem;
@@ -502,7 +553,7 @@ bool RecordNativeStem(Recording& r)
 	auto* native = NativeOf(flow.ptr);
 	// Sharper motion with the debug squares is upstream's own pass, from XeFG's warps
 	const bool quads = native && native->Quads();
-	if (!native || native->failed || native->matched != stem.pso || !TunedMap::KnownMap(c->data(), full) || (r.sharp && !native->Sharpens()))
+	if (!native || native->failed || native->matched != stem.pso || nativeFailed & NativeNeeds(*native, r.sharp) || !TunedMap::KnownMap(c->data(), full) || (r.sharp && !native->Sharpens()))
 		return false;
 
 	const bool normal = stem.shader->known->hash == 0xeb22e9f2b50412ad || stem.shader->known->hash == 0x34de9edabd9d6241;
@@ -514,10 +565,8 @@ bool RecordNativeStem(Recording& r)
 	const auto& mapKernel = full ? NativeMotionMapFull : normal ? NativeMotionMapNormal : columns ? NativeMotionMapColumns : NativeMotionMap;
 	const auto& warpKernel = w[48] == 1 ? NativeWarpMapHdr : NativeWarpMap;
 	bool hud = r.uiPair && quads && !(nativeFailed & OwnCleanUi);
-	std::vector<Blob> kernels{ mapKernel.blob, warpKernel.blob, NativeMapComposition.blob, NativeQuads.blob };
-	if (r.sharp)
-		kernels.push_back(NativeSharper(full, columns, false, native->Hudless()).blob);
-	if (!Ready(device.Get(), kernels) || port.failed)
+	const auto& composition = NativeComposition(*native, r.sharp, full, columns);
+	if (!Ready(device.Get(), { mapKernel.blob, warpKernel.blob, composition.blob }) || port.failed)
 		return false;
 	if (hud)
 		hud = Ready(device.Get(), { NativeHudMask.blob, NativeHudGrow.blob, NativeHudNear.blob, NativeHudLayer.blob, NativeHudTiles.blob,
@@ -548,10 +597,14 @@ bool RecordNativeStem(Recording& r)
 		TunedMap::CompositionNumbers(w, pass);
 		pass[12] = width, pass[13] = height; // the composition's own, which isn't here yet
 		pass[31] = uint32_t(r.uiPair % 255) + 1; // the pair's stamp, and whether there's a mask of the pair before
-		if (native->hudPair && native->hudPair + 1 == r.uiPair)
-			pass[31] += 256;
 		if (pair)
+		{
+			native->hudRemembered = TunedMap::Remembered(native->hudPair, r.uiPair);
+			if (native->hudRemembered)
+				pass[31] += 256;
+			Plugin::CleanUiPair(native->hudRemembered);
 			native->hudCurrent ^= 1, native->hudPair = r.uiPair;
+		}
 	}
 	auto& n = *native;
 	const uint32_t i = n.hudCurrent, o = i ^ 1, tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
@@ -603,9 +656,10 @@ bool RecordNativeStem(Recording& r)
 // Whether the composition is one that the kernels do, after that warp
 bool KnownNativeBlend(const Capture& stem, const Capture& blend)
 {
-	const auto* s = Constants(stem, 6);
+	// Without a warp when XeFG's isn't one of the known ones, of another version of its dll
+	const auto* s = stem.shader ? Constants(stem, 6) : nullptr;
 	const auto* b = Constants(blend);
-	if (!stem.shader || !s || !b || s->size() != 51 || b->size() != 18)
+	if (!s || !b || s->size() != 51 || b->size() != 18)
 		return false;
 	const uint32_t width = (*s)[38], height = (*s)[39];
 	return blend.shader->separate == TenBits(*stem.shader) && !(*b)[8] && !(*b)[9] && (*b)[12] == width && (*b)[13] == height &&
@@ -622,7 +676,7 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	const bool quads = hudless || (!(b[14] >= 2 && b[14] <= 5) && !b[15]);
 	const bool hud = quads && !hudless && r.nativeHud;
 	// The warp had only the kernel for the last composition's mode created
-	if (r.sharp && (!quads || hudless != r.native->Hudless()))
+	if (r.sharp ? !quads || hudless != r.native->Hudless() : quads != r.native->Quads())
 		return false;
 	NativeHandles handles = NativeSources(r.stem);
 	for (UINT reg : { 0u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u })
@@ -658,7 +712,7 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	Plugin::options.opticalActive = true;
 	Plugin::options.fastWarpActive = 2;
 	Plugin::options.sharpActive = r.sharp ? 2 : 0;
-	Plugin::options.cleanUiActive = hud;
+	Plugin::options.cleanUiActive = hud && r.native->hudRemembered; // without, all of the tiles are plain
 	static std::atomic_bool logged = false, hudLogged = false;
 	if (!logged.exchange(true))
 		Log::Info("Rewritten warp: active on D3D12, no warp stored, {}x{} {}, motion vectors {}x{}, composition by {} (HUD mode {}, debug {})",
@@ -698,7 +752,7 @@ std::string NativeReason(const Recording& r, const Capture& composition)
 {
 	const auto* s = r.stem.shader ? Constants(r.stem, 6) : nullptr;
 	const auto* b = Constants(composition);
-	if (nativeFailed & (OwnWarps | (r.sharp ? OwnSharper : 0)) || port.failed)
+	if (nativeFailed & OwnWarps || port.failed)
 		return "a kernel couldn't be created";
 	if (!s || !b || s->size() != 51 || b->size() != 18)
 		return "XeFG uses a warp or a composition that this build doesn't know";
@@ -713,6 +767,8 @@ std::string NativeReason(const Recording& r, const Capture& composition)
 	const auto* native = NativeOf(Descriptor(r.stem, Srv, 0).ptr);
 	if (!native || native->failed)
 		return native ? "they failed before" : "XeFG's descriptors have no room for the dll's";
+	if (nativeFailed & NativeNeeds(*native, r.sharp))
+		return "a kernel of this kind of composition couldn't be created";
 	if (r.sharp && !native->Sharpens())
 		return std::format("Sharper motion can't go in the composition with HUD mode {} and debug squares {}", native->uiMode, native->debug);
 	return "their kernels are still being created";
@@ -724,7 +780,7 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 	const bool warp = r.shader && (r.shader->layer == Layer::Stem || r.shader->layer == Layer::StemLow);
 	const bool blend = r.shader && r.shader->layer == Layer::Blend;
 	const bool splat = r.shader && r.shader->layer == Layer::Splat;
-	const bool network = r.shader && r.shader->layer >= Layer::UNet0 && r.shader->layer <= Layer::UNet10;
+	const bool network = r.shader && (r.shader->layer >= Layer::UNet0 && r.shader->layer <= Layer::UNet10 || r.shader->layer == Layer::UNetOther);
 	r.after = nullptr;
 	if (network)
 		return false;
