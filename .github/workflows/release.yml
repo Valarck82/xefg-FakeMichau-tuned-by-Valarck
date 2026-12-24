@@ -25,12 +25,15 @@ jobs:
           BUILT_IN: testing
         run: |
           repo=repos/$GITHUB_REPOSITORY
+          # "## Build 26+vlck v12 (build 83)": FakeMichau's release it starts from, this fork's version and its build number
           heading=$(grep -m1 '^## ' CHANGELOG.md)
-          [[ $heading =~ ^'## '(v[0-9]+(\.[0-9]+)?)' (build '([0-9]+)')'$ ]] || { echo "::error::CHANGELOG.md's first entry: $heading"; exit 1; }
-          version=${BASH_REMATCH[1]} build=${BASH_REMATCH[3]}
+          [[ $heading =~ ^'## '('Build '([0-9]+)'+vlck '(v[0-9]+))' (build '([0-9]+)')'$ ]] || { echo "::error::CHANGELOG.md's first entry: $heading"; exit 1; }
+          title=${BASH_REMATCH[1]} base=${BASH_REMATCH[2]} version=${BASH_REMATCH[3]} build=${BASH_REMATCH[4]}
+          [[ $title == "$(sed -n 's/^#define VLCK_\(BASE\|VERSION\) "\(.*\)".*/\2/p' src/TunedVersion.h | paste -sd+)" ]] || { echo "::error::src/TunedVersion.h isn't $title"; exit 1; }
+          tag=build-$base+vlck-$version
 
           published=$(gh api "$repo/releases?per_page=100" --jq '.[].tag_name')
-          if grep -qxF "$version" <<< "$published"; then echo "$version is already published"; exit 0; fi
+          if grep -qxF "$tag" <<< "$published"; then echo "$tag is already published"; exit 0; fi
 
           name=$(bash .github/build-name.sh)
           [[ $name == *".build$build."* ]] || { echo "::error::CHANGELOG.md says build $build, but the source is $name"; exit 1; }
@@ -41,18 +44,20 @@ jobs:
             [[ $run ]] || continue
             ours=$(gh api "$repo/actions/runs/$run" \
               --jq '.event == "push" and .head_branch == env.BUILT_IN and .conclusion == "success"')
-            if [[ $ours == true ]]; then found+=("$id $digest"); fi
+            if [[ $ours == true ]]; then found+=("$run $id $digest"); fi
           done < <(gh api "$repo/actions/artifacts?name=$name&per_page=100" \
             --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.id) \(.id) \(.digest)"')
           [[ ${#found[@]} == 1 ]] || { echo "::error::${#found[@]} builds of $name in $BUILT_IN, there must be one"; exit 1; }
-          read -r id digest <<< "${found[0]}"
+          read -r run id digest <<< "${found[0]}"
+          commit=$(gh api "$repo/actions/runs/$run" --jq .head_sha)
+          date=$(gh api "$repo/commits/$commit" --jq '.commit.committer.date[:10]')
 
-          zip=dlssg-to-xefg.tuned-by-valarck.$version.zip
+          zip=dlssg-to-xefg-$base-vlck-$version.zip
           gh api "$repo/actions/artifacts/$id/zip" > "$zip"
           sha256sum --check <<< "${digest#sha256:}  $zip"
           unzip -l "$zip"
 
           awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
-          printf '\nBuild %s, from the source at %s. GPLv3.\n' "$build" "$GITHUB_SHA" >> notes.md
-          gh release create "$version" "$zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "dlssg-to-xefg by FakeMichau (tuned by valarck) $version" --notes-file notes.md --latest
+          printf '\n%s · build %s · %s · %s · GPLv3\n' "$title" "$build" "$date" "${commit::7}" >> notes.md
+          gh release create "$tag" "$zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$title (${commit::7})" --notes-file notes.md --latest

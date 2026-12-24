@@ -26,6 +26,13 @@ jobs:
 
       - uses: microsoft/setup-msbuild@v2
 
+      # What the menu and the log say, and release.yml after them
+      - name: Commit and date for TunedVersion.h
+        shell: bash
+        run: |
+          printf '#define VLCK_COMMIT "%s"\n#define VLCK_DATE "%s"\n' "${GITHUB_SHA::7}" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)" > src/BuildCommit.h
+          cat src/BuildCommit.h
+
       - name: Build
         run: msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m
 
