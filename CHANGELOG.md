@@ -3,7 +3,7 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
-## v11 (build 78)
+## v11 (build 79)
 
 Now based on FakeMichau's build 26. What it brings:
 
@@ -27,6 +27,8 @@ What changes in this fork's options:
 - The reuse of the flow nets and the U-Net also works with CUDA. *U-Net resolution* and *Faster networks* don't.
 - **Cleaner UI** no longer takes a light that goes with the camera, like the flashlight in STALKER 2, for interface, and
   crosshairs come out whole and clean on top of it. Fewer traces are left when a menu is closed with the camera still.
+- **Generated frames in games that give depth and motion vectors of different sizes**, seen in Stellar Blade with OptiFG and
+  in Silver Palace: XeFG turned all of them down. Now both get the same size before.
 - After a pause in frame generation, such as a menu, the first generated frame no longer mixes in the image from before it.
 - If a shader can't be created on a GPU, only the option that uses it is turned off. In v10 some took others with them.
 - **Measure and save frames** locks the options that it turns on and off while it measures.

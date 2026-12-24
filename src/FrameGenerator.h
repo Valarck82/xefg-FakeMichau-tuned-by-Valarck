@@ -69,7 +69,7 @@ private:
 		ComPtr<ID3D12Resource> exactHudless;
 		xefgd_frame_t data{};
 		bool valid = false;
-		bool halved = false;    // depth and mvecs are reduced ones CaptureHalf wrote (half the output's, or 80 % of an upscaler's)
+		bool halved = false;    // depth and mvecs are reduced ones CaptureHalf wrote (Reduce)
 		bool padSplat = false;  // XeFG's motion vector splat is recorded as the dll's padded one
 	};
 
@@ -153,11 +153,12 @@ private:
 	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, uint32_t frameCount,
 		bool besideLastSet, bool cooperative, bool batch, ID3D12Resource* real);
 	// valarck: how CaptureHalf can reduce depth and motion vectors: not at all, to half (back buffer sized, upstream's
-	// HalfInputs) or to 80 % per axis (an upscaler's, at its render size: TunedScaledInputs)
-	enum class Reduce { None, Half, Scaled };
+	// HalfInputs) or to 80 % per axis (an upscaler's, at its render size: TunedScaledInputs).
+	// Same: only given one size, where theirs differ
+	enum class Reduce { None, Half, Scaled, Same };
 	Reduce HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data) const;
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs, bool depthInverted,
-		Frame& frame, bool scaled);
+		Frame& frame, Reduce reduce);
 	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
 		uint32_t frameIndex, uint32_t frameCount, float time, bool& direct);
 	bool CompatibleOutput(const D3D12_RESOURCE_DESC& desc) const;

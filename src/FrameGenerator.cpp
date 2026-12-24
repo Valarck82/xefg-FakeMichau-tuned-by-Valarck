@@ -422,11 +422,25 @@ static DXGI_FORMAT VectorViewFormat(DXGI_FORMAT format)
 	}
 }
 
+// Whether CaptureHalf's shaders can read this depth and these motion vectors: plain 2D textures of formats with a view
+// ponytail: on Vulkan the game's images are taken to allow sampling, a Vulkan image can't be asked for its usage
+static bool InputsReadable(ID3D12Resource* depth, ID3D12Resource* mvecs)
+{
+	const auto depthDesc = depth->GetDesc(), vectorDesc = mvecs->GetDesc();
+	const auto readable = [](const D3D12_RESOURCE_DESC& desc)
+		{
+			return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
+				!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+		};
+
+	return readable(depthDesc) && readable(vectorDesc) && DepthViewFormat(depthDesc.Format) != DXGI_FORMAT_UNKNOWN &&
+		VectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
+}
+
 // Whether CaptureHalf can lower this depth and these motion vectors, their regions in data, to half the back buffer's
 // size: plain 2D textures that a shader can read as they are, each between the back buffer's size and 1.9 times smaller
 // per axis. At 2 there is nothing left to lower, and just below it too little to pay for the pass. Past that,
 // an upscaler's of the same size go down to 80 % per axis.
-// ponytail: on Vulkan the game's images are taken to allow sampling, a Vulkan image can't be asked for its usage
 FrameGenerator::Reduce FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 	const xefgd_frame_t& data) const
 {
@@ -446,18 +460,8 @@ FrameGenerator::Reduce FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12R
 	else if (!scaledPass.failed && same(data.depth.size, vectors) && vectors.x <= size.x && vectors.y <= size.y &&
 		!same(vectors, size) && vectors.x >= 5 && vectors.y >= 5)
 		reduce = Reduce::Scaled;
-	if (reduce == Reduce::None)
-		return Reduce::None;
 
-	const auto depthDesc = depth->GetDesc(), vectorDesc = mvecs->GetDesc();
-	const auto readable = [](const D3D12_RESOURCE_DESC& desc)
-		{
-			return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
-				!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
-		};
-
-	return readable(depthDesc) && readable(vectorDesc) && DepthViewFormat(depthDesc.Format) != DXGI_FORMAT_UNKNOWN &&
-		VectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN ? reduce : Reduce::None;
+	return reduce != Reduce::None && InputsReadable(depth, mvecs) ? reduce : Reduce::None;
 }
 
 // Creates pass from a shader with its root signature in it, for sets of so many views
@@ -617,10 +621,14 @@ bool FrameGenerator::WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 //
 // valarck, scaled: an upscaler's depth and motion vectors (at its render size) taken down to 80 % per axis by
 // TunedScaledInputs, the same choice of pixel for footprints of 1 or 2 pixels per axis
+//
+// Same: depth and motion vectors of different sizes, which XeFG turns down, both at the smaller one per axis, but at
+// least half of the depth's: as far as HalfInputs goes. A depth that is the smaller one stays as it is
 bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
-	bool depthInverted, Frame& frame, bool scaled)
+	bool depthInverted, Frame& frame, Reduce reduce)
 {
 	auto& data = frame.data;
+	const bool scaled = reduce == Reduce::Scaled;
 	auto& halfPass = scaled ? scaledPass : this->halfPass;
 	const auto depthSize = data.depth.size, vectorSize = data.motionVectors.size;
 	const auto size = scaled ? vectorSize : data.backBuffer.size;
@@ -634,13 +642,15 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 		if (HRESULT hr = CreatePass(halfPass, blob, 4); FAILED(hr))
 		{
 			Log::Warn("{} depth and motion vectors: the pass couldn't be created ({:X}), copying them",
-				scaled ? "80 %" : "Half-size", (uint32_t)hr);
+				scaled ? "80 %" : reduce == Reduce::Same ? "Same-size" : "Half-size", (uint32_t)hr);
 			return false;
 		}
 	}
 
 	// Scaled: 80 % rounded, more than half of the size (footprints of at most 2 pixels per axis)
+	const auto common = [](uint32_t depth, uint32_t vectors) { return std::max(std::min(depth, vectors), (depth + 1) / 2); };
 	const xefgd_2d_t half = scaled ? xefgd_2d_t{ (size.x * 4 + 2) / 5, (size.y * 4 + 2) / 5 } :
+		reduce == Reduce::Same ? xefgd_2d_t{ common(depthSize.x, vectorSize.x), common(depthSize.y, vectorSize.y) } :
 		xefgd_2d_t{ (size.x + 1) / 2, (size.y + 1) / 2 };
 	D3D12_RESOURCE_DESC halfDesc{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, half.x, half.y, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 },
 		D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
@@ -1451,6 +1461,23 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	data.depth = Subrect(params, "Depth", depth);
 	data.motionVectors = Subrect(params, "MVecs", mvecs);
 
+	const auto sameSize = [&data]
+		{
+			return data.depth.size.x == data.motionVectors.size.x && data.depth.size.y == data.motionVectors.size.y;
+		};
+	if (!sameSize())
+	{
+		// One of them may be told larger than its texture
+		const auto clamp = [](xefgd_resource_t& region, const D3D12_RESOURCE_DESC& desc)
+			{
+				if (region.base.x < desc.Width && region.base.y < desc.Height)
+					region.size = { std::min(region.size.x, (uint32_t)desc.Width - region.base.x),
+						std::min(region.size.y, desc.Height - region.base.y) };
+			};
+		clamp(data.depth, depth->GetDesc());
+		clamp(data.motionVectors, mvecs->GetDesc());
+	}
+
 	// Unlike Streamline's constant, the NGX parameter already converts to pixels
 	data.motionVectorScale[0] = params.GetOr("DLSSG.MvecScaleX", 1.0f);
 	data.motionVectorScale[1] = params.GetOr("DLSSG.MvecScaleY", 1.0f);
@@ -1481,21 +1508,43 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	// XeFG splats at the motion vectors' size where they are smaller than the output, an upscaler's as much as lowered
 	// ones, and its own splat loses edges there (shaders/XeFGSplatPadded.hlsl)
-	const bool smallInputs = data.motionVectors.size.x < data.backBuffer.size.x &&
-		data.motionVectors.size.y < data.backBuffer.size.y;
-	const xefgd_2d_t sourceVectors = data.motionVectors.size; // CaptureHalf puts the reduced size in data
-	frame.halved = halfUsable && Plugin::options.halfInputs &&
-		CaptureHalf(cmdList, depth, mvecs, depthInverted, frame, reduce == Reduce::Scaled);
+	const auto smallInputs = [&data]
+		{
+			return data.motionVectors.size.x < data.backBuffer.size.x && data.motionVectors.size.y < data.backBuffer.size.y;
+		};
+	const xefgd_2d_t sourceVectors = data.motionVectors.size, sourceDepth = data.depth.size; // CaptureHalf puts the reduced size in data
+	Reduce now = halfUsable && Plugin::options.halfInputs && CaptureHalf(cmdList, depth, mvecs, depthInverted, frame, reduce) ?
+		reduce : Reduce::None;
+
+	// XeFG turns down every frame whose depth and motion vectors have different sizes, like an upscaler's depth with
+	// motion vectors of the output's size
+	if (now == Reduce::None && !sameSize())
+	{
+		if (!halfPass.failed && InputsReadable(depth, mvecs) &&
+			CaptureHalf(cmdList, depth, mvecs, depthInverted, frame, Reduce::Same))
+			now = Reduce::Same;
+		else
+		{
+			static const bool warned = (Log::Warn("Depth {}x{} and motion vectors {}x{}: they can't be given the same size (formats {} "
+				"and {}), XeFG doesn't take them", sourceDepth.x, sourceDepth.y, sourceVectors.x, sourceVectors.y,
+				(uint32_t)depth->GetDesc().Format, (uint32_t)mvecs->GetDesc().Format), true);
+			(void)warned;
+		}
+	}
+	frame.halved = now != Reduce::None;
 
 	// valarck: once each time the reduction starts or changes
 	static Reduce logged = Reduce::None;
-	const Reduce now = frame.halved ? reduce : Reduce::None;
 
 	if (now != logged)
 	{
 		logged = now;
 
-		if (now != Reduce::None)
+		if (now == Reduce::Same)
+			Log::Info("Depth {}x{} and motion vectors {}x{} -> {}x{} both, vector scale {} {}", sourceDepth.x, sourceDepth.y,
+				sourceVectors.x, sourceVectors.y, data.motionVectors.size.x, data.motionVectors.size.y,
+				data.motionVectorScale[0], data.motionVectorScale[1]);
+		else if (now != Reduce::None)
 			Log::Info("Depth and motion vectors: {}x{} -> {}x{} ({})", sourceVectors.x, sourceVectors.y,
 				data.motionVectors.size.x, data.motionVectors.size.y,
 				now == Reduce::Scaled ? "80 % of the upscaler's" : "half");
@@ -1503,7 +1552,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// Faster splat is XeFG's own splat for inverted depth with half the writes, so where it runs there's no padding
 	const bool columns = depthInverted && Plugin::offers.columnSplat && Plugin::options.columnSplat && Plugin::options.opticalCompose &&
 		Plugin::options.fastWarp && !(Plugin::options.sharpBlend && Plugin::options.sharpActive == 1) && !Timing::CurrentShot().number;
-	frame.padSplat = inputPasses && (frame.halved || smallInputs) && !columns;
+	frame.padSplat = inputPasses && smallInputs() && !columns;
 
 	if (!frame.halved)
 	{
