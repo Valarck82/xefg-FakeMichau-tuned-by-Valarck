@@ -3,6 +3,14 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## v11.7 (build 82)
+
+Changes since v11.6:
+
+- **Cleaner UI**, **Rewritten warp** and **Optical warp in composition** now work with MFG Unlocker installed (DX12).
+- **Cleaner UI**: a small dot crosshair in the center of the screen no longer leaves most of its copy next to it.
+- A `libxess_fg.dll` placed next to this plugin's dll is now used before the one that comes with the game.
+
 ## v11.6 (build 81)
 
 The same as v11.5, with one change:

@@ -71,6 +71,12 @@ namespace
 
 	bool Search()
 	{
+		// valarck: nobody but the user puts one next to this dll, so it goes before the one the game has already loaded
+		const auto own = ThisModulePath().replace_filename(XeFGDllName);
+		std::error_code error;
+		if (std::filesystem::exists(own, error) && TryPath(own))
+			return true;
+
 		for (HMODULE module : LoadedXeFGModules())
 		{
 			if (!TryModule(module))
@@ -82,9 +88,6 @@ namespace
 
 			return true;
 		}
-
-		if (TryPath(ThisModulePath().replace_filename(XeFGDllName)))
-			return true;
 
 		if (auto path = CustomFolderXeFGPath(); !path.empty() && TryPath(path))
 			return true;

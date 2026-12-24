@@ -123,7 +123,7 @@ namespace
 		StemLow,     // 41888, the same for depth and motion vectors smaller than the output (two, by the depth's direction)
 		Blend,       // 6032, replaced by SharpBlend.hlsl while that is on
 		Splat,       // 4004, the motion vector splat for inverted depth (TunedNative.inl)
-		UNetOther,   // the U-Net's for less than Shader Model 6.6, not ported: only known not to touch the warp's images (NativeSeen)
+		UNetOther,   // other versions of the U-Net's, not ported: only known not to touch the warp's images (NativeSeen)
 	};
 
 	struct Known
@@ -187,6 +187,10 @@ namespace
 		{ 56476, 0x7629da4be55a0921, Layer::UNetOther, 0 },
 		{ 61536, 0x5eea74baa3b8059c, Layer::UNetOther, 0 },
 		{ 61536, 0x7c85efcdeb84064e, Layer::UNetOther, 0 },
+		// With MFG Unlocker, in the place of 57376, 57372 and 35852 (seen on RDNA 2 with XeFG 1.3.1, the rest are XeFG's)
+		{ 37760, 0xc6e8cb1ee55fda5c, Layer::UNetOther, 0 },
+		{ 38104, 0x04df69845ed7e7f0, Layer::UNetOther, 0 },
+		{ 38124, 0xbc13513c97dfc0e2, Layer::UNetOther, 0 },
 		// Model 17's: the same but for the buffer its CM kernels take the features in
 		{ 38704, 0xe5cfb545ab35dd80, Layer::Stem, 0 },
 		{ 38884, 0x0d7fde1edd9732f1, Layer::Stem, 0 },
