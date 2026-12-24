@@ -2,15 +2,34 @@
 
 #include <d3d12.h>
 
-// XeFG picks its flow network shaders by the DXGI adapter's VendorId: AMD's set when it reads 0x1002, a slower generic
-// one for any other vendor. Adapter spoofers (OptiScaler's, so that games offer DLSS) make an AMD GPU read as NVIDIA.
-// While a Scope is alive on a thread, the adapter descriptions libxess_fg reads on it say 0x1002, if AMD's driver
-// extension answers for the device, or for a D3D12OnVk device if its Vulkan device is AMD's. The game and OptiScaler see
-// what they saw before.
-// DLSSG_TO_XEFG_REAL_VENDOR=0 turns it off for good
+#include <cstdint>
+
+// What GPU a device really is on, whatever adapter spoofers make DXGI say (OptiScaler's, so that games offer DLSS: an AMD
+// or Intel GPU then reads as NVIDIA, and AMD's driver extension can be faked on any GPU).
+//
+// libxess_fg goes by the DXGI adapter's VendorId: 0x1002 gets AMD's set of flow network shaders, any other a slower
+// generic one, and only 0x8086 gets Intel's driver extension with the XMX network. It finds the extension's dll in the
+// driver folder of the display device with the adapter's VendorId and DeviceId. While a Scope is alive on a thread, the
+// descriptions of the device's adapter that libxess_fg and Intel's extension read on it say what an AMD or Intel GPU
+// is. The game and OptiScaler see what they saw before.
+// DLSSG_TO_XEFG_REAL_VENDOR=0 turns that off for good
 namespace RealVendor
 {
-	// Around XeFG's context creation and init, on the creating thread. Installs the adapter hooks on first use
+	constexpr uint32_t Amd = 0x1002;
+	constexpr uint32_t Intel = 0x8086;
+
+	// The GPU's PCI vendor << 16 | device: from the Vulkan device behind D3D12OnVk or vkd3d-proton, else from the
+	// kernel-mode driver. Where neither says, AMD without a device id if AMD's driver extension answers, else 0.
+	// DLSSG_TO_XEFG_PCI=8086:9A49 says so instead, for development
+	uint32_t PciIds(ID3D12Device* device);
+	inline uint32_t VendorId(ID3D12Device* device) { return PciIds(device) >> 16; }
+
+	// The same as the adapter's kernel-mode driver reports it, 0 where it doesn't: below DXGI, whose adapter descriptions
+	// spoofers change
+	uint32_t KernelPciIds(LUID luid);
+
+	// Around everything that creates or inits an XeFG context, on the creating thread. Installs the adapter hooks on
+	// first use
 	class Scope
 	{
 	public:
@@ -21,5 +40,7 @@ namespace RealVendor
 
 	private:
 		bool active = false;
+		uint32_t previousIds = 0;
+		LUID previousLuid{};
 	};
 } // namespace RealVendor

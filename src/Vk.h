@@ -66,7 +66,13 @@
 	X(vkDestroyQueryPool) \
 	X(vkCmdResetQueryPool) \
 	X(vkCmdWriteTimestamp) \
-	X(vkCmdCopyQueryPoolResults)
+	X(vkCmdCopyQueryPoolResults) \
+	X(vkGetBufferDeviceAddress) \
+	X(vkCreateCuModuleNVX) \
+	X(vkCreateCuFunctionNVX) \
+	X(vkDestroyCuFunctionNVX) \
+	X(vkDestroyCuModuleNVX) \
+	X(vkCmdCuLaunchKernelNVX)
 
 struct Vk
 {
@@ -94,5 +100,10 @@ struct Vk
 #define VK_LOAD_DEVICE(name) name = reinterpret_cast<PFN_##name>(getDeviceProcAddr(device, #name));
 		VK_DEVICE_FUNCTIONS(VK_LOAD_DEVICE)
 #undef VK_LOAD_DEVICE
+
+		// A device below Vulkan 1.2 has it as its extension's
+		if (!vkGetBufferDeviceAddress)
+			vkGetBufferDeviceAddress = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(
+				getDeviceProcAddr(device, "vkGetBufferDeviceAddressKHR"));
 	}
 };

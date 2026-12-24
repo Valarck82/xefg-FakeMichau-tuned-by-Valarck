@@ -13,7 +13,6 @@
 #include <deque>
 #include <format>
 #include <mutex>
-#include <numeric>
 #include <string>
 #include <utility>
 
@@ -32,8 +31,14 @@ namespace
 	float openMs = 0.0f;
 	uint32_t openEvaluations = 0;
 
-	std::deque<float> window; // GPU ms per real frame
-	uint32_t generated = 0;   // evaluations of the real frame that came in last
+	// Of each real frame: its evaluations, and the GPU ms of all of them
+	struct Real
+	{
+		float ms;
+		uint32_t evaluations;
+	};
+
+	std::deque<Real> window;
 
 #include "TunedMeasure.inl"
 } // namespace
@@ -62,10 +67,9 @@ void Timing::Add(uint64_t frame, float ms)
 	if (openEvaluations && frame != openFrame)
 	{
 		// All evaluations of the open real frame are in
-		window.push_back(openMs);
+		window.push_back({ openMs, openEvaluations });
 		if (window.size() > Window)
 			window.pop_front();
-		generated = openEvaluations;
 		openMs = 0.0f;
 		openEvaluations = 0;
 	}
@@ -78,16 +82,27 @@ void Timing::Add(uint64_t frame, float ms)
 Timing::Times Timing::Get()
 {
 	std::scoped_lock lock(mutex);
-	if (window.empty() || !generated)
+	if (window.empty())
 		return {};
 
-	const float perReal = std::accumulate(window.begin(), window.end(), 0.0f) / float(window.size());
-	return { perReal / float(generated), perReal, generated };
+	// The real frames of a window may not have the same number of generated ones: another multiplier, or a game that picks them as it goes
+	float ms = 0.0f;
+	uint32_t evaluations = 0;
+	for (const auto& real : window)
+		ms += real.ms, evaluations += real.evaluations;
+	return { ms / float(evaluations), ms / float(window.size()), window.back().evaluations };
 }
 
 void Timing::StartMeasure() { measure.start = true; }
 
-void Timing::StopMeasure() { measure.stop = true; }
+void Timing::StopMeasure()
+{
+	// One that waits for frame generation to be on doesn't go through Step
+	if (!measure.running)
+		measure.start = false;
+	else
+		measure.stop = true;
+}
 
 Timing::Measure Timing::MeasureState()
 {
@@ -175,4 +190,52 @@ void GpuTimer::End(ID3D12GraphicsCommandList* list)
 	list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, next * 2, 2, readback.Get(), next * 2 * sizeof(uint64_t));
 	slots[next].pending = true;
 	next = (next + 1) % Slots;
+}
+
+void GpuProgress::Record(ID3D12Device* recordingDevice, ID3D12GraphicsCommandList* list)
+{
+	Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list2;
+	if (failed || FAILED(list->QueryInterface(IID_PPV_ARGS(&list2))))
+		return;
+
+	if (!finished)
+	{
+		failed = true;
+
+		const D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_READBACK };
+		const D3D12_RESOURCE_DESC desc{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, sizeof(uint32_t), 1, 1, 1,
+			DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
+		D3D12_FEATURE_DATA_D3D12_OPTIONS3 options{};
+		void* mapped = nullptr;
+
+		if (FAILED(recordingDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &options, sizeof(options))) ||
+			!(options.WriteBufferImmediateSupportFlags & (1 << list->GetType())) ||
+			FAILED(recordingDevice->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))) ||
+			FAILED(readback->Map(0, nullptr, &mapped)))
+		{
+			Log::Info("The GPU's progress can't be read back, what it may still use is kept for a number of evaluations");
+			return;
+		}
+
+		device = recordingDevice;
+		failed = false;
+		finished = static_cast<const volatile uint32_t*>(mapped);
+	}
+
+	// Out: once all work before it is done
+	const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write{ readback->GetGPUVirtualAddress(), ++recorded };
+	const auto mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+	list2->WriteBufferImmediate(1, &write, &mode);
+}
+
+bool GpuProgress::Passed(uint32_t evaluation) const
+{
+	const auto value = finished.load();
+	return !value || int32_t(*value - evaluation) >= 0 || device->GetDeviceRemovedReason() != S_OK;
+}
+
+std::function<bool()> GpuProgress::Reached(bool current)
+{
+	return [self = shared_from_this(), evaluation = recorded + (current ? 1 : 0)] { return self->Passed(evaluation); };
 }

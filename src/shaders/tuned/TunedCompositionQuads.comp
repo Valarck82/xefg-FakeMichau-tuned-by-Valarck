@@ -184,8 +184,8 @@ void main()
             EACH ownA[i] = texelFetch(layerA, ivec2(PIXEL(q, i)), 0);
             EACH ownB[i] = texelFetch(layerB, ivec2(PIXEL(q, i)), 0);
             const vec4 k = vec4(min(ownA[0].w, ownB[0].w), min(ownA[1].w, ownB[1].w), min(ownA[2].w, ownB[2].w), min(ownA[3].w, ownB[3].w));
-            // Opaque by both frames: as it's seen here, which the mask has only in part if it's thin
-            EACH if (k[i] > 0.0 && k[i] < 0.02) color[i] = mix(color[i], mix(sA[i], sB[i], pc.flowStep.w / (1.0 + pc.flowStep.w)), LINEAR(0.2, 0.1, most(abs(sA[i] - sB[i]))));
+            // Opaque, and not just the scene for one of the frames: as it's seen here, which the mask has only in part if it's thin
+            EACH if (k[i] > 0.0 && k[i] < 0.02 && max(ownA[i].w, ownB[i].w) < None) color[i] = mix(color[i], mix(sA[i], sB[i], pc.flowStep.w / (1.0 + pc.flowStep.w)), LINEAR(0.2, 0.1, most(abs(sA[i] - sB[i]))));
             [[branch]] if (any(greaterThanEqual(k, vec4(0.02))))
             {
                 vec4 fromA[4], fromB[4];
@@ -208,6 +208,9 @@ void main()
                         max(fromA[i].w > 0.0 ? 1.0 - fromA[i].w : 1.0, fromB[i].w > 0.0 ? 1.0 - fromB[i].w : 1.0));
                     busy = busy || k[i] >= 0.02 && some > 0.02 && (k[i] <= Known || most(abs(mA[i] - mB[i])) > 0.03);
                 }
+                // The mask is wider than the interface. Where there's none by any of the four layers, XeFG's own color
+                [[branch]] if (cleaning.x != 0u) EACH if (min(min(ownA[i].w, ownB[i].w), min(fromA[i].w, fromB[i].w)) > None)
+                    color[i] = BLEND(BLEND(BLEND(mA[i], mB[i], w0[i]), BLEND(oA[i], oB[i], w[2][i]), w1[i]), s[i], weight(n, i, 4u));
                 [[branch]] if (busy)
                 {
                     // Instead of a copy of the interface, what the two frames show here, from one to the other little by little. Not where their

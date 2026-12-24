@@ -2,6 +2,7 @@
 #include "D3D12OnVk.h"
 #include "Log.h"
 #include "Util.h"
+#include "Vkd3d.h"
 #include "WaveMatrix.h"
 #include "XeFG.h"
 
@@ -12,14 +13,14 @@
 
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <mutex>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
 namespace
 {
-	constexpr UINT AmdVendorId = 0x1002;
-
 	// vtable slots: IDXGIAdapter::GetDesc 8, IDXGIAdapter1::GetDesc1 10, IDXGIAdapter2::GetDesc2 11,
 	// IDXGIAdapter4::GetDesc3 16
 	enum Slot : size_t { GetDesc = 8, GetDesc1 = 10, GetDesc2 = 11, GetDesc3 = 16 };
@@ -35,7 +36,9 @@ namespace
 	std::array<Original, 64> originals;
 	std::atomic<size_t> originalCount = 0;
 	std::mutex installMutex;
-	thread_local int scopeDepth = 0;
+	// What the thread's Scope shows, vendor << 16 | device, for the adapter with this LUID. 0: no Scope
+	thread_local uint32_t scopeIds = 0;
+	thread_local LUID scopeLuid{};
 	const bool disabled = [] {
 		char setting[8]{};
 		return GetEnvironmentVariableA("DLSSG_TO_XEFG_REAL_VENDOR", setting, sizeof(setting)) && setting[0] == '0';
@@ -53,14 +56,16 @@ namespace
 		return nullptr;
 	}
 
-	// libxess_fg asks on the thread that creates its context, as observed. The game's and OptiScaler's calls, on that
+	// libxess_fg asks on the thread that creates its context, as observed, and so does Intel's extension below its calls:
+	// that looks for the first adapter with Intel's VendorId, for its name. The game's and OptiScaler's calls, on that
 	// thread or others, and XeFG contexts on other devices pass through
 	__declspec(noinline) bool ForXeFG(void* returnAddress)
 	{
-		if (scopeDepth == 0)
+		if (scopeIds == 0)
 			return false;
 
-		return CalledFrom(GetModuleHandleW(XeFG::Library().path.c_str()), returnAddress);
+		return CalledFrom(GetModuleHandleW(XeFG::Library().path.c_str()), returnAddress) ||
+			CalledFrom(GetModuleHandleW(L"igdext64.dll"), returnAddress);
 	}
 
 	template <class Desc, class Adapter>
@@ -69,8 +74,15 @@ namespace
 	{
 		HRESULT hr = original(self, desc);
 
-		if (SUCCEEDED(hr))
-			desc->VendorId = AmdVendorId;
+		// Another GPU of the machine stays what it is
+		if (SUCCEEDED(hr) && desc->AdapterLuid.LowPart == scopeLuid.LowPart && desc->AdapterLuid.HighPart == scopeLuid.HighPart)
+		{
+			desc->VendorId = scopeIds >> 16;
+
+			// AMD's stays as DXGI has it, XeFG only looks a driver up by it for Intel
+			if (desc->VendorId == RealVendor::Intel && (scopeIds & 0xFFFF))
+				desc->DeviceId = scopeIds & 0xFFFF;
+		}
 
 		return hr;
 	}
@@ -151,26 +163,163 @@ namespace
 				PatchAdapter(adapter.Get());
 		}
 	}
+
+	// gdi32's D3DKMT functions and their structures for an adapter's PCI ids (d3dkmthk.h)
+	struct KmtOpenAdapterFromLuid { LUID luid; UINT adapter; };
+	struct KmtQueryAdapterInfo { UINT adapter; UINT type; void* data; UINT size; };
+	struct KmtQueryDeviceIds { UINT physicalAdapterIndex, vendorId, deviceId, subVendorId, subSystemId, revisionId, busType; };
+	struct KmtCloseAdapter { UINT adapter; };
+	constexpr UINT KmtPhysicalAdapterDeviceIds = 31; // KMTQAITYPE_PHYSICALADAPTERDEVICEIDS
+
+	// The vendor by its driver: Mesa can be told to report another vendorID (force_vk_vendor), for games
+	uint32_t VulkanPciIds(ID3D12DXVKInteropDevice* interop)
+	{
+		VkInstance instance = VK_NULL_HANDLE;
+		VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+		VkDevice vulkanDevice = VK_NULL_HANDLE;
+		const auto getInstanceProcAddr = Vkd3dGetInstanceProcAddr();
+		if (!getInstanceProcAddr || FAILED(interop->GetVulkanHandles(&instance, &physicalDevice, &vulkanDevice)))
+			return 0;
+
+		const auto getProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+			getInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2"));
+		if (!getProperties)
+			return 0;
+
+		VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+		VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
+		getProperties(physicalDevice, &properties);
+
+		uint32_t vendor = properties.properties.vendorID;
+		if (driver.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
+			vendor = RealVendor::Intel;
+		else if (driver.driverID == VK_DRIVER_ID_MESA_RADV)
+			vendor = RealVendor::Amd;
+
+		return vendor << 16 | (properties.properties.deviceID & 0xFFFF);
+	}
+
+	uint32_t FindPciIds(ID3D12Device* device)
+	{
+		char setting[16]{};
+		unsigned vendor = 0, id = 0;
+		if (GetEnvironmentVariableA("DLSSG_TO_XEFG_PCI", setting, sizeof(setting)) &&
+			sscanf_s(setting, "%4x:%4x", &vendor, &id) == 2)
+			return vendor << 16 | id;
+
+		uint32_t ids = 0;
+		if (ComPtr<ID3D12DXVKInteropDevice> interop; D3D12OnVk::IsDevice(device))
+			ids = D3D12OnVk::PciIds(device);
+		else if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&interop))))
+			ids = VulkanPciIds(interop.Get());
+
+		if (!ids && !D3D12OnVk::IsDevice(device))
+			ids = RealVendor::KernelPciIds(device->GetAdapterLuid());
+
+		// Last: OptiScaler can answer for the extension on any GPU
+		if (!ids && !D3D12OnVk::IsDevice(device) && WaveMatrix::HasAmdExtension(device))
+			ids = RealVendor::Amd << 16;
+
+		return ids;
+	}
+
+	// Once: what the GPU is, what DXGI says it is, what XeFG gets to see
+	void LogAdapter(ID3D12Device* device, uint32_t ids, bool shown)
+	{
+		static std::once_flag logged;
+		std::call_once(logged, [&]
+			{
+				ComPtr<IDXGIFactory4> factory;
+				ComPtr<IDXGIAdapter1> adapter;
+				DXGI_ADAPTER_DESC1 desc{};
+
+				if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+					SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+					adapter->GetDesc1(&desc);
+
+				const uint32_t vendor = shown ? ids >> 16 : desc.VendorId;
+				const uint32_t id = shown && vendor == RealVendor::Intel && (ids & 0xFFFF) ? ids & 0xFFFF : desc.DeviceId;
+				Log::Info("GPU: PCI {:04X}:{:04X}, DXGI says {:04X}:{:04X}, XeFG is shown {:04X}:{:04X}{}", ids >> 16,
+					ids & 0xFFFF, desc.VendorId, desc.DeviceId, vendor, id, disabled ? " (DLSSG_TO_XEFG_REAL_VENDOR=0)" : "");
+			});
+	}
 } // namespace
+
+uint32_t RealVendor::KernelPciIds(LUID luid)
+{
+	HMODULE gdi = LoadLibraryW(L"gdi32.dll");
+	auto open = gdi ? reinterpret_cast<LONG(APIENTRY*)(KmtOpenAdapterFromLuid*)>(
+		GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid")) : nullptr;
+	auto query = gdi ? reinterpret_cast<LONG(APIENTRY*)(const KmtQueryAdapterInfo*)>(
+		GetProcAddress(gdi, "D3DKMTQueryAdapterInfo")) : nullptr;
+	auto close = gdi ? reinterpret_cast<LONG(APIENTRY*)(const KmtCloseAdapter*)>(
+		GetProcAddress(gdi, "D3DKMTCloseAdapter")) : nullptr;
+	KmtOpenAdapterFromLuid adapter{ luid };
+
+	if (!open || !query || !close || open(&adapter) < 0)
+		return 0;
+
+	KmtQueryDeviceIds ids{};
+	const KmtQueryAdapterInfo info{ adapter.adapter, KmtPhysicalAdapterDeviceIds, &ids, sizeof(ids) };
+	const bool found = query(&info) >= 0;
+	const KmtCloseAdapter closed{ adapter.adapter };
+	close(&closed);
+	return found ? ids.vendorId << 16 | (ids.deviceId & 0xFFFF) : 0;
+}
+
+uint32_t RealVendor::PciIds(ID3D12Device* device)
+{
+	// By adapter as well: a later device can have the address of an earlier one
+	struct Known
+	{
+		ID3D12Device* device;
+		LUID luid;
+		uint32_t ids;
+	};
+	static std::mutex mutex;
+	static std::vector<Known> known;
+
+	if (!device)
+		return 0;
+
+	const LUID luid = device->GetAdapterLuid();
+	std::scoped_lock lock(mutex);
+
+	for (const Known& k : known)
+	{
+		if (k.device == device && k.luid.LowPart == luid.LowPart && k.luid.HighPart == luid.HighPart)
+			return k.ids;
+	}
+
+	const uint32_t ids = FindPciIds(device);
+	known.push_back({ device, luid, ids });
+	return ids;
+}
 
 RealVendor::Scope::Scope(ID3D12Device* device)
 {
-	// A D3D12OnVk device says what its Vulkan device is, which adapter spoofers leave alone
-	const bool amd = D3D12OnVk::IsDevice(device) ? D3D12OnVk::VendorId(device) == AmdVendorId
-		: WaveMatrix::HasAmdExtension(device);
-	if (disabled || !device || !amd)
+	const uint32_t ids = PciIds(device);
+	const bool shown = !disabled && (ids >> 16 == Amd || ids >> 16 == Intel);
+
+	if (device)
+		LogAdapter(device, ids, shown);
+
+	if (!shown)
 		return;
 
-	static std::once_flag logged;
-	std::call_once(logged, [] { Log::Info("XeFG is shown the AMD adapter (VendorId 0x1002), whatever the game sees"); });
-
 	Install(device);
-	scopeDepth++;
+	previousIds = scopeIds;
+	previousLuid = scopeLuid;
+	scopeIds = ids;
+	scopeLuid = device->GetAdapterLuid();
 	active = true;
 }
 
 RealVendor::Scope::~Scope()
 {
 	if (active)
-		scopeDepth--;
+	{
+		scopeIds = previousIds;
+		scopeLuid = previousLuid;
+	}
 }

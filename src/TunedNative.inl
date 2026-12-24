@@ -84,9 +84,13 @@ struct Native
 auto& natives = *new std::vector<std::unique_ptr<Native>>;
 
 // What can't run because a kernel couldn't be created, not in any of its versions. Without the warps, none of the others can either, and each
-// kind of composition is only needed for itself: Quads, by pixels where UI interpolation is off, and Sharper motion's with it on and off
-enum NativeOption : uint32_t { OwnWarps = 1, OwnSplat = 2, OwnSharper = 4, OwnCleanUi = 8, OwnQuads = 16, OwnPixels = 32, OwnSharperHudless = 64 };
-std::atomic_uint32_t nativeFailed = 0;
+// kind of composition is only needed for itself: Quads, by pixels where UI interpolation is off, and Sharper motion's with it on and off. So
+// are Cleaner UI's compositions, with Sharper motion and without
+enum NativeOption : uint32_t { OwnWarps = 1, OwnSplat = 2, OwnSharper = 4, OwnCleanUi = 8, OwnQuads = 16, OwnPixels = 32, OwnSharperHudless = 64,
+	OwnCleanUiSharper = 128, OwnCleanUiQuads = 256 };
+
+// What of it leaves Cleaner UI off
+constexpr uint32_t CleanUiNeeds(bool sharp) { return OwnCleanUi | (sharp ? OwnCleanUiSharper : OwnCleanUiQuads); }
 
 // What of it leaves XeFG's warp and composition running, by the composition that the last evaluation had
 uint32_t NativeNeeds(const Native& native, bool sharp)
@@ -100,38 +104,48 @@ const char* NativeKernelFailed(const uint8_t* blob)
 		return nullptr;
 	const auto among = [&](std::initializer_list<const NativeKernel*> kernels)
 		{ return std::ranges::any_of(kernels, [&](const auto* kernel) { return kernel->blob.data == blob; }); };
-	if (among({ &NativeSplat, &NativeSplatClear, &NativeMotionMapColumns, &NativeSharpColumns, &NativeSharpColumnsHudless }))
+	if (among({ &NativeSplat, &NativeSplatClear, &NativeMotionMapColumns, &NativeSharpColumns, &NativeSharpColumnsHudless, &NativeSharpColumnsList,
+		&NativeSharpColumnsHud }))
 	{
-		nativeFailed |= OwnSplat;
+		port.nativeFailed |= OwnSplat;
 		return "Faster splat";
 	}
 	if (among({ &NativeSharp, &NativeSharpFull }))
 	{
-		nativeFailed |= OwnSharper;
+		port.nativeFailed |= OwnSharper;
 		return "Rewritten warp and Optical warp in composition while Sharper motion is on";
 	}
 	if (among({ &NativeSharpHudless, &NativeSharpFullHudless }))
 	{
-		nativeFailed |= OwnSharperHudless;
+		port.nativeFailed |= OwnSharperHudless;
 		return "Rewritten warp and Optical warp in composition while Sharper motion is on and UI interpolation off";
 	}
 	if (among({ &NativeQuads }))
 	{
-		nativeFailed |= OwnQuads;
+		port.nativeFailed |= OwnQuads;
 		return "Rewritten warp and Optical warp in composition while Sharper motion is off";
 	}
 	if (among({ &NativeMapComposition }))
 	{
-		nativeFailed |= OwnPixels;
+		port.nativeFailed |= OwnPixels;
 		return "Rewritten warp and Optical warp in composition while UI interpolation and Sharper motion are off";
 	}
-	if (among({ &NativeHudMask, &NativeHudTiles, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeQuadsList, &NativeQuadsHud, &NativeQuadsLayer,
-		&NativeSharpList, &NativeSharpHud, &NativeSharpFullList, &NativeSharpFullHud, &NativeSharpColumnsList, &NativeSharpColumnsHud }))
+	if (among({ &NativeSharpList, &NativeSharpHud, &NativeSharpFullList, &NativeSharpFullHud }))
 	{
-		nativeFailed |= OwnCleanUi;
+		port.nativeFailed |= OwnCleanUiSharper;
+		return "Cleaner UI while Sharper motion is on";
+	}
+	if (among({ &NativeQuadsList, &NativeQuadsHud }))
+	{
+		port.nativeFailed |= OwnCleanUiQuads;
+		return "Cleaner UI while Sharper motion is off";
+	}
+	if (among({ &NativeHudMask, &NativeHudTiles, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeQuadsLayer }))
+	{
+		port.nativeFailed |= OwnCleanUi;
 		return "Cleaner UI";
 	}
-	nativeFailed |= OwnWarps;
+	port.nativeFailed |= OwnWarps;
 	return "Rewritten warp, and what needs it (Optical warp in composition, Faster splat and Cleaner UI)";
 }
 
@@ -474,25 +488,25 @@ bool RecordNativeSplat(Recording& r, const Capture& splat)
 		native->undone = 0; // turned on again, it tries again
 	const auto* c = Constants(splat);
 	ComPtr<ID3D12Device> device;
-	if (nativeFailed & (OwnWarps | OwnSplat) || !Plugin::options.columnSplat || !c || c->size() < NativeSplat.words || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) ||
+	if (port.nativeFailed & (OwnWarps | OwnSplat) || !Plugin::options.columnSplat || !c || c->size() < NativeSplat.words || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) ||
 		!Prepare(device.Get()))
 		return false;
 	const uint32_t* w = c->data();
 	// The sharp blend in a pass of its own reads XeFG's splat (RecordNativeStem)
-	if (!native || native->failed || !native->matched || nativeFailed & NativeNeeds(*native, r.sharp) || native->undone >= Native::MostUndone || (r.sharp && !native->Sharpens()) || w[0] != native->grid[0] || w[1] != native->grid[1] ||
+	if (!native || native->failed || !native->matched || port.nativeFailed & NativeNeeds(*native, r.sharp) || native->undone >= Native::MostUndone || (r.sharp && !native->Sharpens()) || w[0] != native->grid[0] || w[1] != native->grid[1] ||
 		w[2] != w[0] || w[3] != w[1] || (w[0] + 1) * w[1] > native->pixels || splat.groups[0] < TunedMap::Groups(w[0], 8) ||
 		splat.groups[1] < TunedMap::Groups(w[1], 8) || splat.groups[2] != 1 || !handles.at(0).ptr || !handles.at(1).ptr)
 		return false;
 	// All that RecordNativeStem asks for after it, or each frame until they are created would undo it
 	const auto& composition = NativeComposition(*native, r.sharp, false, true);
 	std::vector<Blob> kernels{ NativeSplat.blob, NativeSplatClear.blob, NativeMotionMapColumns.blob, composition.blob };
-	if (r.sharp && !native->Hudless() && r.uiPair && !(nativeFailed & OwnCleanUi))
+	if (r.sharp && !native->Hudless() && r.uiPair && !(port.nativeFailed & CleanUiNeeds(true)))
 		kernels.insert(kernels.end(), { NativeSharpColumnsList.blob, NativeSharpColumnsHud.blob });
 	if (!Ready(device.Get(), kernels) || port.failed)
 		return false;
 	ClearNativeSplat(r.list, *native, handles.at(2), w[0], w[1], false);
 	RecordNative(r.list, *native, NativeSplat, w, handles, 0, TunedMap::Groups(w[0], 16), TunedMap::Groups(w[1], 8), "own splat");
-	r.splat = splat;
+	r.ownSplat = splat;
 	Plugin::options.columnSplatActive = true;
 	r.splatBarriers.clear();
 	r.after = &r.splatBarriers;
@@ -517,9 +531,9 @@ void NativeBarriers(ID3D12GraphicsCommandList* list, std::vector<D3D12_RESOURCE_
 // Something else than the dll's kernels needs what XeFG's splat leaves
 void UndoNativeSplat(Recording& r)
 {
-	if (!r.splat.shader)
+	if (!r.ownSplat.shader)
 		return;
-	const Capture splat = std::exchange(r.splat, {});
+	const Capture splat = std::exchange(r.ownSplat, {});
 	Plugin::options.columnSplatActive = false;
 	const auto target = Descriptor(splat, Uav, 0);
 	auto* native = NativeOf(target.ptr);
@@ -545,7 +559,7 @@ bool RecordNativeStem(Recording& r)
 	const Capture& stem = r.stem;
 	const auto* c = Constants(stem, 6);
 	ComPtr<ID3D12Device> device;
-	if (nativeFailed & OwnWarps || !c || c->size() != 51 || !TunedMap::KnownWarp(c->data(), stem.groups[0], stem.groups[1]) || stem.groups[2] != 1 ||
+	if (port.nativeFailed & OwnWarps || !c || c->size() != 51 || !TunedMap::KnownWarp(c->data(), stem.groups[0], stem.groups[1]) || stem.groups[2] != 1 ||
 		FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
 		return false;
 	const bool full = stem.shader->layer == Layer::Stem;
@@ -553,18 +567,18 @@ bool RecordNativeStem(Recording& r)
 	auto* native = NativeOf(flow.ptr);
 	// Sharper motion with the debug squares is upstream's own pass, from XeFG's warps
 	const bool quads = native && native->Quads();
-	if (!native || native->failed || native->matched != stem.pso || nativeFailed & NativeNeeds(*native, r.sharp) || !TunedMap::KnownMap(c->data(), full) || (r.sharp && !native->Sharpens()))
+	if (!native || native->failed || native->matched != stem.pso || port.nativeFailed & NativeNeeds(*native, r.sharp) || !TunedMap::KnownMap(c->data(), full) || (r.sharp && !native->Sharpens()))
 		return false;
 
 	const bool normal = stem.shader->known->hash == 0xeb22e9f2b50412ad || stem.shader->known->hash == 0x34de9edabd9d6241;
 	uint32_t w[51];
 	NativeWords(stem, w);
-	const bool columns = r.splat.shader;
-	if (columns && (w[16] != (*Constants(r.splat))[0] || w[17] != (*Constants(r.splat))[1]))
+	const bool columns = r.ownSplat.shader;
+	if (columns && (w[16] != (*Constants(r.ownSplat))[0] || w[17] != (*Constants(r.ownSplat))[1]))
 		return false;
 	const auto& mapKernel = full ? NativeMotionMapFull : normal ? NativeMotionMapNormal : columns ? NativeMotionMapColumns : NativeMotionMap;
 	const auto& warpKernel = w[48] == 1 ? NativeWarpMapHdr : NativeWarpMap;
-	bool hud = r.uiPair && quads && !(nativeFailed & OwnCleanUi);
+	bool hud = r.uiPair && quads && !(port.nativeFailed & CleanUiNeeds(r.sharp));
 	const auto& composition = NativeComposition(*native, r.sharp, full, columns);
 	if (!Ready(device.Get(), { mapKernel.blob, warpKernel.blob, composition.blob }) || port.failed)
 		return false;
@@ -691,18 +705,18 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	TunedMap::CompositionNumbers(w, pc);
 	if (r.sharp)
 	{
-		pc[18] = w[16] + (r.splat.shader ? 1 : 0); // the splat's rows, and how many
+		pc[18] = w[16] + (r.ownSplat.shader ? 1 : 0); // the splat's rows, and how many
 		pc[19] = w[17];
 		if (full)
 			std::copy_n(Constants(r.stem, 6)->data() + 22, 2, pc + 16);
 	}
-	const auto& kernel = !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.splat.shader, hud, hudless) : hud ? NativeQuadsHud : NativeQuads;
+	const auto& kernel = !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.ownSplat.shader, hud, hudless) : hud ? NativeQuadsHud : NativeQuads;
 	const uint32_t at = NativeCompositionAt + 7 * r.native->hudCurrent, width = w[38], height = w[39];
 	const uint32_t tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
 	if (hud)
 	{
 		// A tile is of one of the three: at the same time
-		RecordNative(r.list, *r.native, NativePlain(r.sharp, full, r.splat.shader), pc, handles, at, PlainTiles, "own composition");
+		RecordNative(r.list, *r.native, NativePlain(r.sharp, full, r.ownSplat.shader), pc, handles, at, PlainTiles, "own composition");
 		RecordNative(r.list, *r.native, kernel, pc, handles, at, MaskTiles, "own composition by the mask");
 		RecordNative(r.list, *r.native, NativeQuadsLayer, pc, handles, at, LayerTiles, "own composition by layers");
 	}
@@ -752,7 +766,7 @@ std::string NativeReason(const Recording& r, const Capture& composition)
 {
 	const auto* s = r.stem.shader ? Constants(r.stem, 6) : nullptr;
 	const auto* b = Constants(composition);
-	if (nativeFailed & OwnWarps || port.failed)
+	if (port.nativeFailed & OwnWarps || port.failed)
 		return "a kernel couldn't be created";
 	if (!s || !b || s->size() != 51 || b->size() != 18)
 		return "XeFG uses a warp or a composition that this build doesn't know";
@@ -767,7 +781,7 @@ std::string NativeReason(const Recording& r, const Capture& composition)
 	const auto* native = NativeOf(Descriptor(r.stem, Srv, 0).ptr);
 	if (!native || native->failed)
 		return native ? "they failed before" : "XeFG's descriptors have no room for the dll's";
-	if (nativeFailed & NativeNeeds(*native, r.sharp))
+	if (port.nativeFailed & NativeNeeds(*native, r.sharp))
 		return "a kernel of this kind of composition couldn't be created";
 	if (r.sharp && !native->Sharpens())
 		return std::format("Sharper motion can't go in the composition with HUD mode {} and debug squares {}", native->uiMode, native->debug);
@@ -803,7 +817,7 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 		UndoNativeSplat(r);
 		if (splat)
 			Plugin::options.columnSplatActive = false;
-		if (!splat || !RecordNativeSplat(r, { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } }))
+		if (!splat || padSplat || !RecordNativeSplat(r, { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } }))
 			return false;
 		Apply(r.list, r.rootSignature, r.pso, r.args);
 		return true;
@@ -820,10 +834,10 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 			const auto& b = *Constants(composition);
 			r.native->uiMode = b[14], r.native->debug = b[15];
 			r.native->late = 0;
-			if (r.splat.shader)
+			if (r.ownSplat.shader)
 				r.native->undone = 0;
 			r.native = nullptr;
-			r.splat = {};
+			r.ownSplat = {};
 			r.blended = true;
 			Apply(r.list, r.rootSignature, r.pso, r.args);
 			return true;

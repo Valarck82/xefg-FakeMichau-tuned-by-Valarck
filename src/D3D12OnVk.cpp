@@ -5,6 +5,8 @@
 #include "NetworkPort.h"
 #include "Plugin.h"
 
+#include "shaders/PortCudaCopy.h"
+
 #include <dxil_spirv_c.h>
 #include <wrl/client.h>
 
@@ -13,7 +15,6 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <deque>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -151,12 +152,8 @@ namespace
 		std::atomic_bool logged;
 	};
 
-	// Indexed by the stubs' code
-	std::deque<Stub> stubs;
-
-	HRESULT UnimplementedCall(uint32_t index)
+	HRESULT UnimplementedCall(Stub& stub)
 	{
-		auto& stub = stubs[index];
 		if (!stub.logged.exchange(true))
 			Log::Warn("D3D12OnVk: {}::{} isn't implemented", stub.family, stub.method);
 
@@ -165,25 +162,29 @@ namespace
 
 	using Methods = std::initializer_list<std::pair<const char*, void*>>;
 
-	// common holds the IUnknown/ID3D12Object/ID3D12DeviceChild methods, the ones a family lacks are skipped
+	// common holds the IUnknown/ID3D12Object/ID3D12DeviceChild methods, the ones a family lacks are skipped. Two
+	// families can be built at once: XeFG creates its pipelines on worker threads while its Init goes on. So they share
+	// nothing, each has its own stubs
 	void** BuildVTable(const char* family, std::span<const char* const> names, Methods common, Methods methods)
 	{
 		constexpr size_t StubSize = 32;
 
 		auto vtable = new void*[names.size()];
+		auto stubs = new Stub[names.size()]{};
 		auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, names.size() * StubSize, MEM_COMMIT | MEM_RESERVE,
 			PAGE_EXECUTE_READWRITE));
 
 		for (size_t i = 0; i < names.size(); i++)
 		{
-			auto index = (uint32_t)stubs.size();
-			stubs.emplace_back(family, names[i]);
+			stubs[i].family = family;
+			stubs[i].method = names[i];
 
-			// mov ecx, index ; mov rax, UnimplementedCall ; jmp rax
+			// mov rcx, stub ; mov rax, UnimplementedCall ; jmp rax
 			uint8_t* p = code + i * StubSize;
+			uint64_t stub = reinterpret_cast<uint64_t>(&stubs[i]);
 			uint64_t target = reinterpret_cast<uint64_t>(&UnimplementedCall);
 			vtable[i] = p;
-			*p++ = 0xB9, memcpy(p, &index, 4), p += 4;
+			*p++ = 0x48, *p++ = 0xB9, memcpy(p, &stub, 8), p += 8;
 			*p++ = 0x48, *p++ = 0xB8, memcpy(p, &target, 8), p += 8;
 			*p++ = 0xFF, *p++ = 0xE0;
 		}
@@ -320,12 +321,20 @@ namespace
 		UINT x, y, z;
 		VkBuffer indirect = VK_NULL_HANDLE; // where its groups are instead, x bytes in
 	};
+	// A kernel of a module of its own, as vkd3d-proton makes them for NVAPI's calls
+	struct CudaKernel
+	{
+		VkCuModuleNVX module = VK_NULL_HANDLE;
+		VkCuFunctionNVX function = VK_NULL_HANDLE;
+		uint32_t threads = 0;
+	};
 	struct Recorded
 	{
 		DispatchInfo info;
 		uint32_t count;
 		uint32_t words[51];
 		bool own = false, waited = false; // the port's, and a barrier was asked for after it
+		const CudaKernel* cuda = nullptr; // a launch of it instead, of info.x by info.y blocks, with its arguments in words
 	};
 
 	struct Device : Object
@@ -357,6 +366,7 @@ namespace
 		bool fuseDots = false;          // see FuseDotAccumulate
 		bool depthColorCopies = false;  // see DeviceInfo::depthColorCopies
 		bool halfFloats = false;        // see D3D12OnVk::HalfFloats
+		bool cudaKernels = false;       // see D3D12OnVk::CudaKernels
 
 		// The game's command buffer of the evaluation in progress. XeFG's own command lists record into it instead of
 		// being submitted, a game's queues are only safe to use from the game
@@ -460,7 +470,11 @@ namespace
 
 	VkDeviceMemory Device::Allocate(VkDeviceSize size, D3D12_HEAP_TYPE type, uint32_t allowed, uint8_t** mapped)
 	{
-		VkMemoryAllocateInfo info{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, size, MemoryType(type, allowed) };
+		// Buffers whose addresses CUDA kernels get are only bound to memory allocated for that
+		VkMemoryAllocateFlagsInfo flags{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, nullptr,
+			VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT };
+		VkMemoryAllocateInfo info{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, cudaKernels ? &flags : nullptr, size,
+			MemoryType(type, allowed) };
 		VkDeviceMemory memory = VK_NULL_HANDLE;
 
 		if (info.memoryTypeIndex == UINT32_MAX || vk.vkAllocateMemory(handle, &info, nullptr, &memory) != VK_SUCCESS)
@@ -499,10 +513,12 @@ namespace
 	{
 		std::scoped_lock lock(mutex);
 		auto& group = pools[poolSlot];
+		VkResult result = VK_SUCCESS;
 
 		for (;; poolNext++)
 		{
-			if (poolNext == group.size())
+			const bool added = poolNext == group.size();
+			if (added)
 			{
 				const VkDescriptorPoolSize sizes[] = {
 					{ VK_DESCRIPTOR_TYPE_SAMPLER, 256 },
@@ -520,8 +536,8 @@ namespace
 				info.pPoolSizes = sizes;
 
 				VkDescriptorPool pool = VK_NULL_HANDLE;
-				if (vk.vkCreateDescriptorPool(handle, &info, nullptr, &pool) != VK_SUCCESS)
-					return VK_NULL_HANDLE;
+				if (result = vk.vkCreateDescriptorPool(handle, &info, nullptr, &pool); result != VK_SUCCESS)
+					break;
 
 				group.push_back(pool);
 			}
@@ -529,9 +545,18 @@ namespace
 			VkDescriptorSetAllocateInfo info{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, group[poolNext], 1,
 				&layout };
 			VkDescriptorSet set = VK_NULL_HANDLE;
-			if (vk.vkAllocateDescriptorSets(handle, &info, &set) == VK_SUCCESS)
+			result = vk.vkAllocateDescriptorSets(handle, &info, &set);
+			if (result == VK_SUCCESS)
 				return set;
+			// Only a pool that is full makes room for the next one
+			if (added || (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL))
+				break;
 		}
+
+		static std::atomic_bool logged = false;
+		if (!logged.exchange(true))
+			Log::Error("D3D12OnVk: no descriptor set, Vulkan error {}. What needs one isn't recorded", (int)result);
+		return VK_NULL_HANDLE;
 	}
 
 	void DropCapture(const Device* device); // TunedCapture.inl
@@ -614,6 +639,7 @@ namespace
 		VkDeviceSize heapOffset = 0, heapSize = 0;
 		uint8_t* mapped = nullptr;
 		uint64_t address = 0;
+		uint64_t kernelAddress = 0; // see D3D12OnVk::KernelAddress, asked for once
 
 		// Images the caller owns, their layout follows the barriers
 		bool external = false;
@@ -760,13 +786,16 @@ namespace
 		return offset < it->second->desc.Width ? it->second : nullptr;
 	}
 
-	VkBufferCreateInfo BufferCreateInfo(const D3D12_RESOURCE_DESC& desc)
+	VkBufferCreateInfo BufferCreateInfo(const Device* device, const D3D12_RESOURCE_DESC& desc)
 	{
 		VkBufferCreateInfo info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 		info.size = desc.Width;
 		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
 			VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
 			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+		// Any buffer may be one a CUDA kernel is given the address of
+		if (device->cudaKernels)
+			info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 		return info;
 	}
 
@@ -824,7 +853,7 @@ namespace
 
 		if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
 		{
-			auto info = BufferCreateInfo(desc);
+			auto info = BufferCreateInfo(device, desc);
 			if (vk.vkCreateBuffer(device->handle, &info, nullptr, &resource->buffer) != VK_SUCCESS)
 			{
 				Object::Release(resource);
@@ -1715,6 +1744,31 @@ namespace
 		device->waits.Recorded();
 	}
 
+	// Nothing says which pipeline stage a launch is or what its accesses are called: DXVK takes all commands and memory
+	// reads and writes for a launch's resources, and so must the barriers on both sides of it, FullBarrier's
+	void Launch(Device* device, VkCommandBuffer cmd, const CudaKernel& kernel, uint32_t gridX, uint32_t gridY,
+		std::span<const uint64_t> arguments)
+	{
+		// NVAPI's packed arguments the way vkd3d-proton hands them on: no parameters, and one "extra", a list of keys and
+		// values with the buffer under 1 and under 2 its size, which the driver reads as a size_t (DXVK's note; vkd3d-proton
+		// gives it 32 bits)
+		const size_t size = arguments.size_bytes();
+		const void* const extras[] = { reinterpret_cast<const void*>(uintptr_t(1)), arguments.data(),
+			reinterpret_cast<const void*>(uintptr_t(2)), &size, nullptr };
+
+		VkCuLaunchInfoNVX info{ VK_STRUCTURE_TYPE_CU_LAUNCH_INFO_NVX };
+		info.function = kernel.function;
+		info.gridDimX = gridX;
+		info.gridDimY = gridY;
+		info.gridDimZ = 1;
+		info.blockDimX = kernel.threads;
+		info.blockDimY = 1;
+		info.blockDimZ = 1;
+		info.extraCount = 1;
+		info.pExtras = extras;
+		device->vk.vkCmdCuLaunchKernelNVX(cmd, &info);
+	}
+
 	// The barrier that was asked for and left for later (TunedWaits.h), if any
 	void Settle(Device* device, VkCommandBuffer cmd)
 	{
@@ -1835,6 +1889,7 @@ namespace
 		bool ColumnSplat(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, const std::vector<TunedWaits::Memory>* used);
 		void UndoColumns();
 		bool OpticalDispatch(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, bool redirected);
+		bool OpticalLaunch(const CudaKernel& kernel, uint32_t gridX, uint32_t gridY, std::span<const uint64_t> arguments);
 
 		// Only this evaluation's wrapped list can use its own destination. The XeFG resource,
 		// descriptor heap and ppOutputs array never change. A fresh Vulkan set captures the view.
@@ -2218,6 +2273,8 @@ namespace
 			views.reserve(total);
 
 			VkDescriptorSet set = self->device->AllocateSet(pso->setLayout);
+			if (!set)
+				return;
 			info.set = set;
 
 			for (auto& b : pso->bindings)
@@ -2623,6 +2680,14 @@ namespace
 			*static_cast<const uint32_t*>(bytecode.pShaderBytecode) == SpirvMagic;
 	}
 
+	// The copies at both ends of the port's U-Net on CUDA kernels: the port's too, though they come as DXIL
+	bool IsCudaCopy(const D3D12_SHADER_BYTECODE& bytecode)
+	{
+		const auto is = [&](std::span<const uint8_t> blob)
+			{ return bytecode.BytecodeLength == blob.size() && !memcmp(bytecode.pShaderBytecode, blob.data(), blob.size()); };
+		return is(PortCudaIn) || is(PortCudaOut);
+	}
+
 	// The bindings of one of the dll's own SPIR-V kernels. Those are written against a root signature: binding N of
 	// set 0 is root parameter N (a root descriptor or a table of one descriptor) and the push constants are its root
 	// constants
@@ -2852,22 +2917,22 @@ namespace
 			}
 			else
 			{
-				// XeFG's flow upsample becomes the dll's (NetworkPort::Replacement), which takes XeFG's root signature
-				const auto replacement = NetworkPort::Replacement(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+				// XeFG's flow upsample and stem become the dll's (NetworkPort::Replacement), which take XeFG's root
+				// signatures
+				const auto replacement = WaveMatrix::InScope() ?
+					NetworkPort::Replacement(reinterpret_cast<ID3D12Device*>(self), desc->CS.pShaderBytecode,
+						desc->CS.BytecodeLength) : std::span<const uint8_t>{};
 				const bool replaced = !replacement.empty() &&
 					Translate(self, { replacement.data(), replacement.size() }, translation, spirv);
 				if (!replacement.empty() && !replaced)
-				{
-					Log::Warn("Flow upsample: the replacement can't be translated, using XeFG's shader");
-					NetworkPort::ReplacementFailed();
-				}
+					NetworkPort::ReplacementFailed(replacement, "the dll's shader can't be translated");
 
 				if (!replaced && !Translate(self, desc->CS, translation, spirv))
 					return E_INVALIDARG;
 			}
 
 			auto pso = New<PipelineState>(self);
-			pso->own = own;
+			pso->own = own || IsCudaCopy(desc->CS);
 			pso->size = own ? 0 : uint32_t(desc->CS.BytecodeLength);
 			bool exactWarp = false;
 			// Only XeFG's unmodified warps and compositions can use optical composition.
@@ -2892,7 +2957,8 @@ namespace
 			VkDescriptorSetLayoutCreateInfo setInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 			setInfo.bindingCount = (uint32_t)bindings.size();
 			setInfo.pBindings = bindings.data();
-			vk.vkCreateDescriptorSetLayout(self->handle, &setInfo, nullptr, &pso->setLayout);
+			const char* creating = "vkCreateDescriptorSetLayout";
+			VkResult result = vk.vkCreateDescriptorSetLayout(self->handle, &setInfo, nullptr, &pso->setLayout);
 
 			VkPushConstantRange pushConstants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, pso->rootWords * 4 };
 			VkPipelineLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -2900,13 +2966,15 @@ namespace
 			layoutInfo.pSetLayouts = &pso->setLayout;
 			layoutInfo.pushConstantRangeCount = pso->rootWords ? 1 : 0;
 			layoutInfo.pPushConstantRanges = &pushConstants;
-			vk.vkCreatePipelineLayout(self->handle, &layoutInfo, nullptr, &pso->layout);
+			if (result == VK_SUCCESS)
+				creating = "vkCreatePipelineLayout", result = vk.vkCreatePipelineLayout(self->handle, &layoutInfo, nullptr, &pso->layout);
 
 			VkShaderModuleCreateInfo moduleInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
 			moduleInfo.codeSize = spirv.size() * 4;
 			moduleInfo.pCode = spirv.data();
 			VkShaderModule module = VK_NULL_HANDLE;
-			vk.vkCreateShaderModule(self->handle, &moduleInfo, nullptr, &module);
+			if (result == VK_SUCCESS)
+				creating = "vkCreateShaderModule", result = vk.vkCreateShaderModule(self->handle, &moduleInfo, nullptr, &module);
 
 			// The dll's kernels are written for a subgroup size: the 32 invocations a 16x16x16 matrix is spread over, the
 			// dot product kernels' own
@@ -2920,13 +2988,14 @@ namespace
 				own ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main" }; // dxil-spirv's entry point, whatever the DXIL called it
 			pipelineInfo.layout = pso->layout;
-			VkResult result = vk.vkCreateComputePipelines(self->handle, self->pipelineCache, 1, &pipelineInfo, nullptr,
-				&pso->pipeline);
+			if (result == VK_SUCCESS)
+				creating = "vkCreateComputePipelines", result = vk.vkCreateComputePipelines(self->handle, self->pipelineCache, 1, &pipelineInfo,
+					nullptr, &pso->pipeline);
 			vk.vkDestroyShaderModule(self->handle, module, nullptr);
 
 			if (result != VK_SUCCESS)
 			{
-				Log::Error("D3D12OnVk: vkCreateComputePipelines error {}", (int)result);
+				Log::Error("D3D12OnVk: {} error {}", creating, (int)result);
 				Object::Release(pso);
 				return E_FAIL;
 			}
@@ -2944,7 +3013,7 @@ namespace
 				Log::Warn("Faster splat unavailable, using XeFG's");
 
 			// The port knows XeFG's network shaders by their bytecode
-			if (!own)
+			if (!own && WaveMatrix::InScope())
 			{
 				NetworkPort::OnPipeline(reinterpret_cast<ID3D12PipelineState*>(pso), desc->CS.pShaderBytecode,
 					desc->CS.BytecodeLength);
@@ -3118,7 +3187,7 @@ namespace
 				// Devices created below Vulkan 1.3 can't query without an object, so one is created and destroyed
 				if (descs[i].Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
 				{
-					auto create = BufferCreateInfo(descs[i]);
+					auto create = BufferCreateInfo(self, descs[i]);
 					VkDeviceBufferMemoryRequirements query{ VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS, nullptr, &create };
 					VkBuffer buffer;
 					if (vk.vkGetDeviceBufferMemoryRequirements)
@@ -3521,12 +3590,24 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 		(sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) && sizes.minSubgroupSize <= 32 && sizes.maxSubgroupSize >= 32)
 		device->compositionThreads = 32;
 
+	// See D3D12OnVk::CudaKernels
+	const bool nvidia = device->properties.vendorID == 0x10DE;
+	const bool listed = HasExtension(vk, info.physicalDevice, VK_NVX_BINARY_IMPORT_EXTENSION_NAME);
+	const bool commands = vk.vkCreateCuModuleNVX && vk.vkCreateCuFunctionNVX && vk.vkDestroyCuFunctionNVX &&
+		vk.vkDestroyCuModuleNVX && vk.vkCmdCuLaunchKernelNVX && vk.vkGetBufferDeviceAddress;
+	device->cudaKernels = nvidia && listed && features12.bufferDeviceAddress && commands &&
+		info.cudaKernels != DeviceInfo::Enabled::No;
+
 	using enum D3D12OnVk::DotProducts;
 	const auto dots = device->dots.dots;
 	Log::Info("D3D12OnVk: device on {}, integer dot product: {}, int8 cooperative matrices: {}, the network port's int8 "
 		"dot products: {}", device->properties.deviceName, device->integerDotProduct, device->cooperativeMatrices,
 		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" : "usable",
 			device->dots.subgroupSize));
+	Log::Info("D3D12OnVk: CUDA kernels (VK_NVX_binary_import): {}. NVIDIA GPU: {}, extension listed: {}, "
+		"bufferDeviceAddress: {}, commands resolved: {}, enabled on the device: {}", device->cudaKernels, nvidia, listed,
+		features12.bufferDeviceAddress != 0, commands, info.cudaKernels == DeviceInfo::Enabled::Yes ? "yes, its creator says"
+		: info.cudaKernels == DeviceInfo::Enabled::No ? "no, its creator says" : "not known, the commands have to say");
 	return reinterpret_cast<ID3D12Device*>(device);
 }
 
@@ -3545,6 +3626,11 @@ bool D3D12OnVk::HalfFloats(ID3D12Device* device) { return IsDevice(device) && As
 
 uint32_t D3D12OnVk::VendorId(ID3D12Device* device) { return IsDevice(device) ? As<Device>(device)->properties.vendorID : 0; }
 
+uint32_t D3D12OnVk::PciIds(ID3D12Device* device)
+{
+	return IsDevice(device) ? VendorId(device) << 16 | (As<Device>(device)->properties.deviceID & 0xFFFF) : 0;
+}
+
 bool D3D12OnVk::CooperativeMatrices(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->cooperativeMatrices; }
 
 D3D12OnVk::DotProducts D3D12OnVk::IntegerDotProducts(ID3D12Device* device)
@@ -3560,6 +3646,77 @@ void D3D12OnVk::ReleaseHeld(ID3D12Device* device)
 {
 	for (uint32_t i = 0; i < Device::PoolRing; i++)
 		As<Device>(device)->NextPoolSlot();
+}
+
+bool D3D12OnVk::CudaKernels(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->cudaKernels; }
+
+void* D3D12OnVk::CreateCudaKernel(ID3D12Device* device, const void* module, size_t size, const char* name,
+	uint32_t threads)
+{
+	auto self = As<Device>(device);
+	auto& vk = self->vk;
+	if (!self->cudaKernels)
+		return nullptr;
+
+	auto kernel = new CudaKernel{ VK_NULL_HANDLE, VK_NULL_HANDLE, threads };
+	VkCuModuleCreateInfoNVX moduleInfo{ VK_STRUCTURE_TYPE_CU_MODULE_CREATE_INFO_NVX, nullptr, size, module };
+	VkResult result = vk.vkCreateCuModuleNVX(self->handle, &moduleInfo, nullptr, &kernel->module);
+	if (result == VK_SUCCESS)
+	{
+		VkCuFunctionCreateInfoNVX functionInfo{ VK_STRUCTURE_TYPE_CU_FUNCTION_CREATE_INFO_NVX, nullptr, kernel->module, name };
+		result = vk.vkCreateCuFunctionNVX(self->handle, &functionInfo, nullptr, &kernel->function);
+		if (result != VK_SUCCESS)
+			vk.vkDestroyCuModuleNVX(self->handle, kernel->module, nullptr);
+	}
+
+	if (result != VK_SUCCESS)
+	{
+		Log::Warn("D3D12OnVk: creating the CUDA kernel {} failed, Vulkan error {} from its {}", name, (int)result,
+			kernel->module ? "function" : "module");
+		delete kernel;
+		return nullptr;
+	}
+
+	return kernel;
+}
+
+void D3D12OnVk::DestroyCudaKernel(ID3D12Device* device, void* kernel)
+{
+	auto self = As<Device>(device);
+	auto k = static_cast<CudaKernel*>(kernel);
+	self->vk.vkDestroyCuFunctionNVX(self->handle, k->function, nullptr);
+	self->vk.vkDestroyCuModuleNVX(self->handle, k->module, nullptr);
+	delete k;
+}
+
+void D3D12OnVk::LaunchCudaKernel(ID3D12GraphicsCommandList* list, void* kernel, uint32_t gridX, uint32_t gridY,
+	std::span<const uint64_t> arguments)
+{
+	auto self = As<CommandList>(list);
+	const auto& k = *static_cast<CudaKernel*>(kernel);
+	if (self->OpticalLaunch(k, gridX, gridY, arguments))
+		return;
+
+	// The UAV barriers the caller has around a launch find nothing left to do
+	auto cmd = self->Record();
+	FullBarrier(self->device, cmd);
+	Launch(self->device, cmd, k, gridX, gridY, arguments);
+	FullBarrier(self->device, cmd);
+}
+
+bool D3D12OnVk::IsResource(ID3D12Resource* resource) { return *reinterpret_cast<void***>(resource) == Resource::VTable(); }
+
+uint64_t D3D12OnVk::KernelAddress(ID3D12Resource* buffer)
+{
+	auto resource = As<Resource>(buffer);
+	auto device = resource->device;
+	if (!resource->kernelAddress && resource->buffer && device->cudaKernels)
+	{
+		VkBufferDeviceAddressInfo info{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, resource->buffer };
+		resource->kernelAddress = device->vk.vkGetBufferDeviceAddress(device->handle, &info);
+	}
+
+	return resource->kernelAddress;
 }
 
 ID3D12Resource* D3D12OnVk::WrapImage(ID3D12Device* device, VkImage image, VkFormat format,

@@ -5,20 +5,28 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
 
 // Keeps objects a recorded command list may still use alive for a while, Collect is called once per evaluation.
-// ponytail: counts evaluations instead of waiting on a fence, enough for the usual 2-3 frames in flight at 6x
+// ponytail: counts evaluations instead of waiting on a fence, enough for the usual 2-3 frames in flight at 6x. An object
+// added with a way to tell that the GPU is done with it (GpuProgress) also waits for that, up to a limit: a recorded list
+// may never be executed
 namespace DeferredDestroy
 {
 	constexpr uint64_t Delay = 32;
+	constexpr ULONGLONG LimitMs = 10000;
+	// Everything goes at once at shutdown, after which the caller may destroy the device: this long for the GPU first
+	constexpr ULONGLONG ShutdownLimitMs = 1000;
 
 	struct Entry
 	{
 		uint64_t destroyAt;
 		std::shared_ptr<void> object;
+		std::function<bool()> done; // empty: goes by the evaluations alone
+		ULONGLONG limit;
 	};
 
 	inline std::mutex mutex;
@@ -26,11 +34,13 @@ namespace DeferredDestroy
 	// libxess_fg.dll that may already be torn down
 	inline std::vector<Entry>& entries = *new std::vector<Entry>;
 	inline uint64_t evaluations = 0;
+	// For what an evaluation on this thread adds
+	inline thread_local std::function<bool()> currentDone;
 
-	inline void Add(std::shared_ptr<void> object)
+	inline void Add(std::shared_ptr<void> object, std::function<bool()> done = currentDone)
 	{
 		std::scoped_lock lock(mutex);
-		entries.push_back({ evaluations + Delay, std::move(object) });
+		entries.push_back({ evaluations + Delay, std::move(object), std::move(done), GetTickCount64() + LimitMs });
 	}
 
 	inline void Collect(bool all = false)
@@ -40,10 +50,16 @@ namespace DeferredDestroy
 			std::scoped_lock lock(mutex);
 			evaluations++;
 			auto split = std::partition(entries.begin(), entries.end(),
-				[all](const Entry& e) { return !all && e.destroyAt > evaluations; });
+				[all, now = GetTickCount64()](const Entry& e)
+				{ return !all && (e.destroyAt > evaluations || (e.done && now < e.limit && !e.done())); });
 			due.assign(std::make_move_iterator(split), std::make_move_iterator(entries.end()));
 			entries.erase(split, entries.end());
 		}
+
+		const auto pending = [](const Entry& e) { return e.done && !e.done(); };
+		for (const ULONGLONG end = GetTickCount64() + ShutdownLimitMs; all && GetTickCount64() < end &&
+			std::ranges::any_of(due, pending);)
+			Sleep(1);
 		// Destroyed here, outside the lock
 	}
 } // namespace DeferredDestroy

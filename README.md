@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 25, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -10,17 +10,16 @@ does the hard part: all credit for it goes to its author. Please don't report pr
 
 ## What this fork adds
 
-Everything here is off by default: until you turn something on, it does what the original does. **Apply recommended** in
-the menu turns on the speed-ups that preserve image quality.
+Everything here is off by default. **Apply recommended** in the menu turns on the speed-ups that preserve image quality.
 
 | Option | What it does |
 |---|---|
 | **Rewritten warp** and **Optical warp in composition** | XeFG's warp, its heaviest pass after the U-Net, with about half the math and without storing its images. A few pixels change by 1/1023, on hard edges by up to 4/1023 |
 | **Faster networks** | Parts of XeFG's networks rewritten for RDNA 2. Same image |
-| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame. Same image |
 | **Skip unneeded waits** | Passes that don't depend on each other run at the same time. Same image. Vulkan only |
 | **Direct output**, **Optimize MFG copies** | Fewer copies of the generated frames. Same image |
 | **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves |
+| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Not part of *Apply recommended* |
 | **Reuse** of the flow nets and the U-Net, **U-Net resolution**, **Reduced MVs and depth** | More speed for some image quality. Not part of *Apply recommended* |
 
 The menu only shows what your GPU and mode can use. If a driver can't create the shaders of an option, that option is
@@ -38,11 +37,12 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 
 - Up to 6x frame generation. XeFG normally stops at 4x, and at 2x on non-Intel cards.
 - Works in DirectX 12 and Vulkan games.
-- Optional optimizations for all GPUs, namely shared flow nets (XMX network already does that) and half-res MVs/depth
-  (read about them below).
+- Optional tweaks for all GPUs: shared flow nets, lower res MVs/depth and sharper motion (read about them below).
 - RDNA3 and RDNA4 get the biggest boost thanks to reimplementing some shaders on INT8 matrices (WMMA or LinAlg on DX12,
   cooperative matrices on Vulkan) and optimizing the kernels to take advantage of that. LinAlg can be considered WIP.
 - RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan with RADV.
+- Nvidia RTX cards run them as CUDA kernels on their tensor cores, on DX12 and Vulkan with any driver, vkd3d-proton
+  included. LinAlg takes over on DX12 where the CUDA kernels can't run.
 - vkd3d-proton doesn't expose INT8 WMMA, so on RADV XeFG runs on vkd3d-proton's Vulkan device through its
   interop instead. On RDNA3 and RDNA4 that needs ``VK_EXT_cooperative_matrix_maintenance1``, RDNA2 runs the dot
   products there too, or on vkd3d-proton's D3D12 with the switch below off.
@@ -80,13 +80,29 @@ After that you'll find a **dlssg-to-xefg (Valarck)** tab under Plugins in the Op
 
 The tab shows whether XeFG is running and how much GPU time it takes. Settings are saved in `OptiScaler.ini`.
 
-- **Wave matrices**: the INT8 matrix speedup, WMMA or LinAlg on DX12, cooperative matrices on Vulkan, INT8 dot
-  products on both. Leave it on Auto.
-- **Share flow nets between fake frames** (on): faster at 3x and 4x, but objects that left the screen between the two
-  real frames may show artifacts. Always on at 5x, 6x and in constant fps mode.
-- **Reduced MVs and depth** (off, the original's *Half-res MVs and depth*, now under *Speed-ups*): half size without an
-  upscaler or with native AA, 80 % with an upscaler. Faster, but edges of moving things are a little less accurate.
-- **Sharper motion** (off): keeps the detail of moving textures that XeFG blurs, most visible on roads in racing games.
+- **Model** (Auto): which of XeFG's networks runs. It's there on Intel GPUs, and on any other GPU with the file for `16`.
+  Changing it recreates XeFG.
+  - `18`: the default network, for every GPU, and the one that this fork's speed-ups are for.
+  - `17`: the same network on XMX, or on Intel's own kernels on Intel GPUs without it. Intel and DX12 only.
+  - `15`: made for several fake frames per real one. Intel and DX12 only.
+  - `16`: the same as `15` for any GPU, on DX12 and Vulkan. It has none of the speed-ups, so expect it to be slower. You have
+    to provide `igxess_fg.dll` from Intel's driver 101.8531 or 101.8626 yourself, no other version has it: take it from the
+    `Graphics` folder of the extracted driver installer and put it next to this dll. Without it `18` runs.
+  - Auto takes `17` on Intel GPUs that can run it and `18` on all others. Only Intel GPUs without XMX that can't run `17` take
+    `16` at 3x and up, if the file is there.
+- **Variant**: which kernels run model `18`, the image is the same with all of them. Leave it on Auto.
+  - `Stock`: XeFG's own shaders.
+  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
+  - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
+  - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
+  - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where none of the above run.
+- The original's **Tweaks** switch is three separate options here:
+  - **Share flow nets between fake frames** (on): faster at 3x and 4x, but on `18` objects that left the screen between the
+    two real frames may show artifacts. Always on at 5x, 6x and in constant fps mode.
+  - **Reduced MVs and depth** (off, under *Speed-ups*): half the output resolution where the game upscales by less than 2x (up
+    to 1.9x), and 80 % of the game's from 2x on. Faster, but edges of moving things are a little less accurate.
+  - **Sharper motion** (off): keeps the detail of moving textures that XeFG blurs, most visible on roads in racing games.
+    Slightly slower.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.
@@ -108,8 +124,8 @@ Visual Studio 2026 (v145 toolset) and CMake on PATH. Clone with `--recursive` (o
 
 This fork's code is in the `Tuned*` files of `src` and in `src/shaders/tuned`, which has the shaders, the headers made
 from them (committed, so building the dll doesn't need a shader compiler) and the `build_*.py` scripts that make them.
-What it changes in the original's files: `git diff b9758f4 -- src`.
+What it changes in the original's files: `git diff ba2f839 -- src`.
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 25 by Valarck in December 2026.
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26 by Valarck in December 2026.

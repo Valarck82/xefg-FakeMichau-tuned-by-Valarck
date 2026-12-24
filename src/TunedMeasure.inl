@@ -171,8 +171,11 @@ struct Measuring
 		done = true;
 	}
 
-	// ms per real frame of a block
-	static double Gpu(const Block& b, double perFrame) { return b.evaluations ? b.gpu / b.evaluations * perFrame : 0.0; }
+	// ms per real frame of a block, 0 without the times of at least half of it
+	static double Gpu(const Block& b, double perFrame)
+	{
+		return b.evaluations && b.evaluations * 2 >= b.frames * perFrame ? b.gpu / b.evaluations * perFrame : 0.0;
+	}
 	static double Interval(const Block& b) { return b.frames ? b.interval / b.frames : 0.0; }
 
 	// Generated frames per real one so far, 0 if no GPU times came in
@@ -192,16 +195,22 @@ struct Measuring
 		const auto line = [&](auto value)
 			{
 				double off = 0.0, on = 0.0, sum = 0.0, squares = 0.0;
-				constexpr uint32_t Pairs = Blocks / 2;
-				for (uint32_t p = 0; p < Pairs; p++)
+				uint32_t pairs = 0;
+				for (uint32_t p = 0; p < Blocks / 2; p++)
 				{
 					const double a = value(results[i][2 * p]), b = value(results[i][2 * p + 1]);
+					// Stopped before the times of one of the two came in
+					if (a <= 0.0 || b <= 0.0)
+						continue;
 					const double x = On(2 * p) ? b : a, y = On(2 * p) ? a : b;
 					off += x, on += y, sum += y - x, squares += (y - x) * (y - x);
+					pairs++;
 				}
-				const double mean = sum / Pairs, spread = std::max(squares / Pairs - mean * mean, 0.0);
-				return std::format("{:.3f} off, {:.3f} on, {:+.3f} +- {:.3f}", off / Pairs, on / Pairs, mean,
-					std::sqrt(spread / (Pairs - 1)));
+				if (pairs < 2)
+					return std::string("too few times");
+				const double mean = sum / pairs, spread = std::max(squares / pairs - mean * mean, 0.0);
+				return std::format("{:.3f} off, {:.3f} on, {:+.3f} +- {:.3f}{}", off / pairs, on / pairs, mean,
+					std::sqrt(spread / (pairs - 1)), pairs < Blocks / 2 ? std::format(" ({} of {} pairs)", pairs, Blocks / 2) : "");
 			};
 		return std::format("{}: {}; frames: {}", Speedups[i].name, line([&](const Block& b) { return Gpu(b, perFrame); }),
 			line([](const Block& b) { return Interval(b); }));

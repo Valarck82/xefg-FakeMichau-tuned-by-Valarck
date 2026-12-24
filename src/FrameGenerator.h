@@ -3,11 +3,13 @@
 #include "NGX.h"
 #include "Timing.h"
 #include "WaveMatrix.h"
+#include "XmxUploads.h"
 #include "XeFG.h"
 
 #include <wrl/client.h>
 
 #include <memory>
+#include <optional>
 
 using Microsoft::WRL::ComPtr;
 
@@ -33,6 +35,12 @@ public:
 	// evaluation's list) may still read a resource of the game's, nullptr where nothing does
 	const char* NotCaptured() const { return notCaptured; }
 
+	// Destroys generator once the GPU is done with what it recorded (DeferredDestroy)
+	static void Retire(std::shared_ptr<FrameGenerator> generator);
+
+	// What the per-dispatch profile keeps on a D3D12OnVk device that is about to go
+	static void ReleaseProfile(ID3D12Device* device);
+
 private:
 	// What the context was created for, it's recreated when any of it changes
 	struct Settings
@@ -56,9 +64,12 @@ private:
 		ComPtr<ID3D12Resource> hudless;
 		ComPtr<ID3D12Resource> depth;
 		ComPtr<ID3D12Resource> mvecs;
+		// The game's own 16-bit HDR colors where the two above are HDR10 ones, only where they're needed (CaptureColor)
+		ComPtr<ID3D12Resource> exactBackbuffer;
+		ComPtr<ID3D12Resource> exactHudless;
 		xefgd_frame_t data{};
 		bool valid = false;
-		bool halved = false;    // depth and mvecs are reduced ones CaptureHalf wrote (half, or 80 % of an upscaler's)
+		bool halved = false;    // depth and mvecs are reduced ones CaptureHalf wrote (half the output's, or 80 % of an upscaler's)
 		bool padSplat = false;  // XeFG's motion vector splat is recorded as the dll's padded one
 	};
 
@@ -76,6 +87,7 @@ private:
 		uint32_t publishedCount = 0;
 		uint32_t nextIndex = 0;
 		bool mfgCopies = false; // fixed at index 1
+		ComPtr<ID3D12Resource> converted; // a 16-bit HDR output on its way to one of the game's no shader can write
 
 		// The previous and the current real frame, ping-ponged between the first two. A capture into a capture list goes
 		// to the one neither is in: it may run beside the last set's evaluations, which read both (OptiScaler's capture
@@ -86,7 +98,11 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
+		bool missed = false; // a real frame wasn't captured since the current one: no pair with the next
 		uint64_t pair = 0; // goes up by one with each real frame, by more at a cut, and never the same in two contexts
+
+		// XMX networks only: their constants' way to the GPU
+		std::unique_ptr<XmxUploads::Context> uploads;
 
 		~Context();
 	};
@@ -98,11 +114,11 @@ private:
 		Failed,
 	};
 
-	// The pass that halves depth and motion vectors (shaders/HalfInputs.hlsl), created at its first use
-	struct HalfPass
+	// A compute pass of the dll's, created at its first use
+	struct Pass
 	{
 		// Descriptor sets handed out in turn: command lists recorded a few frames back still use theirs
-		static constexpr uint32_t Sets = 16;
+		uint32_t sets;
 
 		ComPtr<ID3D12RootSignature> rootSignature;
 		ComPtr<ID3D12PipelineState> pipeline;
@@ -120,11 +136,22 @@ private:
 		uint32_t thickness = 0;
 	};
 
+	// 16-bit HDR, which XeFG doesn't take: it gets and gives HDR10 colors, converted at both ends
+	bool Hdr16() const { return settings.format == DXGI_FORMAT_R16G16B16A16_FLOAT; }
+	DXGI_FORMAT XeFGFormat() const { return Hdr16() ? DXGI_FORMAT_R10G10B10A2_UNORM : settings.format; }
+
+	int32_t PickModel(uint32_t frameCount);
 	bool CreateContext();
 	void DrawProgressBar(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* target, uint32_t done, uint32_t total);
+	HRESULT CreatePass(Pass& pass, D3D12_SHADER_BYTECODE shader, uint32_t views);
+	void ConvertHdr(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* target, D3D12_RESOURCE_STATES targetState,
+		ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState, xefgd_2d_t base, bool toPq);
+	bool CaptureColor(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState,
+		xefgd_2d_t base, ComPtr<ID3D12Resource>& copy, ComPtr<ID3D12Resource>& exact, bool keepExact);
+	bool WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated);
 	bool CopyRealPair(ID3D12GraphicsCommandList* list, ID3D12Resource* src, Frame& frame, ID3D12Resource* real);
-	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, bool besideLastSet,
-		bool batch, ID3D12Resource* real);
+	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, uint32_t frameCount,
+		bool besideLastSet, bool cooperative, bool batch, ID3D12Resource* real);
 	// valarck: how CaptureHalf can reduce depth and motion vectors: not at all, to half (back buffer sized, upstream's
 	// HalfInputs) or to 80 % per axis (an upscaler's, at its render size: TunedScaledInputs)
 	enum class Reduce { None, Half, Scaled };
@@ -140,11 +167,18 @@ private:
 	Settings settings;
 	std::shared_ptr<Context> context;
 	Bar bar;
-	HalfPass halfPass;
-	HalfPass copyPass;
-	HalfPass scaledPass; // valarck: the 80 % one
+	// Depth and motion vectors to half the output's size (shaders/HalfInputs.hlsl), once per real frame
+	Pass halfPass{ 16 };
+	// 16-bit HDR to HDR10 and back (shaders/HdrConvert.hlsl), up to 7 times per real frame
+	Pass hdrPass{ 128 };
+	Pass copyPass{ 16 };
+	Pass scaledPass{ 16 }; // the 80 % one
 	GpuTimer timer;
+	std::shared_ptr<GpuProgress> progress = std::make_shared<GpuProgress>();
 	bool createFailed = false; // retried when the settings change
+	std::optional<bool> autoMultiFrame; // Auto takes model 16 above 2x on the device's GPU, unset until the first real frame
+	int32_t pickedModel = 0; // Plugin::options.model at the last real frame
+	uint32_t otherNetwork = 0; // real frames in a row whose frame count asked for the other network
 
 	// Fixed at a set's first evaluation for a cooperative caller: the later ones read the back buffer from the dll's
 	// copy of it, the game may be writing its own already. And what NotCaptured says

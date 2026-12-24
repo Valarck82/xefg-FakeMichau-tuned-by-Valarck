@@ -1,6 +1,7 @@
 #include "XeFG.h"
 #include "Log.h"
 #include "Util.h"
+#include "XeFGModel16.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -483,6 +484,7 @@ bool XeFG::Resolve(HMODULE module)
 		!WriteCode(const_cast<uint8_t*>(residency[0]) + ResidencySiteOffset, Nop, sizeof(Nop)))
 		Log::Warn("Couldn't patch XeFG's residency priority check, it can fail to create heaps on AMD");
 
+	XeFGModel16::Locate(module);
 	return true;
 }
 

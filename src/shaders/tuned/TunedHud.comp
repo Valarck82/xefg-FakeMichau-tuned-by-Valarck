@@ -43,9 +43,42 @@ const float Noise = float(N) * 1.0e-4;  // and squared difference
 const float Once = 0.4, Found = 0.5;
 const float Again = 0.3, Denied = 0.3, Changed = 0.08, Idle = 0.04; // what a pair adds, or takes: what moves was there, or something else, or nothing
 
+// Interface that covers a flat area ends at an edge: from one pixel to the next, more than Drop of it goes. It's looked for by halving the
+// way to where the vectors lead, until what is left is Fine pixels or after so many Halvings
+const float Drop = 0.7, Fine = 6.0;
+const int Halvings = 4;
+// Left in y by what was a light instead, for TunedHudLayer.comp: next to interface it would take it for more
+const float Light = 2.0 / 255.0;
+const float Gone = 0.06; // color that interface doesn't change by, whatever there is behind
+
 bool inside(vec2 q) { return all(greaterThanEqual(q, vec2(0.0))) && all(lessThan(q * pc.size.zw, vec2(1.0))); }
 
 vec2 remembered(float sum) { return vec2(clamp((sum - Found) * 8.0, 0.0, 1.0), sum); }
+
+// Whether what is here and isn't the scene ends at an edge, instead of little by little, as a light that goes with the camera does: a
+// flashlight, a glow. own: how it differs from what the vectors say, by its square. The scene takes no part, being the same in both frames
+bool ends(vec2 p, vec2 move, vec2 own)
+{
+    bool edge = false;
+    vec2 to = move;
+    [[dont_unroll]] for (int side = 0; side < 2 && !edge; side++, to = -to)
+    {
+        // Where there's still most of it and where there isn't, as shares of the way, and how much there is at each
+        vec2 way = vec2(0.0, 1.0), left = vec2(1.0, 0.0);
+        float at = 1.0;
+        [[dont_unroll]] for (int i = 0; i <= Halvings; i++)
+        {
+            const vec2 q = p + at * to;
+            const vec2 differs = textureLod(sampler2D(frameB, bilinear), q * pc.inverse.zw, 0.0).xy - textureLod(sampler2D(frameA, bilinear), (q + move) * pc.inverse.xy, 0.0).xy;
+            const float some = dot(differs, own);
+            if (some > 0.5) { way.x = at; left.x = some; } else { way.y = at; left.y = some; }
+            at = 0.5 * (way.x + way.y);
+            if (way.x == 1.0 || (way.y - way.x) * length(to) <= Fine) break;
+        }
+        edge = way.x < 1.0 && left.x - left.y > Drop;
+    }
+    return edge;
+}
 
 // The mask's texel. held: interface that is remembered, over what doesn't move
 vec2 found(out bool held)
@@ -53,14 +86,22 @@ vec2 found(out bool held)
     held = false;
     const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
     const vec2 p = vec2(id * 2) + 1.0;
+    if (!inside(p)) return vec2(0.0); // the output ends inside of this tile
     const ivec2 cell = clamp(ivec2(p * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1);
     // From the newer frame to the older one, in pixels
     const vec2 move = texelFetch(motion, pc.motionOrigin.xy + cell, 0).xy * pc.motionScale.xy * pc.cells.zw * (1.0 + pc.flowStep.w);
     const bool known = pc.flowLast.w > 255u, older = inside(p + move), newer = inside(p - move);
     if (dot(move, move) <= 4.0 || !(older || newer))
     {
-        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again
-        const float kept = known ? texelFetch(previous, id, 0).y : 0.0;
+        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again. Unless it's of another color than its
+        // layer can have, as where a menu has been closed
+        float kept = known ? texelFetch(previous, id, 0).y : 0.0;
+        [[branch]] if (kept > Found)
+        {
+            const vec4 own = textureLod(sampler2D(layer, bilinear), p * pc.size.zw, 0.0);
+            const vec3 seen = textureLod(sampler2D(frameB, bilinear), p * pc.inverse.zw, 0.0).xyz;
+            if (own.w >= 0.0 && own.w < 0.97 && any(greaterThan(max(own.xyz - seen, seen - own.xyz - own.w), vec3(Gone)))) kept = 0.0;
+        }
         held = kept > Found;
         return vec2(0.0, kept);
     }
@@ -153,6 +194,14 @@ vec2 found(out bool held)
         }
         if (!thin) level *= 1.0 - smoothstep(3.0e-4, 1.2e-3, changes);
     }
+    bool light = false;
+    [[branch]] if (level > shape && older && newer)
+    {
+        // Nor a light, which is also still and flat. Four pixels in each block's sum
+        const vec2 own = vec2(sum[0].y - sum[0].z, sum[1].y - sum[1].z);
+        light = !ends(p, move, 4.0 * own / (dot(own, own) + 1.0e-6));
+        if (light) level = 0.0;
+    }
     const float now = max(shape, level);
     if (was > Found)
     {
@@ -171,7 +220,7 @@ vec2 found(out bool held)
         const float both = min(now, clamp((before - 0.2) / 0.3, 0.0, 1.0));
         if (both > 0.5) return remembered(Found + 0.4 * both);
     }
-    return vec2(0.0, Once * now);
+    return vec2(0.0, max(Once * now, light ? Light : 0.0));
 }
 
 #ifdef SMALL

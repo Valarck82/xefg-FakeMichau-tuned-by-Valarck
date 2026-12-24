@@ -6,8 +6,11 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <memory>
 
 namespace Timing
 {
@@ -75,5 +78,27 @@ private:
 	Slot slots[Slots];
 	uint32_t next = 0;
 	bool open = false;
+	bool failed = false;
+};
+
+// How far the GPU is through the lists of the evaluations: each ends with a write of its number to a buffer the CPU reads.
+// For objects that may only go once the GPU is done with them, the dll isn't told the queue its lists run on
+class GpuProgress : public std::enable_shared_from_this<GpuProgress>
+{
+public:
+	// At the end of an evaluation's list. Records nothing where the list can't do the write (D3D12OnVk)
+	void Record(ID3D12Device* device, ID3D12GraphicsCommandList* list);
+
+	// Says whether the GPU is through all evaluations so far, or through the one being recorded too (current). Also true
+	// where nothing is recorded and once the device is gone
+	std::function<bool()> Reached(bool current);
+
+private:
+	bool Passed(uint32_t evaluation) const;
+
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+	std::atomic<const volatile uint32_t*> finished = nullptr;
+	std::atomic<uint32_t> recorded = 0;
 	bool failed = false;
 };

@@ -6,14 +6,13 @@
 
 #include <cstdint>
 
-// Runs the two hottest layers of XeFG's default network on int8 wave matrices on native D3D12: XeFG's shaders for
-// them are replaced by the dll's own when libxess_fg creates them, same output bits. Two ways to reach the matrix units:
+// Finds the int8 matrix units and dot products the network port's kernels (NetworkPort) can run on, and hooks the
+// creation of XeFG's pipelines for it. Two ways to reach the matrix units on native D3D12:
 // - AMD's driver extension (shader intrinsics), where it reports int8 16x16x16 wave matrices and a one-time
-//   multiply-accumulate on the game's device gives the register layout the kernels assume (RDNA4). DLSSG_TO_XEFG_WMMA_SELFTEST=0
-//   skips that test and trusts the reported properties
+//   multiply-accumulate on the game's device gives a register layout there are kernels for (AmdLayout).
+//   DLSSG_TO_XEFG_WMMA_SELFTEST=0 skips that test and trusts the reported properties
 // - Shader Model 6.10 LinAlg, where the D3D12 runtime (Agility SDK 1.621+) and driver have int8 wave32 matrices in a
-//   shape the kernels are written for (LinAlgShape), any vendor. XeFG's own shaders are only replaced with 16x16x16
-//   ones, the network port has kernels for both shapes
+//   shape the kernels are written for (LinAlgShape), any vendor
 // DLSSG_TO_XEFG_WMMA=0 turns both off for good. Without wave matrices the network port can run on int8 dot products
 // (Shader Model 6.6), see Support::dots
 namespace WaveMatrix
@@ -23,8 +22,10 @@ namespace WaveMatrix
 		None, // XeFG's own shaders
 		AmdIntrinsics,
 		LinAlg,
-		CooperativeMatrix, // VK_KHR_cooperative_matrix, D3D12OnVk devices: the network port's kernels only
-		DotProduct,        // int8 dot products: the network port's kernels only, SPIR-V on D3D12OnVk devices, DXIL on others
+		CooperativeMatrix, // VK_KHR_cooperative_matrix, D3D12OnVk devices
+		DotProduct,        // int8 dot products, SPIR-V on D3D12OnVk devices, DXIL on others
+		Cuda,              // NVIDIA's tensor cores through CUDA kernels in the command list (NvCuda.h), native D3D12 and
+		                   // D3D12OnVk devices: the network port's convolutions, the rest of it as DotProduct's DXIL kernels
 	};
 
 	// How AMD's int8 16x16x16 wave32 matrices (the driver extension's intrinsics) fill the lanes' registers:
@@ -74,10 +75,16 @@ namespace WaveMatrix
 		// which adapter spoofers don't change. Waves of 32 there (64 on GFX11 on vkd3d-proton). DLSSG_TO_XEFG_DOT and
 		// DLSSG_TO_XEFG_DOT_WAVE as on Vulkan (D3D12OnVk::DotSettings)
 		D3D12OnVk::DotSupport dots;
+		// The network port's CUDA kernels: an NVIDIA GPU with tensor cores and a driver with NVAPI's cubin calls
+		// (NvCuda::Supported). What Auto runs where they are there
+		bool cuda = false;
 	};
 
+	// Hooks device's compute pipeline creation, once per process: for Scope
+	bool HookPipelines(ID3D12Device* device);
+
 	// What device can, checked once per process. The first time it can do either, enables AMD's shader intrinsics on
-	// it where those work and hooks its root signature and compute pipeline creation
+	// it where those work. HookPipelines too
 	Support Prepare(ID3D12Device* device);
 
 	// The register layout the AMD intrinsics were found to have (None: not usable), after Prepare
@@ -95,16 +102,18 @@ namespace WaveMatrix
 	// Whether AMD's driver extension answers for device, which spoofing the DXGI adapter doesn't change
 	bool HasAmdExtension(ID3D12Device* device);
 
-	// Around XeFG's init, which creates its pipelines on threads of its own and waits for them: they get path's shaders,
-	// for frames of width x height (some LinAlg layers are only faster than XeFG's up to a size), and the network port
-	// learns them. The hooks leave the pipelines of every other XeFG context alone: another copy of the dll can share
+	// Around XeFG's init, which creates its pipelines on threads of its own and waits for them: the network port learns
+	// them. The hook leaves the pipelines of every other XeFG context alone: another copy of the dll can share
 	// libxess_fg and the device with this one, and has to see XeFG's own shaders to know them
 	class Scope
 	{
 	public:
-		Scope(Path path, uint32_t width, uint32_t height);
+		Scope();
 		~Scope();
 		Scope(const Scope&) = delete;
 		Scope& operator=(const Scope&) = delete;
 	};
+
+	// A Scope is alive on any thread
+	bool InScope();
 } // namespace WaveMatrix

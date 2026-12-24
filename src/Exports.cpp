@@ -4,14 +4,17 @@
 #include "FrameGenerator.h"
 #include "Log.h"
 #include "NetworkPort.h"
+#include "NvCuda.h"
 #include "Plugin.h"
 #include "Util.h"
 #include "Vkd3d.h"
 
 #include <dxgi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
@@ -92,6 +95,8 @@ static D3D12OnVk::DeviceInfo vulkanInfo;
 static ComPtr<ID3D12Device> vulkanDevice;
 // vkd3d-proton's Vulkan device enabled what the port's dot product kernels need
 static bool vkd3dDots = false;
+// The D3D12OnVk device over vkd3d-proton's Vulkan device runs the port's CUDA kernels
+static bool vkd3dCuda = false;
 
 // The D3D12OnVk device over vkd3d-proton's Vulkan device runs the port's dot products
 static bool Vkd3dDotProducts()
@@ -105,6 +110,7 @@ static void ReleaseVulkanDevice()
 	if (vulkanDevice)
 	{
 		NetworkPort::Release(vulkanDevice.Get());
+		FrameGenerator::ReleaseProfile(vulkanDevice.Get());
 		D3D12OnVk::ReleaseHeld(vulkanDevice.Get());
 	}
 
@@ -221,7 +227,7 @@ static ID3D12Device* Vkd3dVulkanDevice(ID3D12Device* device, ComPtr<ID3D12DXVKIn
 	{
 		// The device has to have enabled what the kernels use, which the GPU having it doesn't say
 		const VkPhysicalDeviceFeatures2* features = nullptr;
-		bool matrices = false, coordinates = false, subgroups = false, dots = false;
+		bool matrices = false, coordinates = false, subgroups = false, dots = false, addresses = false;
 		interop->GetDeviceFeatures(&features);
 
 		for (auto next = static_cast<const VkBaseInStructure*>(features ? features->pNext : nullptr); next; next = next->pNext)
@@ -236,7 +242,9 @@ static ID3D12Device* Vkd3dVulkanDevice(ID3D12Device* device, ComPtr<ID3D12DXVKIn
 			}
 			else if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
 			{
-				info.halfFloats = reinterpret_cast<const VkPhysicalDeviceVulkan12Features*>(next)->shaderFloat16;
+				auto f = reinterpret_cast<const VkPhysicalDeviceVulkan12Features*>(next);
+				info.halfFloats = f->shaderFloat16;
+				addresses = f->bufferDeviceAddress;
 			}
 			else if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR)
 			{
@@ -257,16 +265,29 @@ static ID3D12Device* Vkd3dVulkanDevice(ID3D12Device* device, ComPtr<ID3D12DXVKIn
 			info.getInstanceProcAddr(info.instance, "vkGetPhysicalDeviceProperties2")))
 			get(info.physicalDevice, &properties);
 
+		// The CUDA kernels' extension (NVIDIA's driver: vkd3d-proton enables it for NVAPI's calls) and the device
+		// addresses their buffers are reached by
+		UINT count = 0;
+		interop->GetDeviceExtensions(&count, nullptr);
+		std::vector<const char*> extensions(count);
+		if (FAILED(interop->GetDeviceExtensions(&count, extensions.data())))
+			extensions.clear();
+		const bool binaryImport = std::ranges::any_of(extensions, [](const char* extension)
+			{ return extension && !strcmp(extension, VK_NVX_BINARY_IMPORT_EXTENSION_NAME); });
+		const bool cuda = binaryImport && addresses;
+		info.cudaKernels = cuda ? D3D12OnVk::DeviceInfo::Enabled::Yes : D3D12OnVk::DeviceInfo::Enabled::No;
+
 		const bool enabled = matrices && coordinates && subgroups;
-		if (!enabled && driver.driverID != VK_DRIVER_ID_MESA_RADV)
+		if (!enabled && !cuda && driver.driverID != VK_DRIVER_ID_MESA_RADV)
 		{
 			Log::Info("vkd3d-proton: its Vulkan device has no cooperative matrices for the network port (matrices: {}, "
-				"coordinates: {}, subgroup size: {}), XeFG runs on its D3D12", matrices, coordinates, subgroups);
+				"coordinates: {}, subgroup size: {}) and no CUDA kernels (VK_NVX_binary_import: {}, buffer addresses: "
+				"{}), XeFG runs on its D3D12", matrices, coordinates, subgroups, binaryImport, addresses);
 			interop.Reset();
 			return nullptr;
 		}
 
-		if (!enabled)
+		if (!enabled && driver.driverID == VK_DRIVER_ID_MESA_RADV)
 			Log::Info("vkd3d-proton: cooperative matrix features not enabled on its device (matrices: {}, coordinates: {}, "
 				"subgroup size: {}), RADV takes them anyway where the GPU has them; int8 dot products: {}", matrices,
 				coordinates, subgroups, dots);
@@ -276,18 +297,19 @@ static ID3D12Device* Vkd3dVulkanDevice(ID3D12Device* device, ComPtr<ID3D12DXVKIn
 
 		vulkanInfo = info;
 		vulkanDevice.Attach(D3D12OnVk::CreateDevice(vulkanInfo));
+		vkd3dCuda = vulkanDevice && NvCuda::Supported(vulkanDevice.Get(), 0);
 	}
 
 	const bool cooperative = vulkanDevice && D3D12OnVk::CooperativeMatrices(vulkanDevice.Get());
 	const bool dotProducts = Vkd3dDotProducts();
-	if (!cooperative && !dotProducts)
+	if (!cooperative && !dotProducts && !vkd3dCuda)
 	{
 		interop.Reset();
 		return nullptr;
 	}
 
 	static const bool logged = (Log::Info("vkd3d-proton: XeFG can run on its Vulkan device, for {}",
-		dotProducts ? "int8 dot products" : "cooperative matrices"), true);
+		dotProducts ? "int8 dot products" : cooperative ? "cooperative matrices" : "CUDA kernels"), true);
 	return vulkanDevice.Get();
 }
 
@@ -305,11 +327,20 @@ static NGXResult Init()
 
 // Where a feature on vkd3d-proton runs: on its Vulkan device where that runs the network port's cooperative matrix or
 // dot product kernels, unless the tab's switch, shown then, says its D3D12. That side runs XeFG's own shaders, or
-// AMD's intrinsics, LinAlg or the port's dot products (its DXIL kernels) where it has them
+// AMD's intrinsics, LinAlg or the port's dot products (its DXIL kernels) where it has them.
+// The Vulkan device's CUDA kernels only bring XeFG there while they are what would run: Auto's, as long as they
+// haven't failed there, or picked in the tab, which offers them for it. The switch then sends them to NVAPI's on
+// vkd3d-proton's D3D12
 static bool OnVkd3dVulkan(const FeatureHandle& feature)
 {
-	const bool dots = feature.interop && Vkd3dDotProducts();
-	const bool vulkan = feature.interop && vulkanDevice && (dots || !NetworkPort::MatricesFailed());
+	const bool device = feature.interop && vulkanDevice;
+	const bool dots = device && Vkd3dDotProducts();
+	const bool matrices = device && D3D12OnVk::CooperativeMatrices(vulkanDevice.Get()) && !NetworkPort::MatricesFailed();
+	const auto picked = Plugin::options.waveMatrices.load();
+	Plugin::vkd3dCuda = device && vkd3dCuda;
+	const bool cuda = Plugin::vkd3dCuda && (picked == Plugin::WaveMatrices::Cuda ||
+		(picked == Plugin::WaveMatrices::Auto && !NetworkPort::CudaFailed(vulkanDevice.Get())));
+	const bool vulkan = dots || matrices || cuda;
 
 	Plugin::vkd3dVulkanAvailable = vulkan;
 	return vulkan && Plugin::options.vkd3dVulkan;
@@ -398,7 +429,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 		return NGX_FAIL_INVALID_PARAMETER;
 
 	auto feature = static_cast<FeatureHandle*>(handle);
-	DeferredDestroy::Add(std::move(feature->generator));
+	FrameGenerator::Retire(std::move(feature->generator));
 	delete feature;
 	Idle::Released();
 
@@ -516,7 +547,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 	if (const bool wanted = feature->interop && OnVkd3dVulkan(*feature); wanted != feature->onVulkan && first)
 	{
 		Log::Info("vkd3d-proton: XeFG moves to its {}", wanted ? "Vulkan device" : "D3D12");
-		DeferredDestroy::Add(std::move(feature->generator));
+		FrameGenerator::Retire(std::move(feature->generator));
 		feature->generator = std::make_shared<FrameGenerator>(wanted ? vulkanDevice.Get() : feature->device.Get());
 		feature->onVulkan = wanted;
 	}
@@ -572,7 +603,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 		Log::Warn("vkd3d-proton: no Vulkan command buffer for the command list ({:X}), XeFG runs on its D3D12",
 			(uint32_t)hr);
 		Plugin::vkd3dVulkanAvailable = false;
-		DeferredDestroy::Add(std::move(feature->generator));
+		FrameGenerator::Retire(std::move(feature->generator));
 		feature->generator = std::make_shared<FrameGenerator>(feature->device.Get());
 		feature->interop.Reset();
 		feature->onVulkan = false;

@@ -1,6 +1,38 @@
 # Changelog
 
-The first entry is the next release: pushing it here builds the dll and publishes it with these notes.
+The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
+`testing`, with these notes.
+
+## v11 (build 78)
+
+Now based on FakeMichau's build 26. What it brings:
+
+- **Nvidia RTX cards** run XeFG's networks on their tensor cores with CUDA, on DX12 and Vulkan. We haven't been able to try
+  it on one yet.
+- **Variant** takes the place of *Wave matrices* and *Network port*. Auto picks the kernels for each GPU, CUDA on RTX cards.
+  *Int8 dot products* is now called *DP4a*, and turning *Network port* off is now *Stock*. Your saved settings still work.
+- **16-bit HDR** (scRGB) games get generated frames.
+- **Better edges on moving things** in games with inverted depth and an upscaler.
+- **New shaders for RDNA 4.**
+- **Model**, on Intel GPUs, or with a file of Intel's on the others, picks which of XeFG's networks runs.
+- **Reduced MVs and depth** goes down to half the output resolution also with an upscaler, up to 1.9x.
+
+The original's new *Tweaks* switch isn't here: its three options are still separate, with *Sharper motion* and *Reduced MVs
+and depth* off until you turn them on.
+
+What changes in this fork's options:
+
+- **Faster splat** is no longer part of *Apply recommended*: with it on, you don't get those better edges.
+  If you had it on, press *Apply recommended* again or turn it off by hand.
+- The reuse of the flow nets and the U-Net also works with CUDA. *U-Net resolution* and *Faster networks* don't.
+- **Cleaner UI** no longer takes a light that goes with the camera, like the flashlight in STALKER 2, for interface, and
+  crosshairs come out whole and clean on top of it. Fewer traces are left when a menu is closed with the camera still.
+- After a pause in frame generation, such as a menu, the first generated frame no longer mixes in the image from before it.
+- If a shader can't be created on a GPU, only the option that uses it is turned off. In v10 some took others with them.
+- **Measure and save frames** locks the options that it turns on and off while it measures.
+
+This build hasn't been tested on a real GPU yet. If something goes wrong,
+`dlssg_to_xefg_intel_is_better.log`, next to the dll, says what.
 
 ## v10 (build 77)
 

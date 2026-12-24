@@ -317,6 +317,17 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 	uint32_t done = 0;
 	for (const Step& s : steps)
 	{
+		if (s.cuda)
+		{
+			uint64_t arguments[std::size(s.words) / 2];
+			memcpy(arguments, s.words, s.count * 4);
+			FullBarrier(device, cmd);
+			if (done < waiting) // next to it
+				Emit(*next[done++], hud->words, MapWords);
+			Launch(device, cmd, *s.cuda, s.info.x, s.info.y, { arguments, s.count / 2 });
+			FullBarrier(device, cmd);
+			continue;
+		}
 		// The kernels of a layer with fewer products, one for every 16 channels of its output, run next to each other
 		const bool together = s.own && !s.waited && &s != &steps.back();
 		const bool more = !together && done < waiting;
@@ -825,5 +836,26 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	if (map && !mapLogged.exchange(true))
 		Log::Info("Rewritten warp: motion map active, no warp stored, composition by {} (HUD mode {}, debug {})",
 			quads ? "quads" : "pixels", rootWords[14], rootWords[15]);
+	return true;
+}
+
+// A launch of the port's U-Net on CUDA kernels, between the copies at its ends: it reads and writes the port's own buffers, which share
+// no memory with what waits, by their addresses. The first launches of a network write into new buffers, which have to be filled before:
+// Record sees to those, and to the ones after the output or more than there's room for
+bool CommandList::OpticalLaunch(const CudaKernel& kernel, uint32_t gridX, uint32_t gridY, std::span<const uint64_t> arguments)
+{
+	if (steps.empty() || steps.size() > 32 || !optical.unet || optical.tensor || arguments.size_bytes() > sizeof(Step::words))
+		return false;
+	{
+		std::scoped_lock lock(device->mutex);
+		if (!device->uninitialized.empty() || !device->unfilled.empty())
+			return false;
+	}
+	Step& s = steps.emplace_back();
+	s.info = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, gridX, gridY, 1 };
+	s.count = uint32_t(arguments.size() * 2);
+	memcpy(s.words, arguments.data(), arguments.size_bytes());
+	s.own = s.waited = true;
+	s.cuda = &kernel;
 	return true;
 }

@@ -45,6 +45,7 @@ jobs:
           mkdir -p package/custom/dlssg-to-xefg/dlssg
           cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg/dlssg
           cp LICENSE package/custom/dlssg-to-xefg
+          find package -type f -exec sha256sum {} +
           name=$(bash .github/build-name.sh)
           echo "name=$name" >> "$GITHUB_OUTPUT"
 

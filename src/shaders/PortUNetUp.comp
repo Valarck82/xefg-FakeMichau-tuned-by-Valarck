@@ -7,6 +7,9 @@
 #ifndef SKIP_TEX
 #define SKIP_TEX 0
 #endif
+#ifndef QUAD
+#define QUAD 0
+#endif
 
 layout(local_size_x = 64) in;
 
@@ -20,6 +23,58 @@ layout(set = 0, binding = 2) readonly buffer SkipBuffer { uvec4 Skip[]; };
 #endif
 layout(set = 0, binding = 3) writeonly buffer DstBuffer { uvec4 Dst[]; };
 
+#if QUAD
+// Every other byte of a dword in the 16-bit halves of another
+uvec4 Even(uvec4 v) { return v & 0x00FF00FFu; }
+uvec4 Odd(uvec4 v) { return (v >> 8) & 0x00FF00FFu; }
+
+// The four outputs' weighted sums + 2048 of one half of the bytes, h: the 3x3 low-res pixels, every byte + 128
+uvec4[4] Sums(uvec4 h[9])
+{
+	const uvec4 near = h[4] * 9, top = near + h[1] * 3, bottom = near + h[7] * 3, left = h[3] * 3, right = h[5] * 3;
+	return uvec4[4](top + left + h[0], top + right + h[2], bottom + left + h[6], bottom + right + h[8]);
+}
+
+// Output bytes from their sums + 2048 (12 bits a half) and the skip's bytes + 128
+uvec4 Bytes(uvec4 sum, uvec4 skip)
+{
+	// / 16 towards zero: 15 more for a negative sum, whose bit 11 is clear under the 2048
+	const uvec4 negative = (~sum >> 11) & 0x00010001u;
+	// 256 + the value: bit 8 says it isn't negative, bit 7 that it's over 127
+	const uvec4 biased = (((sum + negative * 15) >> 4) & 0x00FF00FFu) + skip;
+	const uvec4 positive = (biased >> 8) & 0x00010001u, over = (biased >> 7) & 0x00010001u;
+	return (biased | (over * 127)) & 0x007F007Fu & (positive * 255);
+}
+
+void main()
+{
+	const uint lowW = (W + 1) / 2, lowH = (H + 1) / 2;
+	if (gl_GlobalInvocationID.x >= lowW * lowH)
+		return;
+	const uint X = gl_GlobalInvocationID.x % lowW, Y = gl_GlobalInvocationID.x / lowW, cb = gl_GlobalInvocationID.y;
+
+	uvec4 even[9], odd[9];
+	for (uint k = 0; k < 9; k++)
+	{
+		const uvec4 v = Low[(cb * lowHB + Y + k / 3) * lowWP + X + k % 3] ^ 0x80808080u;
+		even[k] = Even(v), odd[k] = Odd(v);
+	}
+	const uvec4 evenSums[4] = Sums(even), oddSums[4] = Sums(odd);
+
+	for (uint q = 0; q < 4; q++)
+	{
+		const uint x = 2 * X + (q & 1), y = 2 * Y + (q >> 1);
+		if (x >= W || y >= H)
+			continue;
+#if SKIP_TEX
+		const uvec4 skip = texelFetch(SkipTex, ivec2(x, y), 0) ^ 0x80808080u;
+#else
+		const uvec4 skip = Skip[(cb * skipHB + y + 1) * skipWP + x + 1] ^ 0x80808080u;
+#endif
+		Dst[(cb * HB + y + 1) * WP + x + 1] = Bytes(evenSums[q], Even(skip)) | (Bytes(oddSums[q], Odd(skip)) << 8);
+	}
+}
+#else
 ivec4 Bytes(uint v) { return ivec4(int(v << 24) >> 24, int(v << 16) >> 24, int(v << 8) >> 24, int(v) >> 24); }
 
 uvec4 LowAt(uint cb, int x, int y) { return Low[(cb * lowHB + uint(y + 1)) * lowWP + uint(x + 1)]; }
@@ -45,3 +100,4 @@ void main()
 	}
 	Dst[(cb * HB + Y + 1) * WP + X + 1] = o;
 }
+#endif

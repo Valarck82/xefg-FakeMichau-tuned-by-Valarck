@@ -58,8 +58,11 @@
   <ItemGroup>
     <ClCompile Include="src\WaveMatrix.cpp" />
     <ClCompile Include="src\NetworkPort.cpp" />
+    <ClCompile Include="src\NvCuda.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
     <ClCompile Include="src\D3D12OnVk.cpp" />
+    <ClCompile Include="src\Diagnostics.cpp" />
+    <ClCompile Include="src\BarrierHook.cpp" />
     <ClCompile Include="src\Exports.cpp" />
     <ClCompile Include="src\FrameGenerator.cpp" />
     <ClCompile Include="src\Log.cpp" />
@@ -67,23 +70,35 @@
     <ClCompile Include="src\Timing.cpp" />
     <ClCompile Include="src\XeFG.cpp" />
     <ClCompile Include="src\XeFGLoader.cpp" />
+    <ClCompile Include="src\XeFGModel16.cpp" />
+    <ClCompile Include="src\XeFGModel16Shaders.cpp" />
+    <ClCompile Include="src\XmxUploads.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\WaveMatrix.h" />
     <ClInclude Include="src\NetworkPort.h" />
+    <ClInclude Include="src\NvCuda.h" />
     <ClInclude Include="src\RealVendor.h" />
+    <ClInclude Include="src\BarrierHook.h" />
     <ClInclude Include="src\D3D12OnVk.h" />
     <ClInclude Include="src\D3D12Vtables.h" />
+    <ClInclude Include="src\Diagnostics.h" />
     <ClInclude Include="src\FrameGenerator.h" />
+    <ClInclude Include="src\Inflate.h" />
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\NGX.h" />
     <ClInclude Include="src\optiscaler_plugin.h" />
     <ClInclude Include="src\Plugin.h" />
     <ClInclude Include="src\Timing.h" />
     <ClInclude Include="src\Util.h" />
+    <ClInclude Include="src\VtableHooks.h" />
     <ClInclude Include="src\Vk.h" />
     <ClInclude Include="src\Vkd3d.h" />
     <ClInclude Include="src\XeFG.h" />
+    <ClInclude Include="src\XeFGModel16.h" />
+    <ClInclude Include="src\XeFGModel16Shaders.h" />
+    <ClInclude Include="src\XeFGModels.h" />
+    <ClInclude Include="src\XmxUploads.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <!-- dxil-spirv's static C API, built by its own CMake project with our static CRT. Needs cmake on PATH. Its warnings

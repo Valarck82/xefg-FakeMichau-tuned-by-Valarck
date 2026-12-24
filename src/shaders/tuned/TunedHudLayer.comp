@@ -40,6 +40,11 @@ layout(set = 0, binding = 33, r32ui) uniform uimage2D scenes;
 const uint Enough = 128u, Stays = 64u;
 // The same for the ones that hide the scene, for a tile that isn't by a large interface: an aiming mark has only those
 const uint Few = 12u, FewStay = 6u, Large = 3u; // Large: tiles with Enough around it
+// Next to such a mark there's only the scene, and a light that goes with the camera makes it look like interface: it differs from what the
+// vectors say, but as much as a bit farther, out of the region, or as where the mask knows that it's a light. In a tile with so many
+// pixels of those, that differ by more than Lit
+const int Outside = 8;
+const float Lit = 0.012, Alike = 0.025;     // and by how much not from each other
 // Of the layer's a. Under 0, but for Opaque, it's what is known of a pixel that isn't to be used
 const float Unknown = 0.98828125;           // may have interface. 1 is known not to, TunedHud.glsl
 const float Opaque = -1.0 / 256.0;          // taken for it without knowing: the compositions go by the mask
@@ -48,10 +53,13 @@ const float Glow = 0.95;                    // the most of the scene in a pixel 
 // How many times the pixel has told the frames goes in the last bits of its a: it's less than what is seen
 const uint Most = 7u, Used = 3u, Less = 3u; // at most, from which on it's used, and what it loses when it's lost
 const float Slowest = 0.125;                // the least that a new scene counts, for an interface that changes
+const vec2 Light = vec2(1.0, 5.0) / 255.0;  // TunedHud.comp's, as it's read between texels
 const float Noise = 2.5e-4;                 // variance of the scenes that doesn't tell anything
 float packed(float a, uint times) { return (floor(a * 256.0 + 0.5) * 8.0 + float(times)) / 2048.0; }
 
 shared uint some, good;                     // pixels: near any interface, and told apart, those that hide the scene also in the high half
+shared int outside[4];                      // how those pixels differ from the vectors' scene, by 4096, and how many there are
+shared uint large;                          // tiles around with Enough
 shared uint pieces[16];                     // of each 4 x 4: 1 for each pixel that is told apart, and 32 for each that is lost
 
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -74,9 +82,9 @@ vec2 moveAt(vec2 p)
 }
 // The scene behind a pixel in one of the two frames, by where the other one shows it, and in w how well it can be told. shown: that frame's
 // pixel, a or b
-vec4 sceneBehind(vec2 p, vec3 a, vec3 b, out vec3 shown)
+vec4 sceneBehind(vec2 p, vec3 a, vec3 b, out vec3 shown, out bool newest)
 {
-    shown = b;
+    shown = b; newest = true;
     const vec2 move = moveAt(p);
     const float far = dot(move, move);
     if (far <= 4.0) return vec4(0.0);
@@ -87,7 +95,7 @@ vec4 sceneBehind(vec2 p, vec3 a, vec3 b, out vec3 shown)
     for (int i = 0; i < 3; i++) to = p - moveAt(to);
     const vec2 off = to + moveAt(to) - p;
     if (dot(off, off) >= 4.0 * max(far * 1.0e-4, 1.0)) return vec4(0.0);
-    shown = a;
+    shown = a; newest = false;
     return scene(frameB, pc.inverse.zw, to);
 }
 // The most of the scene that there can be in a pixel
@@ -99,11 +107,17 @@ float bound(vec3 seen, vec3 behind)
 // As the mask alone takes it
 vec4 asMasked(vec3 seen, float masked) { const float is = smoothstep(0.05, 0.4, masked); return vec4(seen * is, is > 0.98 ? Opaque : packed(min(1.0 - is, Unknown), 0u)); }
 
-// The layer of a pixel. near: whether there's any interface around
-vec4 told(ivec2 id, vec2 p, out bool near)
+// The layer of a pixel. near: whether there's any interface around; sure: how near; lit: whether it's a light by the mask; differs: from
+// the scene behind it, by the vectors, or Unseen
+const float Unseen = 9.0;
+vec4 told(ivec2 id, vec2 p, out bool near, out bool lit, out float sure, out vec3 differs)
 {
+    near = false; lit = false; sure = 0.0; differs = vec3(Unseen);
+    if (any(greaterThanEqual(uvec2(id), pc.limit.xy))) return vec4(0.0, 0.0, 0.0, 1.0); // the output ends inside of this tile
     const vec2 region = textureLod(sampler2D(wide, bilinear), p * pc.size.zw, 0.0).xy;
-    const float sure = region.x, masked = textureLod(sampler2D(mask, bilinear), p * pc.size.zw, 0.0).x;
+    const vec2 found = textureLod(sampler2D(mask, bilinear), p * pc.size.zw, 0.0).xy;
+    const float masked = found.x;
+    sure = region.x;
     near = max(region.x, region.y) >= 0.02;
     if (!near) return vec4(0.0, 0.0, 0.0, 1.0);
     if (pc.flowLast.w <= 255u) return vec4(0.0, 0.0, 0.0, Unknown);
@@ -118,7 +132,12 @@ vec4 told(ivec2 id, vec2 p, out bool near)
     bool lost = false;
 
     vec3 shown;
-    const vec4 behind = sceneBehind(p, a, b, shown);
+    bool newest;
+    const vec4 behind = sceneBehind(p, a, b, shown, newest);
+    if (behind.w >= 0.5 && newest) differs = shown - behind.xyz;
+    // A light by the mask: just the scene, if it isn't a pixel that is already told
+    lit = masked < 0.05 && found.y > Light.x && found.y < Light.y && !(was.w > 0.0 && was.w < Free);
+    if (lit) return vec4(0.0, 0.0, 0.0, 1.0);
     if (behind.w >= 0.5)
     {
         const vec3 error = shown - k * behind.xyz - adds;
@@ -178,12 +197,34 @@ void main()
         if (gl_LocalInvocationIndex == 0u) imageStore(way, ivec2(tile), vec4(texelFetch(ways, ivec2(tile), 0).x, 0.9, 0.0, 0.0));
         return;
     }
-    if (gl_LocalInvocationIndex == 0u) { some = 0u; good = 0u; }
+    if (gl_LocalInvocationIndex == 0u)
+    {
+        some = 0u; good = 0u;
+        const ivec2 end = textureSize(ways, 0) - 1;
+        uint count = 0u;
+        [[unroll]] for (int i = 0; i < 9; i++) if (i != 4) count += uint(texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), end), 0).x > 0.9);
+        large = count;
+    }
+    if (gl_LocalInvocationIndex < 4u) outside[gl_LocalInvocationIndex] = 0;
     if (gl_LocalInvocationIndex < 16u) pieces[gl_LocalInvocationIndex] = 0u;
     barrier();
-    bool near;
-    vec4 next = told(id, vec2(id) + 0.5, near);
+    bool near, lit;
+    float sure;
+    vec3 differs;
+    vec4 next = told(id, vec2(id) + 0.5, near, lit, sure, differs);
     if (near) atomicOr(some, 1u);
+    const bool small = large < Large;
+    [[branch]] if (small && (lit || sure < 0.4) && differs.x != Unseen)
+    {
+        const ivec3 whole = ivec3(differs * 4096.0);
+        atomicAdd(outside[0], whole.x); atomicAdd(outside[1], whole.y); atomicAdd(outside[2], whole.z); atomicAdd(outside[3], 1);
+    }
+    barrier();
+    [[branch]] if (small && next.w < 1.0 && outside[3] >= Outside)
+    {
+        const vec3 usual = vec3(outside[0], outside[1], outside[2]) / (4096.0 * float(outside[3]));
+        if (most(abs(usual)) > Lit && most(abs(differs - usual)) < Alike) next = vec4(0.0, 0.0, 0.0, 1.0);
+    }
     const uint piece = gl_LocalInvocationID.y / 4u * 4u + gl_LocalInvocationID.x / 4u;
     const bool apart = next.w >= 0.0 && next.w < Free;
     if (apart) { atomicAdd(good, next.w < 0.5 ? 65537u : 1u); atomicAdd(pieces[piece], 1u); }
@@ -194,11 +235,8 @@ void main()
     if (gl_LocalInvocationIndex == 0u)
     {
         // What the tiles were in the last pair: 1 with Enough, and less with a few, for these not to count as a large interface
-        const ivec2 end = textureSize(ways, 0) - 1;
         const float was = texelFetch(ways, ivec2(tile), 0).x;
-        uint large = 0u;
-        [[unroll]] for (int i = 0; i < 9; i++) if (i != 4) large += uint(texelFetch(ways, clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), end), 0).x > 0.9);
-        const bool enough = (good & 0xFFFFu) >= (was > 0.9 ? Stays : Enough), few = large < Large && good >> 16u >= (was > 0.5 ? FewStay : Few);
+        const bool enough = (good & 0xFFFFu) >= (was > 0.9 ? Stays : Enough), few = small && good >> 16u >= (was > 0.5 ? FewStay : Few);
         imageStore(way, ivec2(tile), vec4(enough ? 1.0 : few ? 0.75 : 0.0, some != 0u ? 1.0 : max(last - 0.4, 0.0), 0.0, 0.0));
     }
     // Nothing to write, nor left from the last pairs in either of the two images

@@ -210,19 +210,6 @@ def unet_convs(path, linalg, extra="", configs_of=None):
 
 # header: (hlsl, target, dxc, {name: defines}[, lines after them])
 headers = {
-    "XeFGConvWmma.h": ("XeFGConvWmma.hlsl", "cs_6_6", "dxc", {
-        "Conv224Clamp65536": "-DIN_TEXEL=2 -DOUT_TEXEL=2 -DCHUNKS=14 -DZGROUPS=28 -DCLAMP=65536",
-        "Conv224Clamp131072": "-DIN_TEXEL=2 -DOUT_TEXEL=2 -DCHUNKS=14 -DZGROUPS=28 -DCLAMP=131072",
-        # Many pixels and a short K: no K split, measured best from 720p to 4K
-        "Conv64Clamp65536": "-DIN_TEXEL=4 -DOUT_TEXEL=4 -DCHUNKS=4 -DZGROUPS=4 -DCLAMP=65536 -DWAVES=2 -DKSPLIT=1",
-        "Conv64Clamp131072": "-DIN_TEXEL=4 -DOUT_TEXEL=4 -DCHUNKS=4 -DZGROUPS=4 -DCLAMP=131072 -DWAVES=2 -DKSPLIT=1",
-    }),
-    "XeFGConvLinAlg.h": ("XeFGConvLinAlg.hlsl", "cs_6_10", sm610, {
-        "LinAlgConv224Clamp65536": "-DIN_TEXEL=2 -DOUT_TEXEL=2 -DCHUNKS=14 -DZGROUPS=28 -DCLAMP=65536",
-        "LinAlgConv224Clamp131072": "-DIN_TEXEL=2 -DOUT_TEXEL=2 -DCHUNKS=14 -DZGROUPS=28 -DCLAMP=131072",
-        "LinAlgConv64Clamp65536": "-DIN_TEXEL=4 -DOUT_TEXEL=4 -DCHUNKS=4 -DZGROUPS=4 -DCLAMP=65536 -DWAVES=2 -DKSPLIT=1",
-        "LinAlgConv64Clamp131072": "-DIN_TEXEL=4 -DOUT_TEXEL=4 -DCHUNKS=4 -DZGROUPS=4 -DCLAMP=131072 -DWAVES=2 -DKSPLIT=1",
-    }),
     "WaveMatrixSelfTest.h": ("WaveMatrixSelfTest.hlsl", "cs_6_6", "dxc", {"WaveMatrixSelfTest": "", "WaveMatrixSelfTestRdna3": "-DRDNA3=1"}),
     "PortCoarse.h": ("PortCoarse.hlsl", "cs_6_6", "dxc", {
         "PortCoarseIn": "-DKIND=0", "PortCoarseHead": "-DKIND=3", "PortRepack6468": "-DKIND=10",
@@ -240,15 +227,33 @@ headers = {
         "LinAlgSelfTest": "-DLINALG=1", "LinAlgSelfTestK32": "-DLINALG=2",
     }),
     "PortRefineDot.h": ("PortRefine.hlsl", "cs_6_6", "dxc", {"PortRefineInDot": "-DKIND=0"}),
+    "PortCudaCopy.h": ("PortCudaCopy.hlsl", "cs_6_0", "dxc", {"PortCudaIn": "-DKIND=0", "PortCudaOut": "-DKIND=1"}),
     "PortConvAgs.h": ("PortConv.hlsl", "cs_6_6", "dxc", port_convs("Ags", 0)),
     "PortConvLinAlg.h": ("PortConv.hlsl", "cs_6_10", sm610, port_convs("LinAlg", 1)),
-    "PortUNetUp.h": ("PortUNetUp.hlsl", "cs_6_6", "dxc", {"PortUNetUp": "-DSKIP_TEX=0", "PortUNetUpTex": "-DSKIP_TEX=1"}),
+    "PortUNetUp.h": ("PortUNetUp.hlsl", "cs_6_6", "dxc", {
+        "PortUNetUp": "-DSKIP_TEX=0 -DQUAD=0", "PortUNetUpTex": "-DSKIP_TEX=1 -DQUAD=0",
+        "PortUNetUpQuad": "-DSKIP_TEX=0 -DQUAD=1", "PortUNetUpTexQuad": "-DSKIP_TEX=1 -DQUAD=1",
+    }),
     "XeFGFlowUp.h": ("XeFGFlowUp.hlsl", "cs_6_6", "dxc", {"XeFGFlowUp": ""}),
+    "XeFGStem.h": ("XeFGStem.hlsl", "cs_6_4", "dxc", {
+        "XeFGStem": "-DLOW=0", "XeFGStemTen": "-DLOW=0 -DTEN=1", "XeFGStemLow": "-DLOW=1",
+        "XeFGStemLowInverted": "-DLOW=1 -DINVERTED=1", "XeFGStemLowTen": "-DLOW=1 -DTEN=1",
+        "XeFGStemLowTenInverted": "-DLOW=1 -DTEN=1 -DINVERTED=1",
+    }),
     "SharpBlend.h": ("SharpBlend.hlsl", "cs_6_4", "dxc", {
         "SharpBlend": "-DHALF=0", "SharpBlendHalf": "-DHALF=1 -enable-16bit-types",
     }),
     "HalfInputs.h": ("HalfInputs.hlsl", "cs_6_0", "dxc", {"HalfInputs": ""}),
+    "HdrConvert.h": ("HdrConvert.hlsl", "cs_6_0", "dxc", {"HdrConvert": ""}),
     "XeFGSplatPadded.h": ("XeFGSplatPadded.hlsl", "cs_6_0", "dxc", {"XeFGSplatPadded": ""}),
+    "XeFGSplatPaddedInverted.h": ("XeFGSplatPadded.hlsl", "cs_6_0", "dxc", {"XeFGSplatPaddedInverted": "-DINVERTED=1"}),
+    # Models 17 and 15
+    "XeFGSplatPaddedCm.h": ("XeFGSplatPadded.hlsl", "cs_6_0", "dxc", {
+        "XeFGSplatPadded17": "-DROWS=16 -DCONSTANTS=b5 -DSPLAT=u8",
+        "XeFGSplatPadded17Inverted": "-DROWS=16 -DCONSTANTS=b5 -DSPLAT=u8 -DINVERTED=1",
+        "XeFGSplatPadded15": "-DROWS=16", "XeFGSplatPadded15Inverted": "-DROWS=16 -DINVERTED=1",
+    }),
+    "XeFGFlowScale.h": ("XeFGFlowScale.hlsl", "cs_6_0", "dxc", {"XeFGFlowScale": ""}),
     "PortUNetAgs.h": ("PortUNetConv.hlsl", "cs_6_6", "dxc", *unet_convs("Ags", 0)),
     "PortUNetLinAlg.h": ("PortUNetConv.hlsl", "cs_6_10", sm610, *unet_convs("LinAlg", 1)),
 }
@@ -268,12 +273,6 @@ for layout, defines in rdna3_defines.items():
         f"PortConv{layout}.h": ("PortConv.hlsl", "cs_6_6", "dxc", port_convs(layout, 0, defines)),
         f"PortRefine{layout}.h": ("PortRefine.hlsl", "cs_6_6", "dxc", {f"PortRefineIn{layout}": f"-DKIND=1 -DLINALG=0 {defines}"}),
         f"PortUNet{layout}.h": ("PortUNetConv.hlsl", "cs_6_6", "dxc", *unet_convs(layout, 0, " " + defines, "Ags")),
-        f"XeFGConv{layout}.h": ("XeFGConvWmma.hlsl", "cs_6_6", "dxc", {
-            f"{layout}Conv224Clamp65536": f"-DIN_TEXEL=2 -DOUT_TEXEL=2 -DCHUNKS=14 -DZGROUPS=28 -DCLAMP=65536 {defines}",
-            f"{layout}Conv224Clamp131072": f"-DIN_TEXEL=2 -DOUT_TEXEL=2 -DCHUNKS=14 -DZGROUPS=28 -DCLAMP=131072 {defines}",
-            f"{layout}Conv64Clamp65536": f"-DIN_TEXEL=4 -DOUT_TEXEL=4 -DCHUNKS=4 -DZGROUPS=4 -DCLAMP=65536 -DWAVES=2 -DKSPLIT=1 {defines}",
-            f"{layout}Conv64Clamp131072": f"-DIN_TEXEL=4 -DOUT_TEXEL=4 -DCHUNKS=4 -DZGROUPS=4 -DCLAMP=131072 -DWAVES=2 -DKSPLIT=1 {defines}",
-        }),
     })
 
 
@@ -346,6 +345,8 @@ def coop_header(layout=""):
     up_rs = "RootConstants(num32BitConstants=12, b0), UAV(u1), UAV(u2), UAV(u0)"
     shared = {"PortUNetUpCoop": ("PortUNetUp.comp", "-DSKIP_TEX=0", up_rs),
               "PortUNetUpTexCoop": ("PortUNetUp.comp", "-DSKIP_TEX=1", up_rs + ", DescriptorTable(SRV(t2))"),
+              "PortUNetUpQuadCoop": ("PortUNetUp.comp", "-DSKIP_TEX=0 -DQUAD=1", up_rs),
+              "PortUNetUpTexQuadCoop": ("PortUNetUp.comp", "-DSKIP_TEX=1 -DQUAD=1", up_rs + ", DescriptorTable(SRV(t2))"),
               "PortMatrixSelfTest": ("PortMatrixSelfTest.comp", "", "UAV(u0)")}
     # PortCoop.h has every U-Net layer's root signature, its up input fused or not: the other layouts' kernels and the
     # dot product kernels (PortDot.h) take theirs from there, whichever tiles PortCoop.h's own kernels have
