@@ -40,8 +40,12 @@ namespace TunedMap
 		bool same = false;             // as the frame, and nothing goes by it until it isn't: there's no interface now, or the image has it too
 
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
-		// What the lists' buffer has from there on, with what only the GPU reads: a word more, and nine for each tile (shaders/tuned/TunedHudLists.glsl)
-		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY) { return (Counts + 1 + uint64_t(tilesX) * tilesY * 9) * 4; }
+		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, and one for each
+		// square of 4 x 4 tiles (shaders/tuned/TunedHudLists.glsl)
+		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY)
+		{
+			return (Counts + 2 + uint64_t(tilesX) * tilesY * 9 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4)) * 4;
+		}
 
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
 		// many more go along with the scene than the few that would be fine; and from the tenth, the ones of late and early. all: the tiles of
