@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 and with changes from its builds 27 and 28, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -108,7 +108,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     `Graphics` folder of the extracted driver installer and put it next to this dll. Without it `18` runs.
   - Auto takes `17` on Intel GPUs that can run it and `18` on all others. Only Intel GPUs without XMX that can't run `17` take
     `16` at 3x and up, if the file is there.
-- **Variant**: which kernels run model `18`, the image is the same with all of them. Leave it on Auto.
+- **Variant** (Auto): which kernels run model `18`, the image is the same with all of them. It isn't saved: every start of the game is
+  in Auto.
   - `Stock`: XeFG's own shaders.
   - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
@@ -132,7 +133,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     that it looks wrong, try another one. If it says that it's another frame's, as happens in Pragmata, turn off OptiScaler's
     **Use Game's Reflex Markers**.
   - `Checking ..., move the camera`: it can only tell whether the image is good once something moves.
-  - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own, as v11.7 did. It cleans less.
+  - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own and makes that image itself. It cleans less.
     The menu and the log say why the image isn't used, and name the ReShade add-ons that may be the cause.
   - `with its colors adapted to the frame's`: a mod changes the colors after the game gives that image, and it has learnt the change.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.
@@ -158,4 +159,5 @@ What it changes in the original's files: `git diff ba2f839 -- src`.
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26 by Valarck in December 2026.
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with changes from builds 27 and 28, by Valarck in
+December 2026.

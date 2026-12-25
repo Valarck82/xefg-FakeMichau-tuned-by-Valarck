@@ -42,7 +42,7 @@
 #include "shaders/PortUNetRdna3Emu.h"
 #endif
 #include "shaders/PortUNetUp.h"
-#include "shaders/SharpBlend.h"
+#include "shaders/tuned/TunedSharpBlend.h"
 #include "shaders/XeFGFlowScale.h"
 #include "shaders/XeFGFlowUp.h"
 #include "shaders/XeFGSplatPadded.h"
@@ -4167,30 +4167,26 @@ NetworkPort::HeapScope::HeapScope(ID3D12Device* device, bool on)
 {
 	constexpr size_t Slot = 14;
 	static_assert(std::string_view(D3D12Vtables::DeviceMethods[Slot]) == "CreateDescriptorHeap");
+	static constexpr VtableHooks::Classes<1>::Hooks hooks{ { "CreateDescriptorHeap", &HookCreateDescriptorHeap } };
 	if (!on)
 		return;
-	std::scoped_lock guard(lock);
-	auto& method = (*reinterpret_cast<void***>(device))[Slot];
-	if (method != reinterpret_cast<void*>(&HookCreateDescriptorHeap))
+	if (!deviceClasses.Hook(device, D3D12Vtables::DeviceMethods, hooks))
 	{
-		if (originalCreateDescriptorHeap && method != reinterpret_cast<void*>(originalCreateDescriptorHeap))
-		{
-			Log::Warn("Rewritten warp: another device class, not on this one");
-			return;
-		}
-		PinThisModule();
-		DWORD protection;
-		VirtualProtect(&method, sizeof(void*), PAGE_READWRITE, &protection);
-		originalCreateDescriptorHeap = reinterpret_cast<CreateDescriptorHeapFn>(method);
-		method = reinterpret_cast<void*>(&HookCreateDescriptorHeap);
-		VirtualProtect(&method, sizeof(void*), protection, &protection);
+		Log::Warn("Rewritten warp: the device's class can't be hooked, not on this one");
+		return;
 	}
+	// A hook over the dll's calls it. But whoever took one out may have put back what was there before both
+	std::scoped_lock guard(VtableHooks::lock);
+	if (auto** vtable = *reinterpret_cast<void***>(device); vtable[Slot] == deviceClasses.Original(device, 0))
+		VtableHooks::Patch(vtable, Slot, reinterpret_cast<void*>(&HookCreateDescriptorHeap));
 	heapScope = true;
+	heapSeen = false;
 }
 
 NetworkPort::HeapScope::~HeapScope()
 {
-	heapScope = false;
+	if (std::exchange(heapScope, false) && !heapSeen)
+		Log::Warn("Rewritten warp: XeFG's descriptor heap wasn't created by the dll's hook, another mod's may be over it. XeFG's own passes run");
 }
 
 void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat, bool sharp, OwnPasses own)

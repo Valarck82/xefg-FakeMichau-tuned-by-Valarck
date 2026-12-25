@@ -1,10 +1,10 @@
-// What this build is called, the same in the menu, the log and the release's page. The upstream build it's based on, as upstream names it
-// (the commit in the README), this fork's version, which goes up by one with each release, and its own number of the build
+// What this build is called, the same in the menu, the log and the release's page. The latest upstream build that it has changes of (the
+// README says which one the code starts from), this fork's version, which goes up by one with each release, and its own number of the build
 #pragma once
 
-#define VLCK_BASE "Build 26"
-#define VLCK_VERSION "vlck v15"
-#define VLCK_BUILD 91
+#define VLCK_BASE "Build 28"
+#define VLCK_VERSION "vlck v16"
+#define VLCK_BUILD 92
 
 // The commit and the day: written by the workflow that compiles it, never committed
 #if __has_include("BuildCommit.h")

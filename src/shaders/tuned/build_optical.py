@@ -52,20 +52,19 @@ def write(kernel, arrays):
 write("TunedOptical", [("OpticalComposition", ()), ("MapComposition", ("MAP",)), ("OpticalComposition8", ("BITS8",))])
 # LIST: which of TunedHudLists.glsl's a composition goes through
 PLAIN, MASK, LAYER = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles"
-write("TunedCompositionQuads", [("QuadComposition", ()), ("QuadCompositionList", (PLAIN,)), ("QuadCompositionHud", ("HUD", MASK)),
-                                ("QuadCompositionLayer", ("HUD", "LAYER", LAYER)), ("QuadCompositionBare", ("BARE", LAYER)),
-                                ("QuadCompositionSway", ("BARE", "SWAY", MASK))])
+write("TunedCompositionQuads", [("QuadComposition", ()), ("QuadCompositionList", (PLAIN,)), ("QuadCompositionBare", ("BARE", LAYER)),
+                                ("QuadCompositionSway", ("BARE", "SWAY", MASK)), ("QuadCompositionMade", ("BARE", "MADE", LAYER))])
 write("TunedHud", [("HudMask", ()), ("HudMaskSmall", ("SMALL",))])
-write("TunedHudTiles", [("HudTiles", ()), ("HudTilesBare", ("BARE",))])
+write("TunedHudTiles", [("HudTilesBare", ("BARE",))])
 write("TunedHudGrow", [("HudGrow", ())])
 write("TunedHudNear", [("HudNear", ())])
 write("TunedHudLayer", [("HudLayer", ())])
-write("TunedHudBare", [("HudBare", ())])
+write("TunedHudBare", [("HudBare", ()), ("HudBareMade", ("MADE",))])
+write("TunedHudMade", [("HudMade", ()), ("HudMadeOlder", ("FIX",)), ("HudMadeRaw", ("RAW",))])
 write("TunedHudSway", [("SwayCoarse", ("COARSE",)), ("SwayFine", ("FINE",)), ("SwaySpread", ("SPREAD",))])
 write("TunedSharpQuads", [("SharpComposition", ()), ("SharpColumns", ("COLUMNS",)),
                           ("SharpCompositionList", (PLAIN,)), ("SharpColumnsList", ("COLUMNS", PLAIN)),
-                          ("SharpCompositionHud", ("HUD", MASK)), ("SharpColumnsHud", ("COLUMNS", "HUD", MASK)),
-                          ("SharpFull", ("FULL",)), ("SharpFullList", ("FULL", PLAIN)), ("SharpFullHud", ("FULL", "HUD", MASK)),
+                          ("SharpFull", ("FULL",)), ("SharpFullList", ("FULL", PLAIN)),
                           ("SharpHudless", ("HUDLESS",)), ("SharpColumnsHudless", ("COLUMNS", "HUDLESS")),
                           ("SharpFullHudless", ("FULL", "HUDLESS"))])
 write("TunedMotionMap", [("Rdna2MotionMap", ()), ("Rdna2MotionMapColumns", ("COLUMNS",)),

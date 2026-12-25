@@ -351,15 +351,9 @@ namespace
 
 		api->Disabled(none);
 
+		// Not saved: every start is in Auto
 		if (api->Combo("Variant", &item, items, int32_t(std::size(items)), disabled))
-		{
 			Plugin::options.waveMatrices = values[item];
-			// Still under the item's older name, for the settings people have
-			api->SetInt(self, "WaveMatrices", static_cast<int32_t>(values[item]));
-			// The older "Network port" checkbox, off means Stock
-			if (!api->GetBool(self, "NetworkPort", true))
-				api->SetBool(self, "NetworkPort", true);
-		}
 
 		api->ItemTooltip(!model.ownKernels ? notForModel.c_str() : none
 			? "This GPU or driver can't run any of dlssg-to-xefg's own kernels, so XeFG's shaders run"
@@ -371,6 +365,7 @@ namespace
 			  "Coop matrix: INT8 matrices, needs VK_EXT_cooperative_matrix_maintenance1.\n"
 			  "Cuda: the tensor cores of Nvidia RTX GPUs, any driver.\n"
 			  "LinAlg: DX12 only.\n"
+			  "Every start of the game is in Auto, another pick lasts until it's closed.\n"
 			  "Changing it recreates XeFG's context."
 			: "Which kernels run the network, same output with all of them. The grayed ones can't run here.\n"
 			  "Stock: XeFG's own shaders.\n"
@@ -380,6 +375,7 @@ namespace
 			  "Cuda: the tensor cores of Nvidia RTX GPUs, any driver.\n"
 			  "LinAlg: INT8 matrices on any GPU that has them, DX12 only. Needs the 1.621 Agility SDK\n"
 			  "(OptiScaler's FsrAgilitySDKUpgrade).\n"
+			  "Every start of the game is in Auto, another pick lasts until it's closed.\n"
 			  "Changing it recreates XeFG's context.");
 		api->Disabled(false);
 
@@ -1143,14 +1139,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.unetScale = std::clamp(api->GetInt(self, "UNetScale", Plugin::options.unetScale), 0, 2);
 	SetXmxUploads(api->GetInt(self, "XmxUploads", Plugin::options.xmxUploads));
 	Plugin::options.xmxTimeTest = api->GetBool(self, "XmxTimeTest", Plugin::options.xmxTimeTest);
-	// Wmma=false is the older AMD WMMA checkbox, off
-	const auto waveMatrices = api->GetInt(self, "WaveMatrices", api->GetBool(self, "Wmma", true)
-		? (int32_t)Plugin::WaveMatrices::Auto : (int32_t)Plugin::WaveMatrices::Off);
-	if (waveMatrices >= (int32_t)Plugin::WaveMatrices::Off && waveMatrices <= (int32_t)Plugin::WaveMatrices::Cuda)
-		Plugin::options.waveMatrices = static_cast<Plugin::WaveMatrices>(waveMatrices);
-	// NetworkPort=false is the older checkbox: XeFG's own shaders
-	if (!api->GetBool(self, "NetworkPort", true))
-		Plugin::options.waveMatrices = Plugin::WaveMatrices::Off;
+	// The Variant isn't read: WaveMatrices, Wmma and NetworkPort are what earlier versions saved of it, and one that is picked once and
+	// forgotten would keep the slower kernels for good
 
 	Plugin::options.mfgCopies = api->GetBool(self, "MfgCopies", Plugin::options.mfgCopies);
 	Plugin::options.reuseStagger = api->GetBool(self, "ReuseStagger", Plugin::options.reuseStagger);

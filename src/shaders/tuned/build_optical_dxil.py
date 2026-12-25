@@ -17,8 +17,7 @@ here = Path(__file__).resolve().parent
 spirv_cross, dxc = sys.argv[1], sys.argv[2:]
 
 # name: source, defines, specialization constants, root constants, the dll's own images and buffers
-MAPS, LIST, HUD, LAYER = [27, 28], [27, 28, 32], [27, 28, 32, 13], [27, 28, 32, 13, 2, 3, 4] # each starts as the one before
-BARE, SWAY = [27, 28, 32, 3, 4], [27, 28, 32, 3, 4, 13] # as LIST too
+MAPS, LIST, BARE, SWAY = [27, 28], [27, 28, 32], [27, 28, 32, 3, 4], [27, 28, 32, 3, 4, 13] # each starts as the one before
 PLAIN, MASK, TOLD = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles"
 kernels = {
     "MotionMap": ("TunedMotionMap", ("OTHERS",), (0, 0, 0), 51, [31, 32]),
@@ -33,26 +32,21 @@ kernels = {
     "MapComposition": ("TunedOptical", ("MAP",), (), 48, MAPS),
     "Quads": ("TunedCompositionQuads", (), (), 48, MAPS),
     "QuadsList": ("TunedCompositionQuads", (PLAIN,), (), 48, LIST),
-    "QuadsHud": ("TunedCompositionQuads", ("HUD", MASK), (), 48, HUD),
-    "QuadsLayer": ("TunedCompositionQuads", ("HUD", "LAYER", TOLD), (), 48, LAYER),
+    "QuadsMade": ("TunedCompositionQuads", ("BARE", "MADE", TOLD), (), 48, BARE),
     "QuadsBare": ("TunedCompositionQuads", ("BARE", TOLD), (), 48, BARE),
     "QuadsSway": ("TunedCompositionQuads", ("BARE", "SWAY", MASK), (), 48, SWAY),
     "Sharp": ("TunedSharpQuads", (), (), 48, MAPS),
     "SharpList": ("TunedSharpQuads", (PLAIN,), (), 48, LIST),
-    "SharpHud": ("TunedSharpQuads", ("HUD", MASK), (), 48, HUD),
     "SharpColumns": ("TunedSharpQuads", ("COLUMNS",), (), 48, MAPS),
     "SharpColumnsList": ("TunedSharpQuads", ("COLUMNS", PLAIN), (), 48, LIST),
-    "SharpColumnsHud": ("TunedSharpQuads", ("COLUMNS", "HUD", MASK), (), 48, HUD),
     "SharpFull": ("TunedSharpQuads", ("FULL",), (0,), 48, MAPS),
     "SharpFullList": ("TunedSharpQuads", ("FULL", PLAIN), (0,), 48, LIST),
-    "SharpFullHud": ("TunedSharpQuads", ("FULL", "HUD", MASK), (0,), 48, HUD),
     "SharpHudless": ("TunedSharpQuads", ("HUDLESS",), (), 48, MAPS),
     "SharpColumnsHudless": ("TunedSharpQuads", ("COLUMNS", "HUDLESS"), (), 48, MAPS),
     "SharpFullHudless": ("TunedSharpQuads", ("FULL", "HUDLESS"), (0,), 48, MAPS),
     "Splat": ("TunedSplat", (), (), 10, []),
     "SplatClear": ("TunedSplatClear", (), (), 2, []),
     "HudMask": ("TunedHud", ("SMALL",), (), 48, [8, 13, 14, 16, 32]),
-    "HudTiles": ("TunedHudTiles", (), (), 48, [11, 15, 27, 32]),
     "HudTilesBare": ("TunedHudTiles", ("BARE",), (), 48, [8, 9, 13, 15, 27, 28, 32]),
     "HudBare": ("TunedHudBare", (), (), 48, [3, 4, 11, 14, 16, 32]),
     "SwayCoarse": ("TunedHudSway", ("COARSE",), (), 48, [8, 9, 14, 27, 28, 32]),
@@ -61,10 +55,14 @@ kernels = {
     "HudGrow": ("TunedHudGrow", (), (), 48, [8, 11, 13, 14, 15, 32]),
     "HudNear": ("TunedHudNear", (), (), 48, [11, 13, 16, 32]),
     "HudLayer": ("TunedHudLayer", (), (), 48, [8, 11, 13, 14, 15, 16, 32, 33]),
+    "HudMadeRaw": ("TunedHudMade", ("RAW",), (), 48, [14]),
+    "HudMade": ("TunedHudMade", (), (), 48, [9, 10, 14, 15, 32, 33]),
+    "HudMadeOlder": ("TunedHudMade", ("FIX",), (), 48, [8, 9, 10, 14, 15, 32, 33]),
+    "HudBareMade": ("TunedHudBare", ("MADE",), (), 48, [2, 3, 4, 11, 14, 16, 32]),
 }
 # The ones that RDNA2 draws in waves of 32, faster there: another blob each, of Shader Model 6.6, which is the first one that can ask
-WAVES_OF_32 = {"QuadsLayer", "QuadsBare", "QuadsSway", "Sharp", "SharpList", "SharpHud", "SharpColumns", "SharpColumnsList", "SharpColumnsHud", "SharpFull",
-               "SharpFullList", "SharpFullHud", "SharpHudless", "SharpColumnsHudless", "SharpFullHudless"}
+WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsSway", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
+               "SharpHudless", "SharpColumnsHudless", "SharpFullHudless"}
 # The ones that take only the root constants that they read, one after another. A root signature may be of 64 DWORDs, but on an RTX 3080 a
 # game (STALKER 2) had a device that refused MapComposition's, with all of them, and took these others' of 61 and 62
 PACKED = {"TunedOptical", "TunedCompositionQuads", "TunedSharpQuads"}

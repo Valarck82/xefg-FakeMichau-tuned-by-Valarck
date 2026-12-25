@@ -3,6 +3,20 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 28+vlck v16 (build 92)
+
+Based on FakeMichau's Build 26, with changes from Build 28.
+
+Changes since v15:
+
+- **Cleaner UI** cleans more in games that don't give an image without UI, above all icons and translucent panels. It now makes that image
+  itself, from what it has learnt of the UI in the frames before.
+- **Rewritten warp**, **Optical warp in composition** and **Cleaner UI** no longer stay off on DX12 until the game is started again when
+  you change to another frame generation in OptiScaler and come back.
+- **Sharper motion** no longer leaves specks on the UI's letters, lights and edges where it runs in a pass of its own. From FakeMichau's
+  build 28.
+- **Variant** is always on Auto when the game starts. Another pick lasts until the game is closed.
+
 ## Build 26+vlck v15 (build 91)
 
 Changes since v14:

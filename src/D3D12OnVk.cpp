@@ -1184,33 +1184,40 @@ namespace
 		VkPipeline motionMap = VK_NULL_HANDLE, mapWarp = VK_NULL_HANDLE, mapWarpHdr = VK_NULL_HANDLE;
 		VkPipeline mapComposition = VK_NULL_HANDLE, quadComposition = VK_NULL_HANDLE;
 		VkPipeline sharpComposition = VK_NULL_HANDLE, sharpColumns = VK_NULL_HANDLE; // quadComposition with Sharper motion, by the splat's layout
-		VkPipeline sharpFull[2]{}, sharpFullHud[2]{}; // and with motion vectors of the output's size
+		VkPipeline sharpFull[2]{}; // and with motion vectors of the output's size
 		VkPipeline sharpHudless[2]{}, sharpFullHudless[2]{}; // and that add the game's interface: TunedMap::AddedInterface
-		// Cleaner UI: the pass that finds the interface, the one that tells which tiles of a generated frame it matters to, the three
-		// compositions by quads for those and the five for the rest: the ones without interface, by a list of tiles
+		// Cleaner UI: the pass that finds the interface, and the five compositions by quads for the tiles without any, by a list of them
 		// (shaders/tuned/TunedHudLists.glsl). The first's image for this pair of real frames and for the one before, and the pair that the
-		// current one is of. The tiles with interface, and the lists' buffer
-		VkPipeline hudMask = VK_NULL_HANDLE, hudTiles = VK_NULL_HANDLE, quadHud = VK_NULL_HANDLE, sharpHud = VK_NULL_HANDLE, sharpColumnsHud = VK_NULL_HANDLE;
+		// current one is of. And the tiles with interface
+		VkPipeline hudMask = VK_NULL_HANDLE;
 		VkPipeline quadList = VK_NULL_HANDLE, sharpList = VK_NULL_HANDLE, sharpColumnsList = VK_NULL_HANDLE, sharpFullList[2]{};
-		// And the interface apart from the scene, for the tiles where that tells it better: the pass that finds where it can be, the one
-		// that lists those tiles, the one that takes it apart in them, and the composition of the ones where it does. Their images are of
-		// a pair as the mask is
-		VkPipeline hudGrow = VK_NULL_HANDLE, hudNear = VK_NULL_HANDLE, hudLayer = VK_NULL_HANDLE, quadLayer = VK_NULL_HANDLE;
+		// The interface apart from the scene: the pass that finds where it can be, the one that lists those tiles, and the one that takes it
+		// apart in them. Their images are of a pair as the mask is
+		VkPipeline hudGrow = VK_NULL_HANDLE, hudNear = VK_NULL_HANDLE, hudLayer = VK_NULL_HANDLE;
 		Resource* hudWides[2]{};
 		Resource* hudLayers[2]{};
 		Resource* hudWays[2]{};
 		Resource* hudMasks[2]{};
 		Resource* hudScenes = nullptr;
 		Resource* hudTileMap = nullptr;
-		Resource* hudLists = nullptr;
+		// The real frames without the interface that those tell apart, made here as the game gives none (shaders/tuned/TunedHudMade.comp): the one that
+		// copies a frame, the ones that take the interface off the newer one and off the older one, the one that finds the tiles where they
+		// differ from the shown ones, and the composition that takes the scene from them. The last pass's images, and the lists of them all
+		VkPipeline hudRaw = VK_NULL_HANDLE, hudMade[2]{}, hudBareMade = VK_NULL_HANDLE, quadMade = VK_NULL_HANDLE;
+		Resource* hudMades[2]{};
+		Resource* hudMadeTiles[2]{};
+		Resource* hudMadeSmalls[2]{};
+		Resource* hudMadeLists = nullptr;
 		uint32_t hudCurrent = 0;
 		uint64_t hudPair = 0;
 		bool hudRemembered = false; // the last pair went on from the one before
 		bool hudFailed = false;
-		// Where the game gives an image without interface, these go in place of the mask, the four after it and their images: the pass that
-		// finds the tiles where it differs from the shown one, the lists by them, and the composition that takes the scene from it. The tiles
-		// of this pair and of the one before, what the first counts, where the CPU reads it, and whether the image is of any use
-		VkPipeline hudBare = VK_NULL_HANDLE, hudTilesBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE;
+		// The pass that tells how each tile of a generated frame is made, by those images or by the game's. Where the game gives images without
+		// interface, these go in place of all of the others: the pass that finds the tiles where it differs from the shown one, and the
+		// composition that takes the scene from it. The lists, the tiles of this pair and of the one before, what the first counts, where the
+		// CPU reads it, and whether the image is of any use
+		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE;
+		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the
 		// composition of its tiles. The interface of this pair's newer frame and of the one before's in small, and how far each tile's went
@@ -1250,9 +1257,9 @@ namespace
 		~PipelineState()
 		{
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
-				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpFullHud[0], sharpFullHud[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
-				hudMask, hudTiles, quadHud, sharpHud, sharpColumnsHud, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1],
-				hudGrow, hudNear, hudLayer, quadLayer, hudBare, hudTilesBare, quadBare, swayCoarse, swayFine, swaySpread, quadSway })
+				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
+				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, swayCoarse, swayFine, swaySpread, quadSway })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
@@ -1265,7 +1272,8 @@ namespace
 				if (map)
 					Object::Release(map);
 			for (Resource* resource : { hudMasks[0], hudMasks[1], hudTileMap, hudLists, hudWides[0], hudWides[1], hudLayers[0], hudLayers[1],
-				hudWays[0], hudWays[1], hudScenes, hudBareTiles[0], hudBareTiles[1], hudCounts, hudSmalls[0], hudSmalls[1], hudSways[0], hudSways[1] })
+				hudWays[0], hudWays[1], hudScenes, hudBareTiles[0], hudBareTiles[1], hudCounts, hudSmalls[0], hudSmalls[1], hudSways[0], hudSways[1],
+				hudMades[0], hudMades[1], hudMadeTiles[0], hudMadeTiles[1], hudMadeSmalls[0], hudMadeSmalls[1], hudMadeLists })
 				if (resource)
 					Object::Release(resource);
 			device->vk.vkDestroyPipeline(device->handle, pipeline, nullptr);
@@ -1886,22 +1894,25 @@ namespace
 		// XeFG needs: the motion map's, the warp's and the network's. Without a set where there's nothing to do
 		struct HudPasses
 		{
-			DispatchInfo mask, grow, trials, layer, tiles;
-			DispatchInfo bare; // next to the motion map's too: in place of the first four, or only to look at the game's image
-			DispatchInfo coarse, fine, spread; // after it, in the first case: grow's, trials' and layer's turns
-			VkBuffer lists;    // written by trials and tiles: the tiles of layer and of the compositions
-			VkBuffer counts;   // where what bare has counted goes from there, for the CPU
+			DispatchInfo mask, raw[2], grow, trials, layer, made[2], found, tiles; // raw: next to the mask's
+			DispatchInfo bare; // next to the motion map's too: in place of all of those but the last, or only to look at the game's image
+			DispatchInfo coarse, fine, spread; // after it, in the first case
+			VkBuffer lists;    // written by trials and tiles: the tiles of layer and made, and of the compositions
+			VkBuffer watched, counts; // where bare counts, and where that goes from there, for the CPU
 			VkBufferCopy counted;
-			uint32_t words[48]; // MapWords
+			uint32_t words[48], bareWords[48]; // MapWords. bare's own
 		};
 		// Its images' views: 0, this pair's and 1, the one's before. The tiles with interface
 		struct HudImages
 		{
 			VkDescriptorImageInfo masks[2]{}, tiles{}, wides[2]{}, layers[2]{}, ways[2]{}, scenes{};
-			VkDescriptorBufferInfo lists{};
-			// By the game's frames without interface (0, the older one) in place of all of those but the lists, and the tiles where they differ
+			VkDescriptorBufferInfo lists{}, bareLists{};
+			// The real frames without interface (0, the older one), and the tiles where they differ from the shown ones: the game's, in place of all
+			// of those with byBare or only to be looked at, and the ones made here. written: these as whole numbers
+			struct Frames { VkDescriptorImageInfo bare[2]{}, tiles[2]{}, smalls[2]{}; } game, made;
+			VkDescriptorImageInfo written[2]{};
 			bool byBare = false;
-			VkDescriptorImageInfo bare[2]{}, bareTiles[2]{}, smalls[2]{}, sways[2]{}; // sways: how far each tile's went, and what for
+			VkDescriptorImageInfo sways[2]{}; // how far each tile's went, and what for
 			VkBuffer counts = VK_NULL_HANDLE; // HudPasses'
 			VkBufferCopy counted{};
 		};

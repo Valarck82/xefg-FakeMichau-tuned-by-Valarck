@@ -34,11 +34,10 @@ void main()
         const uint had = lists[stampAt(clamp(ivec2(tile) + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(tilesOf()) - 1))];
         if ((had & 255u) == (pc.flowLast.w & 255u)) any |= had;
     }
-    // Nothing moves behind the interface here: all that is known of it stays. In both images, so that then there's nothing to do
+    // Nothing moves behind the interface here: all that is known of it stays
     if ((any & (Seen | Held)) == Held && pc.flowLast.w > 255u)
     {
-        if (last.y > 0.95) addTile(TrialTiles, tile, Hold);
-        else imageStore(way, ivec2(tile), vec4(last, 0.0, 0.0));
+        addTile(TrialTiles, tile, Hold);
         return;
     }
     if (max(near.x, near.y) >= 0.02 || last.y >= 0.1)
