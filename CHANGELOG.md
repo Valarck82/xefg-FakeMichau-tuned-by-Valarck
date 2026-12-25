@@ -9,9 +9,8 @@ Based on FakeMichau's Build 26, with changes from Build 28.
 
 Changes since v16.1:
 
-- **Cleaner UI** no longer takes for UI a character, a car or a weapon that stays in its place on the screen while the camera turns, in games
-  that don't give an image without UI through nvngx.
-- **Cleaner UI** no longer leaves light and dark squares beside the UI in very fast turns in those games.
+- **Cleaner UI**'s fallback (games with no HUDless from nvngx or working HUDFix) no longer leaves a halo around the character, or blocks
+  next to the UI on very fast camera turns.
 
 ## Build 28+vlck v16.1 (build 93)
 

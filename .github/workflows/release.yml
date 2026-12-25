@@ -1,5 +1,6 @@
 # Publishes the draft release that build.yml made from this same source in testing, with CHANGELOG.md's first entry as its
-# notes. It doesn't build anything: the zip that was tested is the one that comes out
+# notes. It doesn't build anything: the zip that was tested is the one that comes out. If that version is out already, only its notes are
+# written again
 name: Release
 
 on:
@@ -27,7 +28,17 @@ jobs:
           source .github/version.sh
           releases=repos/$GITHUB_REPOSITORY/releases
           gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" > found.json
-          if [[ $(jq -r 'select(.draft | not) | .tag_name' found.json) ]]; then echo "$tag is already published"; exit 0; fi
+          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
+
+          # Already out: its notes are the only thing that changes, but for their last line, which is the build's
+          published=$(jq -r 'select(.draft | not) | .id' found.json)
+          if [[ $published ]]; then
+            last=$(jq -r 'select(.draft | not) | .body' found.json | tr -d '\r' | grep '· GPLv3$' | tail -1)
+            [[ $last == "$title · "* ]] || { echo "::error::The notes of $tag don't end with its build"; exit 1; }
+            printf '\n%s\n' "$last" >> notes.md
+            gh api -X PATCH "$releases/$published" -F body=@notes.md -f make_latest=true --jq .html_url
+            exit 0
+          fi
 
           drafts=$(jq -s length found.json)
           [[ $drafts == 1 ]] || { echo "::error::$drafts drafts of $tag, there must be one"; exit 1; }
@@ -38,7 +49,6 @@ jobs:
           echo "$name $digest, built from $commit"
 
           date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d "$commit")
-          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
           printf '\n%s · build %s · %s · %s · GPLv3\n' "$title" "$build" "$date" "${commit::7}" >> notes.md
           gh api -X PATCH "$releases/$id" -f name="$title (${commit::7})" -F body=@notes.md -f target_commitish="$GITHUB_SHA" \
             -F draft=false -f make_latest=true --jq .html_url
