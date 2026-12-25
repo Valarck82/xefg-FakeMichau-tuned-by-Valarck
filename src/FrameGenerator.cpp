@@ -3,6 +3,7 @@
 #include "RealVendor.h"
 #include "WaveMatrix.h"
 #include "D3D12OnVk.h"
+#include "TunedColors.h"
 #include "TunedMap.h"
 #include "Log.h"
 #include "NetworkPort.h"
@@ -15,19 +16,27 @@
 #include "shaders/HdrConvert.h"
 #include "shaders/tuned/TunedScaledInputs.h"
 #include "shaders/tuned/TunedCopyReal.h"
+#include "shaders/tuned/TunedMatchHudless.h"
+#include "shaders/tuned/TunedTakeHudless.h"
 
 #include <DirectXMath.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <format>
 #include <map>
 #include <mutex>
+#include <new>
 #include <numbers>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -44,6 +53,13 @@ constexpr auto XeFGInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 // XeFG's model override is one for the process, and the model tables XeFGModel16 adds to are read while a context is
 // created: one creation at a time
 static std::mutex creation;
+
+#include "TunedMatch.inl"
+
+FrameGenerator::Context::Context()
+{
+	Plugin::hudlessColors = Plugin::HudlessColors::Own; // its first images are the game's
+}
 
 FrameGenerator::Context::~Context()
 {
@@ -1595,7 +1611,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	// Only a whole one of the back buffer's size: Cleaner UI's kernels take both at the same pixels
-	frame.bareValid = false;
+	frame.bareValid = frame.matchedValid = false;
 	if (!wantsBare && frame.bare)
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.bare)));
 	bool takesBare = false;
@@ -1623,6 +1639,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	copies.Flush();
 	if (takesBare && Hdr16())
 		frame.bareValid = CaptureColor(cmdList, bare, InputState, {}, frame.bare, frame.exactHudless, false);
+	if (frame.bareValid && captured)
+		frame.matchedValid = MatchHudless(cmdList, frame);
+	if (!frame.matchedValid && frame.matched)
+		KeepForGpu(frame.matched);
 
 	if (hudless)
 		data.hudlessColor = Subrect(params, "HUDLess", hudless);
@@ -1747,8 +1767,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// Cleaner UI: the two real frames without interface, or neither
 	ID3D12Resource* bare[2]{};
 	bool waitsBare = false;
-	if (const auto &older = context->frames[context->previous], &newer = context->frames[context->current]; older.bareValid && newer.bareValid)
-		bare[0] = older.bare.Get(), bare[1] = newer.bare.Get(), context->bareWaits = 0;
+	if (const auto &older = context->frames[context->previous], &newer = context->frames[context->current];
+		older.bareValid && newer.bareValid && older.matchedValid == newer.matchedValid)
+	{
+		const bool matched = newer.matchedValid;
+		bare[0] = (matched ? older.matched : older.bare).Get(), bare[1] = (matched ? newer.matched : newer.bare).Get(), context->bareWaits = 0;
+		// From here on Cleaner UI's look at it is about this one (BareWatch), until it refuses it
+		auto asked = Plugin::HudlessColors::Asked, own = Plugin::HudlessColors::Own;
+		if (matched && !Plugin::hudlessColors.compare_exchange_strong(asked, Plugin::HudlessColors::Matched))
+			Plugin::hudlessColors.compare_exchange_strong(own, Plugin::HudlessColors::Matched);
+	}
 	else if (older.bareValid || newer.bareValid)
 	{
 		// Only one: it was turned on just now, or the game left a frame out. Nothing is cleaned for a pair or two, which finding the interface

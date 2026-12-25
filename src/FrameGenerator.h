@@ -67,6 +67,9 @@ private:
 		// The HUDless color for Cleaner UI, while XeFG interpolates the UI and so doesn't get it. The texture stays when a real frame has none
 		ComPtr<ID3D12Resource> bare;
 		bool bareValid = false;
+		// The same with the shown image's colors, where something changes them after it (MatchHudless), which is used in its place
+		ComPtr<ID3D12Resource> matched;
+		bool matchedValid = false;
 		// The game's own 16-bit HDR colors where the two above are HDR10 ones, only where they're needed (CaptureColor)
 		ComPtr<ID3D12Resource> exactBackbuffer;
 		ComPtr<ID3D12Resource> exactHudless;
@@ -75,6 +78,8 @@ private:
 		bool halved = false;    // depth and mvecs are reduced ones CaptureHalf wrote (Reduce)
 		bool padSplat = false;  // XeFG's motion vector splat is recorded as the dll's padded one
 	};
+
+	struct HudlessColors; // TunedMatch.inl
 
 	struct Context
 	{
@@ -106,6 +111,9 @@ private:
 		// The last pair with the image without interface of only one of its frames, and how many in a row there have been
 		uint64_t bareWaitPair = 0;
 		uint32_t bareWaits = 0;
+		std::unique_ptr<HudlessColors> colors; // only once they've been asked for
+
+		Context();
 
 		// XMX networks only: their constants' way to the GPU
 		std::unique_ptr<XmxUploads::Context> uploads;
@@ -155,6 +163,9 @@ private:
 	bool CaptureColor(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState,
 		xefgd_2d_t base, ComPtr<ID3D12Resource>& copy, ComPtr<ID3D12Resource>& exact, bool keepExact);
 	bool WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated);
+	bool MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& frame);
+	void RecordHudless(ID3D12GraphicsCommandList* cmdList, Pass& pass, const Frame& frame, ID3D12Resource* map, ID3D12Resource* target,
+		std::span<const uint32_t> constants, uint32_t x, uint32_t y);
 	bool CopyRealPair(ID3D12GraphicsCommandList* list, ID3D12Resource* src, Frame& frame, ID3D12Resource* real);
 	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, uint32_t frameCount,
 		bool besideLastSet, bool cooperative, bool batch, ID3D12Resource* real);
@@ -180,6 +191,7 @@ private:
 	Pass hdrPass{ 128 };
 	Pass copyPass{ 16 };
 	Pass scaledPass{ 16 }; // the 80 % one
+	Pass takePass{ 4 }, matchPass{ 16 }; // the HUDless image's colors (TunedMatch.inl)
 	GpuTimer timer;
 	std::shared_ptr<GpuProgress> progress = std::make_shared<GpuProgress>();
 	bool createFailed = false; // retried when the settings change

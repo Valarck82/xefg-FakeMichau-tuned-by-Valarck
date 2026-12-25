@@ -29,6 +29,10 @@ struct NativeKernel
 };
 constexpr uint8_t NativeWrite = 128;
 #include "TunedOpticalDxil.h"
+#include "TunedCopyReal.h"
+#include "TunedMatchHudless.h"
+#include "TunedScaledInputs.h"
+#include "TunedTakeHudless.h"
 
 int main()
 {
@@ -74,6 +78,10 @@ int main()
 		if (NativeKernels[i]->wave32.data && highest >= 0x66 && waves.WaveLaneCountMin <= 32 && waves.WaveLaneCountMax >= 32)
 			check(NativeNames[i], " (waves of 32)", NativeKernels[i]->wave32);
 	}
+	check("CopyReal", "", { TunedCopyReal, sizeof(TunedCopyReal) });
+	check("MatchHudless", "", { TunedMatchHudless, sizeof(TunedMatchHudless) });
+	check("ScaledInputs", "", { TunedScaledInputs, sizeof(TunedScaledInputs) });
+	check("TakeHudless", "", { TunedTakeHudless, sizeof(TunedTakeHudless) });
 	printf("%d created, %d failed\n", checked - failed, failed);
 	return failed;
 }

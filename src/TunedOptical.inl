@@ -424,7 +424,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		if (std::exchange(pso.watchedPair, device->uiPair) != device->uiPair)
 		{
 			const auto* counts = reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped);
-			if (pso.bareWatch.Pair(counts, tilesX * tilesY))
+			if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched))
 				Plugin::CleanUiImage(pso.bareWatch);
 		}
 		images.byBare = pso.bareWatch.use;
@@ -846,6 +846,11 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			for (uint32_t i = 0; i < 3 && images.byBare; ++i)
 			{
 				n = 0;
+				if (i == 0)
+				{
+					addImage(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[0]);
+					addImage(28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[1]);
+				}
 				if (i == 1)
 				{
 					addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.bare[0]);

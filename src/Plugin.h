@@ -182,6 +182,13 @@ namespace Plugin
 	inline std::atomic<int32_t> hudlessShare = -1;
 	inline std::atomic_bool hudlessOther = false; // and that is as in another frame
 	inline std::atomic_bool hudlessLacks = false; // or it goes along with the scene, which it lacks a part of
+	// Whether the HUDless image has the shown one's colors. Own: as the game gives it. Asked: it differs as if something changed them
+	// afterwards, which FrameGenerator learns then. Matched: it's given with that change (TunedMatch.inl). Refused: it isn't right with it either
+	enum class HudlessColors { Own, Asked, Matched, Refused };
+	inline std::atomic<HudlessColors> hudlessColors = HudlessColors::Own;
+	inline std::atomic_bool hudlessUnmatched = false; // it was tried, and it isn't right either
+	// The mods in the game that may be why the image isn't right, or none, for the tab
+	std::string HudlessMods();
 	// The game's device is vkd3d-proton's and Options::vkd3dVulkan decides where XeFG runs
 	inline std::atomic_bool vkd3dVulkanAvailable = false;
 	// and its Vulkan device runs the CUDA kernels, which XeFG moves there for while they are the pick or Auto's

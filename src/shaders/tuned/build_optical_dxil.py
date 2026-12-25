@@ -55,7 +55,7 @@ kernels = {
     "HudTiles": ("TunedHudTiles", (), (), 48, [11, 15, 27, 32]),
     "HudTilesBare": ("TunedHudTiles", ("BARE",), (), 48, [8, 9, 13, 15, 27, 28, 32]),
     "HudBare": ("TunedHudBare", (), (), 48, [3, 4, 11, 14, 16, 32]),
-    "SwayCoarse": ("TunedHudSway", ("COARSE",), (), 48, [8, 9, 14, 32]),
+    "SwayCoarse": ("TunedHudSway", ("COARSE",), (), 48, [8, 9, 14, 27, 28, 32]),
     "SwayFine": ("TunedHudSway", ("FINE",), (), 48, [3, 4, 8, 9, 13, 14, 15, 32]),
     "SwaySpread": ("TunedHudSway", ("SPREAD",), (), 48, [13, 14, 15, 32]),
     "HudGrow": ("TunedHudGrow", (), (), 48, [8, 11, 13, 14, 15, 32]),

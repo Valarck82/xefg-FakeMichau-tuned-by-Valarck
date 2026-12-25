@@ -31,8 +31,8 @@ constexpr uint32_t NativeMapsAt = 0, NativeCompositionAt = 2, NativeMaskAt = 16,
 constexpr uint32_t NativeSets = 4; // of them in a heap: new images take the next one, the GPU may still be using the ones before
 // And after all of those, the ones of Cleaner UI by the game's image without interface: that image is another one with each pair of real
 // frames, so each takes the next set, which no pair that the GPU still has to run is using
-constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 16, NativeBareSpreadAt = 24,
-	NativeBareTilesAt = 28, NativeBareDescriptors = 35, NativeBareSets = 8;
+constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 18, NativeBareSpreadAt = 26,
+	NativeBareTilesAt = 30, NativeBareDescriptors = 37, NativeBareSets = 8;
 constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
@@ -440,7 +440,7 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
 	WriteNativeViews(native, native.BareAt(NativeBareFindAt), NativeHudBare, { { 3, &older }, { 4, &newer }, { 11, &tiles[o] },
 		{ 14, &tiles[i] }, { 16, &smalls[i] }, { 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareCoarseAt), NativeSwayCoarse, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 14, &sways[0] },
-		{ 32, lists } });
+		{ 27, &maps[0] }, { 28, &maps[1] }, { 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareFineAt), NativeSwayFine, { { 3, &older }, { 4, &newer }, { 8, &smalls[o] },
 		{ 9, &smalls[i] }, { 13, &sways[0] }, { 14, &sways[1] }, { 15, &tiles[i] }, { 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareSpreadAt), NativeSwaySpread, { { 13, &sways[1] }, { 14, &sways[0] }, { 15, &tiles[i] },
@@ -685,7 +685,7 @@ bool RecordNativeStem(Recording& r)
 		auto& watch = native->bareWatch;
 		if (std::exchange(native->watchedPair, r.uiPair) != r.uiPair && native->bareCounted)
 		{
-			if (watch.Pair(native->bareCounted, native->tilesX * native->tilesY))
+			if (watch.Pair(native->bareCounted, native->tilesX * native->tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched))
 				Plugin::CleanUiImage(watch);
 		}
 		bare = watch.use, look = watch.look;

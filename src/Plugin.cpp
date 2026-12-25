@@ -9,7 +9,10 @@
 #include "XeFGModels.h"
 #include "optiscaler_plugin.h"
 
+#include <psapi.h>
+
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -28,6 +31,7 @@ namespace
 
 	std::mutex mutex;
 	Plugin::Status status;
+	std::string mods; // FindMods
 	ULONGLONG reportedAt = 0;
 
 	// No real frame for this long and frame generation is off
@@ -241,12 +245,15 @@ namespace
 	std::string CleanUiSource(int32_t active)
 	{
 		const std::string name = Plugin::HudlessName();
+		const bool matched = Plugin::hudlessColors == Plugin::HudlessColors::Matched;
 		if (active == 2)
-			return "Using " + name;
+			return "Using " + name + (matched ? ", with its colors adapted to the frame's" : "");
 		if (active == 3)
 			return "Checking " + name + ", move the camera";
 		if (!Plugin::hudlessProvided)
 			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
+		if (matched)
+			return "Checking " + name + " with its colors adapted, move the camera";
 		// OptiScaler's setting is how late HUDfix takes the image: too late, and the game has already drawn the UI
 		const bool hudFix = Plugin::hudlessFrom == Plugin::HudlessFrom::HudFix;
 		if (Plugin::hudlessLacks)
@@ -472,6 +479,8 @@ namespace
 				api->Text(active ? "Last generated frame: UI cleaned" : "Last generated frame: UI not cleaned, or pending");
 				if (active)
 					api->TextDisabled(CleanUiSource(active).c_str());
+				if (const auto mods = active ? Plugin::HudlessMods() : std::string(); !mods.empty())
+					api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, ("Maybe because of " + mods).c_str());
 			}
 		}
 
@@ -1008,16 +1017,70 @@ void Plugin::LeaveWarpsOff()
 	Log::Info("Optical warp in composition and Rewritten warp: off until they're turned on, they haven't been tried on an Intel GPU");
 }
 
+// The mods in the game that may change the frame after its HUDless image, which can come at any time: ReShade's add-ons, RenoDX is one, and
+// others for the log only. blames: the add-ons are for the tab too
+static void FindMods(bool blames)
+{
+	std::string addons, others;
+	HMODULE modules[1024]{};
+	DWORD bytes = 0;
+	if (blames && K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &bytes))
+	{
+		for (DWORD i = 0; i < (std::min)(bytes / DWORD(sizeof(HMODULE)), DWORD(std::size(modules))); i++)
+		{
+			wchar_t path[MAX_PATH]{};
+			if (const DWORD length = GetModuleFileNameW(modules[i], path, MAX_PATH); !length || length >= MAX_PATH)
+				continue;
+			const auto file = std::filesystem::path(path).filename().wstring();
+			std::string name;
+			for (const wchar_t c : file)
+				name += c < 128 ? char(c) : '?';
+			std::string lower = name;
+			std::ranges::transform(lower, lower.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; });
+			if (lower.ends_with(".addon64") || lower.ends_with(".addon"))
+				addons += (addons.empty() ? "" : ", ") + name.substr(0, name.rfind('.'));
+			else if (lower.ends_with(".asi") || lower.starts_with("reshade"))
+				others += (others.empty() ? "" : ", ") + name;
+		}
+	}
+	static std::string logged;
+	if (const auto found = addons + "|" + others; blames && found != logged)
+	{
+		logged = found;
+		if (found.size() > 1)
+			Log::Info("Cleaner UI: mods in the game that may be why, ReShade's add-ons: {}. Others: {}", addons.empty() ? "none" : addons,
+				others.empty() ? "none" : others);
+	}
+	std::scoped_lock lock(mutex);
+	mods = std::move(addons);
+}
+
 void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 {
 	hudlessShare = int32_t(watch.share);
 	hudlessOther = !watch.use && (watch.late > 50 || watch.early > 50);
 	hudlessLacks = watch.lacks;
-	static uint32_t times = 0;
-	if (++times > 20)
+	using Colors = HudlessColors;
+	static uint32_t refusals = 0, times = 0; // in a row, and lines
+	refusals = watch.refused ? refusals + 1 : 0;
+	// With colors that aren't the frame's, they may be learnt. With them and no UI to be seen for a while, the image may have it in it
+	if (watch.refused && (watch.matched ? watch.share || refusals >= 8 : watch.differs))
+		hudlessColors = watch.matched ? Colors::Refused : Colors::Asked;
+	else if (auto asked = Colors::Asked; watch.use && !watch.matched) // it's right as it is, after a loading screen
+		hudlessColors.compare_exchange_strong(asked, Colors::Own);
+	if (watch.use)
+		hudlessUnmatched = false;
+	if (refusals && std::has_single_bit(refusals))
+		FindMods(!watch.lacks && watch.share && refusals >= 4);
+	else if (watch.use)
+		FindMods(false);
+	if ((refusals && !std::has_single_bit(refusals)) || ++times > 40) // each one at first, then less and less often
 		return;
+	if (refusals > 1)
+		Log::Info("Cleaner UI: {} was checked again, {} times in a row now", HudlessName(), refusals);
 	if (watch.use && watch.known)
-		Log::Info("Cleaner UI: using {}, which differs from the frame in {} % of what moves", HudlessName(), watch.share);
+		Log::Info("Cleaner UI: using {}{}, which differs from the frame in {} % of what moves", HudlessName(),
+			watch.matched ? " with its colors adapted" : "", watch.share);
 	else if (watch.lacks)
 		Log::Info("Cleaner UI: {} lacks a part of the scene: it differs from the frame in {} % of what moves, and in {} % that goes along with "
 			"the camera, more than markers would be. Using UI detection from now on", HudlessName(), watch.share, watch.with);
@@ -1025,9 +1088,16 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 		Log::Info("Cleaner UI: {} is as the frame where something moves: it has the UI in it, or there's no UI now. Using UI detection, and "
 			"it's checked again in a while", HudlessName());
 	else if (!watch.use)
-		Log::Info("Cleaner UI: {} looks wrong, it differs from the frame in {} % of what moves, more than the UI would be, and of that {} % is "
-			"as in the frame before and {} % as in the one after. Using UI detection, and it's checked again in a while", HudlessName(),
-			watch.share, watch.late, watch.early);
+		Log::Info("Cleaner UI: {}{} looks wrong, it differs from the frame in {} % of what moves, more than the UI would be, and of that {} % is "
+			"as in the frame before and {} % as in the one after{}. Using UI detection, and it's checked again in a while", HudlessName(),
+			watch.matched ? " with its colors adapted" : "", watch.share, watch.late, watch.early,
+			watch.with ? std::format(". {} % goes along with the camera", watch.with) : "");
+}
+
+std::string Plugin::HudlessMods()
+{
+	std::scoped_lock lock(mutex);
+	return hudlessUnmatched ? mods : std::string();
 }
 
 void Plugin::CleanUiRuns(int32_t active)

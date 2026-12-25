@@ -3,6 +3,16 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 26+vlck v14 (build 90)
+
+Changes since v13:
+
+- **Cleaner UI** learns the color changes that mods such as RenoDX make after the game gives its image without UI, to go on using that
+  image. When it still doesn't match, the menu says so and names the ReShade add-ons that are loaded.
+- **Cleaner UI** goes back to the game's image within seconds after a loading screen or a menu.
+- **Cleaner UI**: texts placed in the world stay whole while the camera turns, and a crosshair under them no longer goes along with
+  them.
+
 ## Build 26+vlck v13 (build 89)
 
 Changes since v12:
