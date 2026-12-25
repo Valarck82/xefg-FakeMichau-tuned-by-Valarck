@@ -11,6 +11,8 @@ Changes since v15:
 
 - **Cleaner UI** cleans more in games that don't give an image without UI, above all icons and translucent panels. It now makes that image
   itself, from what it has learnt of the UI in the frames before.
+- With mods that change the colors, such as RenoDX, **Cleaner UI** goes back sooner to the game's image without UI after a menu or a
+  loading screen.
 - **Rewritten warp**, **Optical warp in composition** and **Cleaner UI** no longer stay off on DX12 until the game is started again when
   you change to another frame generation in OptiScaler and come back.
 - **Sharper motion** no longer leaves specks on the UI's letters, lights and edges where it runs in a pass of its own. From FakeMichau's

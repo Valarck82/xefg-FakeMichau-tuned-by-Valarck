@@ -833,8 +833,8 @@ bool RecordNativeStem(Recording& r)
 	}
 	if (hud)
 	{
-		auto& small = bare ? n.smalls[n.bareCurrent ^ 1] : n.madeSmalls[o];
-		NativeAccess(r.list, { &lists }, { &n.sways[0], &small });
+		auto& smallNow = bare ? n.smalls[n.bareCurrent ^ 1] : n.madeSmalls[o];
+		NativeAccess(r.list, { &lists }, { &n.sways[0], &smallNow });
 		RecordNative(r.list, n, NativeHudTilesBare, pass, sources, bare ? n.BareAt(NativeBareTilesAt) : NativeTilesAt + 7 * i,
 			TunedMap::Groups(tilesX, 8), TunedMap::Groups(tilesY, 8), "own UI tiles");
 		NativeAccess(r.list, {}, { &lists });

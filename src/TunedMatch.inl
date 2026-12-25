@@ -9,6 +9,7 @@ struct FrameGenerator::HudlessColors
 	static constexpr uint32_t Pixels = 3600, Latency = 8; // of a frame, more or less, and real frames until the CPU reads them
 	static constexpr uint32_t First = 5, Kept = 8, Every = 32; // frames that it learns from, at first and later on, and real frames between two
 	static constexpr uint32_t Again = 128; // real frames until it's tried again, twice as many each time
+	static constexpr uint32_t Long = 1024; // real frames of a map in use that make it a good one
 
 	// What a thread learns, which may outlive the context
 	struct Job
@@ -18,8 +19,8 @@ struct FrameGenerator::HudlessColors
 		std::atomic_bool done = false;
 	};
 
-	uint64_t frame = 0, next = 0, due = 0, tryAt = 0; // real frames. due: when what was taken last can be read, 0 if nothing was
-	uint32_t failures = 0, worse = 0;
+	uint64_t frame = 0, next = 0, due = 0, tryAt = 0, since = 0; // real frames. due: when what was taken last can be read, 0 if nothing was
+	uint32_t failures = 0, unseen = 0, worse = 0; // unseen: times that it was learnt, but no interface was over it
 	bool learning = false, matching = false, grown = false;
 	std::deque<std::vector<TunedColors::Sample>> frames;
 	std::shared_ptr<Job> job;
@@ -27,13 +28,18 @@ struct FrameGenerator::HudlessColors
 	ComPtr<ID3D12Resource> taken, back, words; // the pixels, for the CPU, and the map for the kernel
 	uint32_t count[2]{}, step = 1;
 
-	void Stop(bool failed)
+	// again: it's still needed, and tried again by its own clock, in Again << later real frames. later: by default less and less often, but not
+	// if there was nothing to learn from, as in a menu or a loading screen, which takes little to find out, nor if the last map was right for
+	// long: that's what it may be now
+	void Stop(bool again, int32_t later = -1)
 	{
+		if (matching && frame - since >= Long)
+			failures = unseen = 0;
 		learning = matching = grown = false;
 		job.reset(), frames.clear();
-		if (failed)
-			tryAt = frame + (uint64_t(Again) << (std::min)(failures++, 3u)), Plugin::hudlessUnmatched = true;
-		Plugin::hudlessColors = Plugin::HudlessColors::Own;
+		if (again)
+			tryAt = frame + (uint64_t(Again) << (later >= 0 ? later : (std::min)(int32_t(failures++), 3))), Plugin::hudlessUnmatched = true;
+		Plugin::hudlessColors = again ? Plugin::HudlessColors::Asked : Plugin::HudlessColors::Own;
 	}
 
 	void Learn()
@@ -207,21 +213,21 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 	{
 		const auto job = std::exchange(c.job, nullptr);
 		const auto& map = job->map;
-		static uint32_t times = 0;
-		const bool tells = c.learning && ++times <= 20;
+		static uint32_t learnt = 0, missed = 0;
+		const bool tells = c.learning && (map.Known() ? ++learnt <= 20 : std::has_single_bit(++missed)); // a menu may miss for minutes
 		if (c.learning && (!map.Known() || map.Plain()))
 		{
 			if (tells)
 				Log::Info("Cleaner UI: {}, {:.0f} % of the pixels ({} shades enough)", map.Known() ? "the HUDless image's colors are the frame's now" :
 					"the HUDless image isn't the frame with other colors", map.fits * 100.0f, map.varied ? "with" : "without");
-			c.Stop(!map.Known());
+			c.Stop(!map.Known(), map.varied ? -1 : 0);
 			return false;
 		}
 		if (c.learning && !map.over && map.Known())
 		{
 			if (tells)
 				Log::Info("Cleaner UI: the HUDless image's colors are learnt, but no interface is seen over it. It's looked at again later");
-			c.Stop(false), c.tryAt = c.frame + HudlessColors::Again;
+			c.Stop(true, (std::min)(int32_t(c.unseen++ / 4), 3));
 			return false;
 		}
 		if (map.Known())
@@ -243,7 +249,8 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 				Log::Info("Cleaner UI: something changes the colors after the HUDless image, by {:.1f} % in the mean. Learnt from {} pixels, {:.0f} % of them "
 					"are as expected within {:.1f} %, and {:.0f} % of the detail around", map.moves * 100.0f, job->samples.size(), map.fits * 100.0f,
 					map.slack * 100.0f, map.slackAround * 100.0f);
-			c.learning = false, c.matching = true;
+			if (c.learning)
+				c.learning = false, c.matching = true, c.since = c.frame;
 		}
 	}
 
