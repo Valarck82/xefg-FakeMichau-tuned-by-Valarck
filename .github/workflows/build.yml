@@ -72,4 +72,4 @@ jobs:
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
           done
           gh release create "$tag" "$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "$title (${GITHUB_SHA::7})" --notes "Build $build, not published yet"
+            --title "$title" --notes "Build $build (${GITHUB_SHA::7}), not published yet"

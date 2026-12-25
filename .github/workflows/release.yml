@@ -50,5 +50,5 @@ jobs:
 
           date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d "$commit")
           printf '\n%s · build %s · %s · %s · GPLv3\n' "$title" "$build" "$date" "${commit::7}" >> notes.md
-          gh api -X PATCH "$releases/$id" -f name="$title (${commit::7})" -F body=@notes.md -f target_commitish="$GITHUB_SHA" \
+          gh api -X PATCH "$releases/$id" -f name="$title" -F body=@notes.md -f target_commitish="$GITHUB_SHA" \
             -F draft=false -f make_latest=true --jq .html_url
