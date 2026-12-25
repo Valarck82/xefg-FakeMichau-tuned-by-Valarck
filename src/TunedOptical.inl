@@ -410,7 +410,7 @@ bool CommandList::PrepareHud(HudImages& images)
 			create(image, 4, DXGI_FORMAT_R8_UNORM);
 		for (auto*& image : pso.hudSways)
 			create(image, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
-		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Counts * 4));
+		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Bytes(tilesX, tilesY)));
 		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4, D3D12_HEAP_TYPE_READBACK));
 		pso.hudPair = pso.barePair = 0; // nothing in them yet
 		return ready();

@@ -246,9 +246,11 @@ namespace
 		if (active == 3)
 			return "Checking " + name + ", move the camera";
 		if (!Plugin::hudlessProvided)
-			return "No HUDless, using UI detection";
+			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
 		// OptiScaler's setting is how late HUDfix takes the image: too late, and the game has already drawn the UI
 		const bool hudFix = Plugin::hudlessFrom == Plugin::HudlessFrom::HudFix;
+		if (Plugin::hudlessLacks)
+			return name + " lacks a part of the scene, using UI detection" + (hudFix ? ". Try a higher HUDFix Limit" : "");
 		if (Plugin::hudlessShare == 0)
 			return name + " has the UI in it, using UI detection" + (hudFix ? ". Try a lower HUDFix Limit" : "");
 		if (Plugin::hudlessOther)
@@ -501,8 +503,7 @@ namespace
 			return;
 		}
 
-		api->Section("Speed-ups (may reduce image quality)");
-		api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "Possible image quality loss, use at your own risk");
+		api->Section("Speed-ups");
 
 		// Defaults: every speed-up off, what the original dlssg-to-xefg does. Recommended: only what preserves
 		// the image, with everything of this section off
@@ -591,7 +592,7 @@ namespace
 		api->SameLine();
 		// The most saving of each option. The camera turn guard stays at its default: without it
 		// reuses of 1 of every 6 doubled characters in fast turns
-		if (api->Button("Apply maximum savings"))
+		if (api->Button("Apply maximum savings (lossy)"))
 		{
 			setInt("DeepReuse", Plugin::options.deepReuse, 6);
 			setInt("CoarseReuse", Plugin::options.coarseReuse, 6);
@@ -610,7 +611,8 @@ namespace
 			setSkipWaits(true);
 			setColumnSplat(true);
 		}
-		api->ItemTooltip("Reuses 1 of every 6 (staggered), U-Net 1/2, Direct output, Optimize MFG copies, reduced MVs\n"
+		api->ItemTooltip("Lossy: it reduces image quality.\n"
+						 "Reuses 1 of every 6 (staggered), U-Net 1/2, Direct output, Optimize MFG copies, reduced MVs\n"
 						 "and depth, optical warp in composition, rewritten warp, faster networks, skip unneeded waits,\n"
 						 "and faster splat. The most speed, and the most risk of soft edges and ghosting on moving things.");
 		api->SameLine();
@@ -639,6 +641,35 @@ namespace
 			api->SetBool(self, "CleanUi", false);
 		}
 		api->ItemTooltip("Everything as the original dlssg-to-xefg: every speed-up off.");
+
+		// The options that this driver leaves without shaders aren't there (NetworkPort::OwnPassesFailed), which is said instead of keeping quiet
+		std::string missing;
+		for (const auto& [failed, name] : { std::pair{ &offers.warpsFailed, "Optical warp in composition, Rewritten warp" },
+			std::pair{ &offers.splatFailed, "Faster splat" }, std::pair{ &offers.cleanUiFailed, "Cleaner UI" },
+			std::pair{ &offers.sharperFailed, "both warps with Sharper motion on" },
+			std::pair{ &offers.sharperHudlessFailed, "both warps with Sharper motion on and UI interpolation off" },
+			std::pair{ &offers.plainFailed, "both warps with Sharper motion off" },
+			std::pair{ &offers.plainHudlessFailed, "both warps with Sharper motion and UI interpolation off" },
+			std::pair{ &offers.sharpPassFailed, "Sharper motion without Optical warp in composition" },
+			std::pair{ &offers.networksFailed, "Faster networks" }, std::pair{ &offers.portFailed, "the Variant's kernels" } })
+			if (*failed)
+				missing += (missing.empty() ? "" : ", ") + std::string(name);
+		if (!missing.empty())
+			api->Text(("Not available, their shaders can't be created here (more in the log):\n" + missing).c_str());
+
+		// OptiScaler gives plugins nothing that folds. Hidden, every option stays as it is
+		bool advanced = Plugin::options.advanced;
+		if (api->Checkbox("Advanced", &advanced))
+		{
+			Plugin::options.advanced = advanced;
+			api->SetBool(self, "Advanced", advanced);
+		}
+		api->ItemTooltip("Shows every speed-up on its own. The ones that are on stay on while they're hidden.");
+		if (!advanced)
+			return;
+
+		api->Section("Speed-ups (may reduce image quality)");
+		api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "Possible image quality loss, use at your own risk");
 
 		// What this device or mode has no use for isn't shown (Plugin::Offers). The buttons above set those too: they do nothing meanwhile
 		const auto every = [](const char* label, const char* key, std::atomic<int32_t>& option, const char* tooltip)
@@ -776,21 +807,6 @@ namespace
 					: "Last warp: XeFG's or pending");
 			}
 		}
-
-		// The options that this driver leaves without shaders aren't there (NetworkPort::OwnPassesFailed), which is said instead of keeping quiet
-		std::string missing;
-		for (const auto& [failed, name] : { std::pair{ &offers.warpsFailed, "Optical warp in composition, Rewritten warp" },
-			std::pair{ &offers.splatFailed, "Faster splat" }, std::pair{ &offers.cleanUiFailed, "Cleaner UI" },
-			std::pair{ &offers.sharperFailed, "both warps with Sharper motion on" },
-			std::pair{ &offers.sharperHudlessFailed, "both warps with Sharper motion on and UI interpolation off" },
-			std::pair{ &offers.plainFailed, "both warps with Sharper motion off" },
-			std::pair{ &offers.plainHudlessFailed, "both warps with Sharper motion and UI interpolation off" },
-			std::pair{ &offers.sharpPassFailed, "Sharper motion without Optical warp in composition" },
-			std::pair{ &offers.networksFailed, "Faster networks" }, std::pair{ &offers.portFailed, "the Variant's kernels" } })
-			if (*failed)
-				missing += (missing.empty() ? "" : ", ") + std::string(name);
-		if (!missing.empty())
-			api->Text(("Not available, their shaders can't be created here (more in the log):\n" + missing).c_str());
 
 		if (offers.fastNetworks)
 		{
@@ -985,14 +1001,22 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 {
 	hudlessShare = int32_t(watch.share);
 	hudlessOther = !watch.use && (watch.late > 50 || watch.early > 50);
+	hudlessLacks = watch.lacks;
 	static uint32_t times = 0;
 	if (++times > 20)
 		return;
 	if (watch.use && watch.known)
 		Log::Info("Cleaner UI: using {}, which differs from the frame in {} % of what moves", HudlessName(), watch.share);
+	else if (watch.lacks)
+		Log::Info("Cleaner UI: {} lacks a part of the scene: it differs from the frame in {} % of what moves, and in {} % that goes along with "
+			"the camera, more than markers would be. Using UI detection from now on", HudlessName(), watch.share, watch.with);
+	else if (!watch.use && !watch.share)
+		Log::Info("Cleaner UI: {} is as the frame where something moves: it has the UI in it, or there's no UI now. Using UI detection, and "
+			"it's checked again in a while", HudlessName());
 	else if (!watch.use)
-		Log::Info("Cleaner UI: {} looks wrong, it differs from the frame in {} % of what moves, and of that {} % is as in the frame before "
-			"and {} % as in the one after. Using UI detection", HudlessName(), watch.share, watch.late, watch.early);
+		Log::Info("Cleaner UI: {} looks wrong, it differs from the frame in {} % of what moves, more than the UI would be, and of that {} % is "
+			"as in the frame before and {} % as in the one after. Using UI detection, and it's checked again in a while", HudlessName(),
+			watch.share, watch.late, watch.early);
 }
 
 void Plugin::CleanUiRuns(int32_t active)
@@ -1056,6 +1080,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.fastWarp = api->GetBool(self, "Rdna2Warp", false);
 	Plugin::options.fastNetworks = api->GetBool(self, "FastNetworks", false);
 	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", false);
+	Plugin::options.advanced = api->GetBool(self, "Advanced", false);
 	Plugin::options.columnSplat = api->GetBool(self, "ColumnSplat", false);
 	Plugin::options.cleanUi = api->GetBool(self, "CleanUi", false);
 	if (Plugin::options.cleanUi)

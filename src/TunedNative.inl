@@ -268,7 +268,7 @@ bool CreateNativeLists(Native& native, uint32_t tilesX, uint32_t tilesY)
 	}
 	if (native.lists.texture)
 		port.retired.push_back(std::move(native.lists.texture));
-	native.lists = { CreateBuffer(NativeCountsAt(tilesX, tilesY) + TunedMap::BareWatch::Counts * 4) };
+	native.lists = { CreateBuffer(NativeCountsAt(tilesX, tilesY) + TunedMap::BareWatch::Bytes(tilesX, tilesY)) };
 	if (!native.bareCounts)
 	{
 		void* mapped = nullptr;

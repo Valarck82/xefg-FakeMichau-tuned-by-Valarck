@@ -3,6 +3,18 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 26+vlck v13 (build 89)
+
+Changes since v12:
+
+- **Cleaner UI** no longer leaves squares in translucent panels, nor in those that blur what is behind them.
+- **Cleaner UI**: maps that turn, numbers that change, and UI that fades or that comes and goes at once are cleaner in the generated
+  frames.
+- **Cleaner UI** no longer drops the game's image without UI because of markers or names that float in the world.
+- The menu and the log say why the image without UI isn't used.
+- The two lists of speed-ups show in the menu with **Advanced** checked. What was on stays on while they're hidden.
+- **Apply maximum savings** is now called **Apply maximum savings (lossy)**.
+
 ## Build 26+vlck v12 (build 88)
 
 Changes since v11.6:

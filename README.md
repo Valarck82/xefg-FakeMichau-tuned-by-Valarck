@@ -11,6 +11,7 @@ does the hard part: all credit for it goes to its author. Please don't report pr
 ## What this fork adds
 
 Everything here is off by default. **Apply recommended** in the menu turns on the speed-ups that preserve image quality.
+Check **Advanced** there to see each one on its own.
 
 | Option | What it does |
 |---|---|
@@ -115,8 +116,9 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - The original's **Tweaks** switch is three separate options here:
   - **Share flow nets between fake frames** (on): faster at 3x and 4x, but on `18` objects that left the screen between the
     two real frames may show artifacts. Always on at 5x, 6x and in constant fps mode.
-  - **Reduced MVs and depth** (off, under *Speed-ups*): half the output resolution where the game upscales by less than 2x (up
-    to 1.9x), and 80 % of the game's from 2x on. Faster, but edges of moving things are a little less accurate.
+  - **Reduced MVs and depth** (off, under *Speed-ups* with **Advanced** checked): half the output resolution where the
+    game upscales by less than 2x (up to 1.9x), and 80 % of the game's from 2x on. Faster, but edges of moving things are a little
+    less accurate.
   - **Sharper motion** (off): keeps the detail of moving textures that XeFG blurs, most visible on roads in racing games.
     Slightly slower.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
@@ -125,10 +127,12 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   composition**, which it needs. The menu says below it how it finds the UI:
   - `Using HUDless from ...`: by the image without UI that the game gives. It gives the best result.
   - `Using HUDfix`: by the one that OptiScaler's **HUDFix** takes when **FG Input** is `OptiFG (Upscaler)`. If the menu says that
-    it has the UI in it, try a lower **Limit** next to HUDFix. If it says that it looks wrong, try another one. If it says that
-    it's another frame's, as happens in Pragmata, turn off OptiScaler's **Use Game's Reflex Markers**.
+    it has the UI in it, try a lower **Limit** next to HUDFix, or a higher one if it lacks a part of the scene. If it says
+    that it looks wrong, try another one. If it says that it's another frame's, as happens in Pragmata, turn off OptiScaler's
+    **Use Game's Reflex Markers**.
   - `Checking ..., move the camera`: it can only tell whether the image is good once something moves.
   - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own, as v11.7 did. It cleans less.
+    The menu and the log say why the image isn't used.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.
 
 ## Something's wrong?

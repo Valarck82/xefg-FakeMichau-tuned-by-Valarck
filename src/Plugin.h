@@ -117,6 +117,8 @@ namespace Plugin
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Ini key SkipWaits, off by default, in Apply recommended and maximum savings
 		std::atomic_bool skipWaits = false;
+		// The menu shows each speed-up, not only the buttons that set them. It's of the menu alone. Ini key Advanced
+		std::atomic_bool advanced = false;
 
 		// XeFG's motion vector splat for games with inverted depth, with half the writes (TunedSplat.inl): the same bytes for
 		// the motion map, the only one that reads it. With opticalCompose and fastWarp. Ini key ColumnSplat, off by default. Without
@@ -178,6 +180,7 @@ namespace Plugin
 	// Of what moves, how much differs from it, in %, the last time that it was looked at. -1: it wasn't yet
 	inline std::atomic<int32_t> hudlessShare = -1;
 	inline std::atomic_bool hudlessOther = false; // and that is as in another frame
+	inline std::atomic_bool hudlessLacks = false; // or it goes along with the scene, which it lacks a part of
 	// The game's device is vkd3d-proton's and Options::vkd3dVulkan decides where XeFG runs
 	inline std::atomic_bool vkd3dVulkanAvailable = false;
 	// and its Vulkan device runs the CUDA kernels, which XeFG moves there for while they are the pick or Auto's
