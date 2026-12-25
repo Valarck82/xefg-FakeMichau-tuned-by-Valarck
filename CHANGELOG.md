@@ -3,7 +3,7 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
-## Build 28+vlck v17 (build 94)
+## Build 28+vlck v17 (build 95)
 
 Based on FakeMichau's Build 26, with changes from Build 28.
 
@@ -11,6 +11,7 @@ Changes since v16.1:
 
 - **Cleaner UI** no longer takes for UI a character, a car or a weapon that stays in its place on the screen while the camera turns, in games
   that don't give an image without UI through nvngx.
+- **Cleaner UI** no longer leaves light and dark squares beside the UI in very fast turns in those games.
 
 ## Build 28+vlck v16.1 (build 93)
 

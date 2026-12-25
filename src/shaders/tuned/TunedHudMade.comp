@@ -179,7 +179,9 @@ void main()
     const ivec2 id = ivec2(tile * 16u + gl_LocalInvocationID.xy);
     const bool ever = pc.flowLast.w > 255u, out_ = any(greaterThanEqual(uvec2(id), pc.limit.xy));
     const vec4 last = ever ? texelFetch(other, id, 0) : vec4(0.0);
-    if (hold)
+    // Held too where the scene goes farther than the screen, and nothing tells what is interface: there, all of it has changed
+    const vec2 middle = moveAt(vec2(tile * 16u) + 8.0);
+    [[branch]] if (hold && dot(middle, middle) <= 4.0)
     {
         if (!out_) imageStore(made, id, uvec4(packed(last))); // nothing has changed there
         return;
