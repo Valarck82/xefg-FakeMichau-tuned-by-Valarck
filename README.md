@@ -135,6 +135,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   - `Checking ..., move the camera`: it can only tell whether the image is good once something moves.
   - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own and makes that image itself. It cleans less.
     The menu and the log say why the image isn't used, and name the ReShade add-ons that may be the cause.
+  - `nothing to clean`, `nothing is cleaned`: the game gives the image through nvngx, so Cleaner UI goes by nothing else. It has no UI over it
+    now, or isn't usable for the moment.
   - `with its colors adapted to the frame's`: a mod changes the colors after the game gives that image, and it has learnt the change.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.
 

@@ -1393,6 +1393,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const auto toPrevious = params.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr);
 	const bool own = toPrevious && toPrevious == params.GetOr<void*>("DLSSG.PrevClipToClip", nullptr);
 	Plugin::hudlessFrom = own || Plugin::optiInput != Plugin::HudlessFrom::OptiScaler ? Plugin::optiInput.load() : Plugin::HudlessFrom::Nvngx;
+	if (hudless)
+		Plugin::hudlessNvngx = Plugin::hudlessFrom == Plugin::HudlessFrom::Nvngx;
 	LogHudless(hudless);
 
 	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it

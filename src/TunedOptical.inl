@@ -428,15 +428,16 @@ bool CommandList::PrepareHud(HudImages& images)
 		if (images.sways[i] = view(pso.hudSways[i]); !images.sways[i].imageView)
 			return false;
 	const auto whole = [&](const Resource* image) { return image && image->image && image->desc.Width == width && image->desc.Height == height; };
+	const bool only = Plugin::hudlessNvngx; // by the game's image or not at all
 	if (pso.hudBare && whole(device->uiBare[0]) && whole(device->uiBare[1]))
 	{
 		if (std::exchange(pso.watchedPair, device->uiPair) != device->uiPair)
 		{
 			const auto* counts = reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped);
-			if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched))
+			if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only))
 				Plugin::CleanUiImage(pso.bareWatch);
 		}
-		images.byBare = pso.bareWatch.use;
+		images.byBare = pso.bareWatch.use || (only && pso.bareWatch.look);
 		if (images.byBare || pso.bareWatch.look)
 		{
 			const uint32_t current = pso.barePair == device->uiPair ? pso.bareCurrent : pso.bareCurrent ^ 1;
@@ -458,6 +459,8 @@ bool CommandList::PrepareHud(HudImages& images)
 			return true;
 		}
 	}
+	if (only)
+		return false;
 
 	if (!pso.hudLayers[0] || pso.hudLayers[0]->desc.Width != width || pso.hudLayers[0]->desc.Height != height)
 	{
@@ -1025,7 +1028,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	Plugin::options.sharpActive = sharp ? 2 : 0;
 	Plugin::options.opticalActive = true;
 	device->withoutOptical = 0;
-	Plugin::CleanUiRuns(!hud ? 0 : images.byBare ? (pipeline->bareWatch.known ? 2 : 3) : pipeline->hudRemembered); // without, all of the tiles are plain
+	Plugin::CleanUiRuns(!hud ? Plugin::CleanUiWaits() : images.byBare ? (pipeline->bareWatch.known ? 2 : 3) : pipeline->hudRemembered); // without, all of the tiles are plain
 	static std::atomic_bool logged = false;
 	if (!logged.exchange(true))
 		Log::Info("Optical warp in composition active, {}x{} {}", width, height, packed ? "8-bit" : "RGB10");

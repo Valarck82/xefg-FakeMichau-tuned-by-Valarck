@@ -3,6 +3,15 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 28+vlck v16.1 (build 93)
+
+Based on FakeMichau's Build 26, with changes from Build 28.
+
+Changes since v16:
+
+- **Cleaner UI** goes only by the image without UI that the game gives through nvngx, where there's one, and no longer looks for the UI on
+  its own there. It left ghosting around the character while the camera turned with no UI on the screen, also after an alt-tab.
+
 ## Build 28+vlck v16 (build 92)
 
 Based on FakeMichau's Build 26, with changes from Build 28.

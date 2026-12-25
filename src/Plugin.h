@@ -133,7 +133,7 @@ namespace Plugin
 		std::atomic_bool cleanUi = false;
 		// Last composition, not persisted. 1: the interface found in the two real frames, 2: by the game's HUDless image
 		// (shaders/tuned/TunedHudBare.comp), which it takes on its own wherever there's one that is of use, 3: by it, but nothing has moved yet
-		// to tell whether it's right
+		// to tell whether it's right, 4: by nothing, nvngx's image isn't of use now (hudlessNvngx)
 		std::atomic<int32_t> cleanUiActive = 0;
 	};
 
@@ -177,8 +177,12 @@ namespace Plugin
 	// The input that OptiScaler started with, by its settings
 	inline std::atomic<HudlessFrom> optiInput = HudlessFrom::OptiScaler;
 	const char* HudlessName();
+	// nvngx gives one, or did until a moment ago, as before XeFG's context was created again. Cleaner UI goes by it alone then: it never finds the
+	// UI on its own there
+	inline std::atomic_bool hudlessNvngx = false;
 	// Of what moves, how much differs from it, in %, the last time that it was looked at. -1: it wasn't yet
 	inline std::atomic<int32_t> hudlessShare = -1;
+	inline std::atomic_bool hudlessSame = false;  // none of it, so there's nothing to clean
 	inline std::atomic_bool hudlessOther = false; // and that is as in another frame
 	inline std::atomic_bool hudlessLacks = false; // or it goes along with the scene, which it lacks a part of
 	// Whether the HUDless image has the shown one's colors. Own: as the game gives it. Asked: it differs as if something changed them
@@ -246,4 +250,6 @@ namespace Plugin
 
 	// What Cleaner UI went by in a composition (Options::cleanUiActive), which the log tells whenever it changes for good
 	void CleanUiRuns(int32_t active);
+	// And what a composition that could go by it and didn't went by: 4, or 0 with Cleaner UI off
+	inline int32_t CleanUiWaits() { return options.cleanUi && hudlessNvngx ? 4 : 0; }
 } // namespace Plugin

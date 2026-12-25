@@ -247,7 +247,11 @@ namespace
 		if (active == 2)
 			return "Using " + name + (matched ? ", with its colors adapted to the frame's" : "");
 		if (active == 3)
-			return "Checking " + name + ", move the camera";
+			return Plugin::hudlessNvngx && Plugin::hudlessSame ? name + " is the same as the frame, nothing to clean" : "Checking " + name + ", move the camera";
+		if (active == 4)
+			return !Plugin::hudlessProvided ? "Waiting for " + name : matched || Plugin::hudlessShare < 0 ? "Checking " + name :
+				name + (Plugin::hudlessLacks ? " lacks a part of the scene" : Plugin::hudlessOther ? " is another frame's" : " looks wrong") +
+				", nothing is cleaned";
 		if (!Plugin::hudlessProvided)
 			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
 		if (matched)
@@ -461,16 +465,16 @@ namespace
 				? "Not needed: with UI interpolation off the UI isn't moved with the scene, so it leaves no copies to clean."
 				: "Removes the faint copies that the game's UI (crosshair, map, texts) leaves beside it while the camera\n"
 							 "moves, and keeps it sharper. The UI stays as smooth as the scene. It knows the UI by the game's HUDless\n"
-							 "image, and where there's none, or it isn't usable, it finds the UI on its own. Changes the image and\n"
-							 "adds a small pass per real frame. Turns on Optical warp in composition and Rewritten warp, which it\n"
-							 "needs. Only for model 18.");
+							 "image. Where there's none, or one that isn't from nvngx isn't usable, it finds the UI on its own.\n"
+							 "Changes the image and adds a small pass per real frame. Turns on Optical warp in composition and\n"
+							 "Rewritten warp, which it needs. Only for model 18.");
 			api->Disabled(false);
 			if (!uiInterpolation)
 				api->TextDisabled("Not needed: UI interpolation is off");
 			else if (cleanUi)
 			{
 				const int32_t active = Plugin::options.cleanUiActive;
-				api->Text(active ? "Last generated frame: UI cleaned" : "Last generated frame: UI not cleaned, or pending");
+				api->Text(active && active < 3 ? "Last generated frame: UI cleaned" : "Last generated frame: UI not cleaned, or pending");
 				if (active)
 					api->TextDisabled(CleanUiSource(active).c_str());
 				if (const auto mods = active ? Plugin::HudlessMods() : std::string(); !mods.empty())
@@ -1048,6 +1052,7 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 	hudlessShare = int32_t(watch.share);
 	hudlessOther = !watch.use && (watch.late > 50 || watch.early > 50);
 	hudlessLacks = watch.lacks;
+	hudlessSame = watch.same;
 	using Colors = HudlessColors;
 	static uint32_t refusals = 0, times = 0; // in a row, and lines
 	refusals = watch.refused ? refusals + 1 : 0;
@@ -1064,22 +1069,26 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 		FindMods(false);
 	if ((refusals && !std::has_single_bit(refusals)) || ++times > 40) // each one at first, then less and less often
 		return;
+	const char* const then = hudlessNvngx ? "Nothing is cleaned" : "Using UI detection";
 	if (refusals > 1)
 		Log::Info("Cleaner UI: {} was checked again, {} times in a row now", HudlessName(), refusals);
 	if (watch.use && watch.known)
 		Log::Info("Cleaner UI: using {}{}, which differs from the frame in {} % of what moves", HudlessName(),
 			watch.matched ? " with its colors adapted" : "", watch.share);
+	else if (watch.same)
+		Log::Info("Cleaner UI: {} is as the frame where something moves: there's no UI now, or it has the UI in it. Nothing is cleaned until it "
+			"differs", HudlessName());
 	else if (watch.lacks)
 		Log::Info("Cleaner UI: {} lacks a part of the scene: it differs from the frame in {} % of what moves, and in {} % that goes along with "
-			"the camera, more than markers would be. Using UI detection from now on", HudlessName(), watch.share, watch.with);
+			"the camera, more than markers would be. {} from now on", HudlessName(), watch.share, watch.with, then);
 	else if (!watch.use && !watch.share)
 		Log::Info("Cleaner UI: {} is as the frame where something moves: it has the UI in it, or there's no UI now. Using UI detection, and "
 			"it's checked again in a while", HudlessName());
 	else if (!watch.use)
 		Log::Info("Cleaner UI: {}{} looks wrong, it differs from the frame in {} % of what moves, more than the UI would be, and of that {} % is "
-			"as in the frame before and {} % as in the one after{}. Using UI detection, and it's checked again in a while", HudlessName(),
+			"as in the frame before and {} % as in the one after{}. {}, and it's checked again in a while", HudlessName(),
 			watch.matched ? " with its colors adapted" : "", watch.share, watch.late, watch.early,
-			watch.with ? std::format(". {} % goes along with the camera", watch.with) : "");
+			watch.with ? std::format(". {} % goes along with the camera", watch.with) : "", then);
 }
 
 std::string Plugin::HudlessMods()
@@ -1094,10 +1103,10 @@ void Plugin::CleanUiRuns(int32_t active)
 	static int32_t last = -1, logged = -1;
 	static uint32_t same = 0, times = 0, gaps = 0;
 	const uint32_t before = same;
-	const bool gap = !last && active && before < Held && logged > 0;
+	const bool gap = (!last || last == 4) && active && active != 4 && before < Held && logged > 0;
 	same = std::exchange(last, active) == active ? same + 1 : 1;
 	// The menu isn't to change for a frame or two without it. The log tells of those
-	if (active || same >= Held)
+	if ((active && active != 4) || same >= Held)
 		options.cleanUiActive = active;
 	if (options.cleanUi && gap && std::has_single_bit(++gaps))
 		Log::Info("Cleaner UI runs: {} generated frames in a row went without, time {} that some do", before, gaps);

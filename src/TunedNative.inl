@@ -692,17 +692,19 @@ bool RecordNativeStem(Recording& r)
 	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
 		NativeQuadsBare.blob, NativeQuadsSway.blob }))
 		hud = bare = false; // while they're created, not the other way for a few pairs, whose images take a lot more memory
+	const bool only = Plugin::hudlessNvngx; // by it or not at all
 	bool look = false;
 	if (bare)
 	{
 		auto& watch = native->bareWatch;
 		if (std::exchange(native->watchedPair, r.uiPair) != r.uiPair && native->bareCounted)
 		{
-			if (watch.Pair(native->bareCounted, native->tilesX * native->tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched))
+			if (watch.Pair(native->bareCounted, native->tilesX * native->tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only))
 				Plugin::CleanUiImage(watch);
 		}
-		bare = watch.use, look = watch.look;
+		bare = watch.use || (only && watch.look), look = watch.look;
 	}
+	hud = hud && (bare || !only);
 
 	const NativeHandles sources = NativeSources(stem);
 	const NativeHandles mapHandles{ { 4, Descriptor(stem, Srv, 4) }, { 5, Descriptor(stem, Srv, full ? 4 : 5) }, { 8, Descriptor(stem, Srv, 8) } };
@@ -911,7 +913,7 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	Plugin::options.opticalActive = true;
 	Plugin::options.fastWarpActive = 2;
 	Plugin::options.sharpActive = r.sharp ? 2 : 0;
-	Plugin::CleanUiRuns(!hud ? 0 : r.nativeBare ? (r.native->bareWatch.known ? 2 : 3) : r.native->hudRemembered); // without, all of the tiles are plain
+	Plugin::CleanUiRuns(!hud ? Plugin::CleanUiWaits() : r.nativeBare ? (r.native->bareWatch.known ? 2 : 3) : r.native->hudRemembered); // without, all of the tiles are plain
 	static std::atomic_bool logged = false, hudLogged = false, bareLogged = false;
 	if (!logged.exchange(true))
 		Log::Info("Rewritten warp: active on D3D12, no warp stored, {}x{} {}, motion vectors {}x{}, composition by {} (HUD mode {}, debug {})",

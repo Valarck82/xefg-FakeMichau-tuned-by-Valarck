@@ -37,6 +37,7 @@ namespace TunedMap
 		bool matched = false;          // the image has the shown one's colors, as they were learnt
 		bool differs = false;          // most of it, and not as another frame would: its colors may be other ones, or it's of another screen
 		bool refused = false;          // looked at just now, and it isn't of use
+		bool same = false;             // as the frame, and nothing goes by it until it isn't: there's no interface now, or the image has it too
 
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
 		// What the lists' buffer has from there on, with what only the GPU reads: a word more, and nine for each tile (shaders/tuned/TunedHudLists.glsl)
@@ -44,12 +45,13 @@ namespace TunedMap
 
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
 		// many more go along with the scene than the few that would be fine; and from the tenth, the ones of late and early. all: the tiles of
-		// an image. match: matched, for this pair. True: use changed, or known, or it's refused once more
-		bool Pair(const volatile uint32_t* counts, uint32_t all, bool match)
+		// an image. match: matched, for this pair. only: that there's no other way when it isn't of use, so one that is as the frame isn't
+		// refused, and the interface is seen as soon as there is any. True: use changed, or known, or same, or it's refused once more
+		bool Pair(const volatile uint32_t* counts, uint32_t all, bool match, bool only)
 		{
 			const uint32_t tiles = counts[0], pairs = counts[1], moved = counts[2], along = counts[3], lates = counts[10], earlies = counts[11];
 			constexpr uint32_t Enough = 8, Old = 512, Long = 16, First = 32, Most = 1024, MostLooks = 64, Settled = 1024, Restarted = 4096, MostShare = 35, Calm = 4, Along = 9;
-			const bool usedBefore = use, knownBefore = known;
+			const bool usedBefore = use, knownBefore = known, sameBefore = same;
 			const auto start = [&] { lastPairs = pairs, lastTiles = tiles, lastMoved = moved, lastAlong = along, lastLates = lates, lastEarlies = earlies; };
 			refused = false;
 			if (match != matched)
@@ -57,7 +59,7 @@ namespace TunedMap
 				matched = match, settles = match || use;
 				if (settles) // not what it was before a pause
 					left = 0;
-				use = known = lacks = differs = false, bad = good = calm = 0, strays = 0;
+				use = known = lacks = differs = same = false, bad = good = calm = 0, strays = 0;
 			}
 			if (!settles && !use && !look) // what comes now is from before it was looked at
 				start();
@@ -85,8 +87,11 @@ namespace TunedMap
 				differs = share > MostShare && late <= 50 && early <= 50;
 				// Nothing alike: a loading screen or a menu, which says nothing of the image later on, or other colors. It isn't left out for long
 				const bool another = share >= 90 && late <= 10 && early <= 10;
+				same = only && !found && !known && !lacks;
 				if (lacks)
 					use = known = false, refused = true;
+				else if (same) // and right in all that moved, which leaves little to find out
+					use = true, bad = 0, calm = (std::max)(calm, Calm - 1);
 				else if (fits) // without interface now is fine, once it has had some
 				{
 					// Where the scene doesn't go far, nothing tells: after a while, it's fine
@@ -112,7 +117,7 @@ namespace TunedMap
 			if ((decides || passed >= Old) && !settles)
 				start();
 			look = !use && !lacks && (!left || !--left);
-			return use != usedBefore || known != knownBefore || refused;
+			return use != usedBefore || known != knownBefore || same != sameBefore || refused;
 		}
 
 	private:
