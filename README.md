@@ -10,8 +10,9 @@ does the hard part: all credit for it goes to its author. Please don't report pr
 
 ## What this fork adds
 
-Everything here is off by default. **Apply recommended** in the menu turns on the speed-ups that preserve image quality.
-Check **Advanced** there to see each one on its own.
+The speed-ups that preserve image quality, the ones that **Apply recommended** sets in the menu, are on unless you have saved
+something else. On Intel GPUs, **Rewritten warp** and **Optical warp in composition** start off. Everything else is off, and
+**Defaults (original)** turns all of it off. Check **Advanced** to see each option on its own.
 
 | Option | What it does |
 |---|---|
@@ -91,7 +92,7 @@ keeps loading the old one. With the game closed:
 2. Delete `custom\dlssg-to-xefg`. If you want the original too, extract its zip after that.
 3. In `OptiScaler.ini`, set `FGNvngxReplacement=dlssg-to-xefg-vlck`, or pick it in the menu later as in step 4 above.
 4. To keep your settings, rename `[Plugin.dlssg-to-xefg]` to `[Plugin.dlssg-to-xefg-vlck]` in the same file. Otherwise they start
-   at their defaults, and **Apply recommended** turns the speed-ups on again.
+   as **Apply recommended** leaves them.
 
 ## Settings
 

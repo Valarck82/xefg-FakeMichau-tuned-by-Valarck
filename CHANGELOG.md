@@ -12,6 +12,9 @@ Changes since v12:
   frames.
 - **Cleaner UI** no longer drops the game's image without UI because of markers or names that float in the world.
 - The menu and the log say why the image without UI isn't used.
+- What **Apply recommended** sets is now on by default. What you have saved stays as it is, and **Defaults (original)** still turns
+  everything off.
+- On Intel GPUs, **Optical warp in composition** and **Rewritten warp** start off. They can be turned on in the menu.
 - The two lists of speed-ups show in the menu with **Advanced** checked. What was on stays on while they're hidden.
 - **Apply maximum savings** is now called **Apply maximum savings (lossy)**.
 

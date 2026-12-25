@@ -505,7 +505,8 @@ namespace
 
 		api->Section("Speed-ups");
 
-		// Defaults: every speed-up off, what the original dlssg-to-xefg does. Recommended: only what preserves
+		// Defaults: every speed-up off, what the original dlssg-to-xefg does. It writes them all, since what isn't saved starts as
+		// recommended (Plugin::Options). Recommended: only what preserves
 		// the image, with everything of this section off
 		const auto setStagger = [](bool enabled)
 			{
@@ -588,7 +589,7 @@ namespace
 		}
 		api->ItemTooltip("Only the speed-ups that preserve image quality: Direct output, Optimize MFG copies, optical\n"
 						 "warp in composition, rewritten warp, faster networks and skip unneeded waits.\n"
-						 "Turns off the ones that may reduce it.");
+						 "Turns off the ones that may reduce it. It's how the plugin starts if nothing is saved.");
 		api->SameLine();
 		// The most saving of each option. The camera turn guard stays at its default: without it
 		// reuses of 1 of every 6 doubled characters in fast turns
@@ -640,7 +641,7 @@ namespace
 			Plugin::options.cleanUi = false;
 			api->SetBool(self, "CleanUi", false);
 		}
-		api->ItemTooltip("Everything as the original dlssg-to-xefg: every speed-up off.");
+		api->ItemTooltip("Everything as the original dlssg-to-xefg: every speed-up off. Save the settings to keep it so.");
 
 		// The options that this driver leaves without shaders aren't there (NetworkPort::OwnPassesFailed), which is said instead of keeping quiet
 		std::string missing;
@@ -997,6 +998,16 @@ static Plugin::HudlessFrom ReadOptiInput(const void* inOptiScaler)
 	return From::OptiScaler;
 }
 
+void Plugin::LeaveWarpsOff()
+{
+	// Without a value in the ini, it's the one that it's asked with
+	const auto saved = [](const char* key) { return api && api->GetBool(self, key, true) == api->GetBool(self, key, false); };
+	if (options.cleanUi || saved("OpticalCompose") || saved("Rdna2Warp"))
+		return;
+	options.opticalCompose = options.fastWarp = false;
+	Log::Info("Optical warp in composition and Rewritten warp: off until they're turned on, they haven't been tried on an Intel GPU");
+}
+
 void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 {
 	hudlessShare = int32_t(watch.share);
@@ -1076,10 +1087,10 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.mfgCopies = api->GetBool(self, "MfgCopies", Plugin::options.mfgCopies);
 	Plugin::options.reuseStagger = api->GetBool(self, "ReuseStagger", Plugin::options.reuseStagger);
 	Plugin::options.unetSideHalf = api->GetBool(self, "UNetSideHalf", Plugin::options.unetSideHalf);
-	Plugin::options.opticalCompose = api->GetBool(self, "OpticalCompose", false);
-	Plugin::options.fastWarp = api->GetBool(self, "Rdna2Warp", false);
-	Plugin::options.fastNetworks = api->GetBool(self, "FastNetworks", false);
-	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", false);
+	Plugin::options.opticalCompose = api->GetBool(self, "OpticalCompose", Plugin::options.opticalCompose);
+	Plugin::options.fastWarp = api->GetBool(self, "Rdna2Warp", Plugin::options.fastWarp);
+	Plugin::options.fastNetworks = api->GetBool(self, "FastNetworks", Plugin::options.fastNetworks);
+	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.advanced = api->GetBool(self, "Advanced", false);
 	Plugin::options.columnSplat = api->GetBool(self, "ColumnSplat", false);
 	Plugin::options.cleanUi = api->GetBool(self, "CleanUi", false);

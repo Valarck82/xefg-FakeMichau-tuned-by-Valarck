@@ -1051,6 +1051,8 @@ int32_t FrameGenerator::PickModel(uint32_t frameCount)
 		autoMultiFrame = intel && !xmx;
 		Plugin::intel = intel;
 		Plugin::hasXmx = xmx;
+		if (intel)
+			Plugin::LeaveWarpsOff();
 	}
 
 	Plugin::cmModels = cm;
@@ -1674,7 +1676,7 @@ bool FrameGenerator::CompatibleOutput(const D3D12_RESOURCE_DESC& desc) const
 // copy between them: a 2D UAV of the format XeFG writes and of the outputs' size, filled by the back buffer (with
 // letterboxing the dll's outputs keep black around XeFG's region, the game's would keep a stale one).
 // Direct output (the tab, DLSSG_TO_XEFG_DIRECT_OUTPUT at start): 0 off, 1 only with one generated frame per pair
-// (2X), 2 also the first generated frame of a pair at 3X and up. Default off.
+// (2X), 2 also the first generated frame of a pair at 3X and up.
 bool FrameGenerator::DirectOutputUsable(ID3D12Resource* output, uint32_t frameCount) const
 {
 	// The tab's Direct output (DLSSG_TO_XEFG_DIRECT_OUTPUT at start), changeable while the game runs: a change takes

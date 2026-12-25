@@ -66,7 +66,8 @@ namespace Plugin
 		// Not saved
 		std::atomic_bool debugLines = false;
 
-		// This fork's speed-ups. The parts of the default network that may be reused between
+		// This fork's speed-ups. Where nothing is saved, they're as Apply recommended leaves them: the ones that
+		// preserve the image are on, each where the device and the mode have it, and the others are off. The parts of the default network that may be reused between
 		// evaluations run in full on 1 of every N (1: every time, 2 to 6), see NetworkPort's Reuse. Saved in
 		// OptiScaler.ini; the DLSSG_TO_XEFG_* variables give the values where nothing is saved
 		std::atomic<int32_t> deepReuse = 1;   // the fusion U-Net's layers 2 through 6
@@ -77,8 +78,8 @@ namespace Plugin
 		// ReuseTurnStep
 		std::atomic<float> reuseMotion = 0.01f;
 		// XeFG writes the generated frame straight into the game's output: 0 off, 1 at 2X, 2 at 2X and a pair's first
-		// generated frame at 3X and up. Off by default like every speed-up: by default this build is the original
-		std::atomic<int32_t> directOutput = 0;
+		// generated frame at 3X and up
+		std::atomic<int32_t> directOutput = 2;
 		// Not saved: GPU time of every dispatch in the log (costs ~40 us per dispatch), XeFG's shaders to files
 		std::atomic_bool profile = false;
 		std::atomic_bool dumpShaders = false;
@@ -87,7 +88,7 @@ namespace Plugin
 		std::atomic<int32_t> unetScale = 0;
 
 		// Latched once per real frame. Independent of Direct output for the first generated frame.
-		std::atomic_bool mfgCopies = false;
+		std::atomic_bool mfgCopies = true;
 
 		// The reuses' full runs on different real frames (NetworkPort's Reuse), so that
 		// no frame pays for all of them. Ini key ReuseStagger
@@ -98,25 +99,25 @@ namespace Plugin
 		std::atomic_bool unetSideHalf = false;
 
 		// Enabled by Apply recommended. The Vulkan path validates each warp/composition pair.
-		std::atomic_bool opticalCompose = false;
+		std::atomic_bool opticalCompose = true;
 		std::atomic_bool opticalActive = false; // Last composition, not persisted
 
 		// XeFG's warp (42068B) rewritten for RDNA 2 (TunedWarp.inl): the same bytes with about half the
 		// instructions. With opticalCompose none of its images is stored, and the composition blends the colors without the
 		// rounding to 10 bits they had there: up to 1/1023 of difference, towards the exact blend.
-		// Ini key Rdna2Warp, off by default, in Apply recommended and maximum savings.
+		// Ini key Rdna2Warp, in Apply recommended and maximum savings.
 		// In the wave size the driver picks
-		std::atomic_bool fastWarp = false;
+		std::atomic_bool fastWarp = true;
 		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
 
 		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
-		// (TunedProducts.h), at any size. Ini key FastNetworks, off by default, in Apply recommended and maximum savings
-		std::atomic_bool fastNetworks = false;
+		// (TunedProducts.h), at any size. Ini key FastNetworks, in Apply recommended and maximum savings
+		std::atomic_bool fastNetworks = true;
 
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
-		// passes and the same bytes. Ini key SkipWaits, off by default, in Apply recommended and maximum savings
-		std::atomic_bool skipWaits = false;
+		// passes and the same bytes. Ini key SkipWaits, in Apply recommended and maximum savings
+		std::atomic_bool skipWaits = true;
 		// The menu shows each speed-up, not only the buttons that set them. It's of the menu alone. Ini key Advanced
 		std::atomic_bool advanced = false;
 
@@ -207,6 +208,10 @@ namespace Plugin
 		std::atomic_bool unetScale = true;      // on int8 dot products
 	};
 	inline Offers offers;
+
+	// Optical warp in composition and Rewritten warp haven't been seen running on this GPU's maker: they start off, unless they're saved or
+	// Cleaner UI needs them
+	void LeaveWarpsOff();
 
 	// One real frame of the frame generator that ran last
 	struct Status
