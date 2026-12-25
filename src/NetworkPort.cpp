@@ -72,8 +72,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <filesystem>
-#include <fstream>
 #include <format>
 #include <initializer_list>
 #include <list>
@@ -3900,21 +3898,6 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t 
 
 	const uint64_t hash = Fnv(blob, size);
 	Profile::Pipeline(pso, size, hash);
-	// DLSSG_TO_XEFG_DUMP=1: every pipeline's blob (DXIL with its root signature) to xefg_shaders next to the dll, named
-	// as the profile names them
-	if (Plugin::options.dumpShaders)
-	{
-		const auto folder = ThisModulePath().parent_path() / L"xefg_shaders";
-		std::error_code error;
-		std::filesystem::create_directories(folder, error);
-		const auto file = folder / std::format(L"{}B_{:04x}_{:016x}.dxil", size, uint32_t(hash & 0xffff), hash);
-		if (!std::filesystem::exists(file, error))
-		{
-			std::ofstream out(file, std::ios::binary);
-			out.write(static_cast<const char*>(blob), std::streamsize(size));
-			Log::Info("Dump: {}B {:04x} -> xefg_shaders", size, uint32_t(hash & 0xffff));
-		}
-	}
 
 	for (const auto& known : SplatShaders)
 	{

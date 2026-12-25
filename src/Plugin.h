@@ -80,9 +80,8 @@ namespace Plugin
 		// XeFG writes the generated frame straight into the game's output: 0 off, 1 at 2X, 2 at 2X and a pair's first
 		// generated frame at 3X and up
 		std::atomic<int32_t> directOutput = 2;
-		// Not saved: GPU time of every dispatch in the log (costs ~40 us per dispatch), XeFG's shaders to files
+		// Not saved: GPU time of every dispatch in the log (costs ~40 us per dispatch)
 		std::atomic_bool profile = false;
-		std::atomic_bool dumpShaders = false;
 		// valarck: the fusion U-Net runs at 0 full, 1 three quarters or 2 half of XeFG's input size per axis, its
 		// input resampled and its output interpolated back (NetworkPort's RecordUNet). Int8 dot products only
 		std::atomic<int32_t> unetScale = 0;

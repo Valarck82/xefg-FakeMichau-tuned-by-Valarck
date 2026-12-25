@@ -341,11 +341,15 @@ void main()
     const ivec2 all = textureSize(tiles, 0), tile = ivec2(gl_GlobalInvocationID.xy);
     // Without any, nobody reads it (TunedHudTiles.comp)
     if (any(greaterThanEqual(tile, all)) || lists[SwayingAt] == 0u) return;
-    int least = 1000; ivec2 at = tile; float kind = 0.0;
+    int least = 1000; ivec2 at = tile; float kind = 0.0; bool blind = false;
     for (int y = -Far; y <= Far; y++) for (int x = -Far; x <= Far; x++)
     {
-        const ivec2 q = tile + ivec2(x, y); const int away = x * x + y * y;
+        const ivec2 q = tile + ivec2(x, y); int away = x * x + y * y;
         const float has = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, all)) ? 0.0 : texelFetch(tiles, q, 0).y;
+        // One that can't tell whether it moves, by the ones next to it if they can: a bar that jumps far comes in pieces otherwise
+        const bool unsure = has > 0.9 && has < 0.96;
+        if (away == 0) blind = unsure;
+        if (unsure) away += away == 0 ? 8 : 40;
         if (has > 0.0 && away < least) { least = away; at = q; kind = has; }
     }
     vec2 v = kind == 0.0 ? vec2(Nowhere) : vec2(0.0);
@@ -417,6 +421,8 @@ void main()
             else if (mean.x < 0.5 * Nowhere && many > 1 && with >= 0.45 * others) v = mean;
         }
     }
+    // But only if those moved a lot: next to a map that turns its rim stays
+    if (blind && (v.x == Nowhere || most(abs(v)) < 20.0)) v = vec2(0.0);
     imageStore(image, tile, vec4(v, 0.0, 0.0));
 }
 #endif

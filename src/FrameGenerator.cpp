@@ -257,6 +257,11 @@ static void MakeReadableDepth(D3D12_RESOURCE_DESC& desc)
 		desc.Format = TypedFormat(desc.Format);
 		desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 		break;
+	// Streamline's copy of the game's depth (Cyberpunk 2077), from upstream's 825dc3b: the floats' bits. XeFG would read them through a view
+	// of integers. The passes that resize depth don't take it (DepthViewFormat)
+	case DXGI_FORMAT_R32_UINT:
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		break;
 	default:
 		break;
 	}

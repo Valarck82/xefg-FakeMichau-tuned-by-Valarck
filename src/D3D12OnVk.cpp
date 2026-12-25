@@ -2276,10 +2276,6 @@ namespace
 				target = target || (r && write && r == self->device->columns.buffer);
 			};
 
-		if (pso->finalComposition && Plugin::options.opticalCompose)
-			Plugin::options.opticalActive = false;
-		if (pso->finalComposition)
-			Plugin::options.cleanUiActive = 0;
 		bool fast = pso->fast && Plugin::options.fastWarp;
 		DispatchInfo info{ fast ? pso->fast : pso->pipeline, pso->layout, VK_NULL_HANDLE, x, y, z };
 
@@ -2439,6 +2435,9 @@ namespace
 
 		if (!self->steps.empty())
 			self->FlushOptical();
+		// Told here and not before trying: the menu is drawn meanwhile, and it would show this for a moment
+		if (pso->finalComposition)
+			Plugin::options.opticalActive = false, Plugin::CleanUiRuns(0);
 		if (pso->finalComposition && !Plugin::options.opticalCompose)
 			self->device->withoutOptical = 0;
 		// Not while the first kernels are being created

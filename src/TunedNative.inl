@@ -1004,7 +1004,7 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 	}
 	Plugin::options.opticalActive = false;
 	Plugin::options.fastWarpActive = 0;
-	Plugin::options.cleanUiActive = 0;
+	Plugin::CleanUiRuns(0);
 	if (++without == 500) // not while the first kernels are being created
 		Log::Info("Optical warp in composition and Rewritten warp: on, but XeFG's own run: {}", NativeReason(r, composition));
 	// For the next evaluation

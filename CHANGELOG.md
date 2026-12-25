@@ -3,6 +3,15 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 26+vlck v15 (build 91)
+
+Changes since v14:
+
+- **Cleaner UI** moves a bar that jumps when the camera turns as a whole, so it comes out cut or double less often.
+- The menu no longer shows for a moment that **Cleaner UI** isn't running when it is.
+- Depth that comes as `R32_UINT`, as in Cyberpunk 2077, is read as the floats it holds. From FakeMichau's build 27.
+- **Dump XeFG shaders** is gone from the menu.
+
 ## Build 26+vlck v14 (build 90)
 
 Changes since v13:

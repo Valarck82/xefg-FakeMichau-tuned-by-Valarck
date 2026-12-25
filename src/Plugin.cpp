@@ -116,8 +116,6 @@ namespace
 				Plugin::options.directOutput = setting[0] == '0' ? 0 : setting[0] == '1' ? 1 : 2;
 			if (given("DLSSG_TO_XEFG_PROFILE"))
 				Plugin::options.profile = setting[0] == '1';
-			if (given("DLSSG_TO_XEFG_DUMP"))
-				Plugin::options.dumpShaders = setting[0] == '1';
 			// 75 or 3/4, 50 or 1/2; anything else full
 			if (given("DLSSG_TO_XEFG_UNET_SCALE"))
 			{
@@ -858,12 +856,6 @@ namespace
 						 "dispatch while on, so the times above go up. Not saved.");
 		api->Disabled(false);
 
-		bool dump = Plugin::options.dumpShaders;
-		if (api->Checkbox("Dump XeFG shaders", &dump))
-			Plugin::options.dumpShaders = dump;
-		api->ItemTooltip("Saves the shaders XeFG creates from now on to xefg_shaders next to the dll\n"
-						 "(they're created when XeFG's context is, e.g. after changing the Variant). Not saved.");
-
 		if (measure.running)
 		{
 			if (api->Button("Stop measuring"))
@@ -1104,9 +1096,15 @@ void Plugin::CleanUiRuns(int32_t active)
 {
 	constexpr uint32_t Held = 16, Many = 60; // generated frames in a row, and lines
 	static int32_t last = -1, logged = -1;
-	static uint32_t same = 0, times = 0;
-	options.cleanUiActive = active;
+	static uint32_t same = 0, times = 0, gaps = 0;
+	const uint32_t before = same;
+	const bool gap = !last && active && before < Held && logged > 0;
 	same = std::exchange(last, active) == active ? same + 1 : 1;
+	// The menu isn't to change for a frame or two without it. The log tells of those
+	if (active || same >= Held)
+		options.cleanUiActive = active;
+	if (options.cleanUi && gap && std::has_single_bit(++gaps))
+		Log::Info("Cleaner UI runs: {} generated frames in a row went without, time {} that some do", before, gaps);
 	if (!options.cleanUi)
 		logged = -1; // and it's told again when it's turned on
 	else if (same >= Held && active != logged && times < Many)
