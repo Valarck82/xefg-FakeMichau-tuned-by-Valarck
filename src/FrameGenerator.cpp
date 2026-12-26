@@ -1226,6 +1226,59 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.unetScale = dots && !failed.scale;
 }
 
+// NVIDIA's driver watches the shaders that run and compiles them again in the background with what it saw, but not while it thinks that the
+// CPU has no time for it. Asked for measurements at any cost it doesn't stop. It's asked again now and then, which also tells whether it wants
+// to see more. For the whole device
+static void DriverOptimizes(ID3D12Device* device)
+{
+	constexpr ULONGLONG IntervalMs = 1000;
+	constexpr uint32_t Lines = 20;
+	static struct
+	{
+		ID3D12Device* device;
+		bool on, failed;
+		BOOL more;
+		ULONGLONG at;
+	} state{};
+	static uint32_t lines = 0;
+
+	if (state.device != device)
+	{
+		state = { device };
+		Microsoft::WRL::ComPtr<ID3D12Device6> device6;
+		Plugin::offers.driverOptimizes = !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE &&
+			SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device6)));
+	}
+
+	const bool on = Plugin::offers.driverOptimizes && Plugin::options.driverOptimizes && !state.failed;
+	if (on ? state.on && GetTickCount64() - state.at < IntervalMs : !state.on)
+		return;
+
+	Microsoft::WRL::ComPtr<ID3D12Device6> device6;
+	if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device6))))
+		return;
+
+	BOOL more = FALSE;
+	const HRESULT result = device6->SetBackgroundProcessingMode(on ? D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS
+		: D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
+	if (FAILED(result))
+		Log::Warn("Driver optimization: it can't be {} ({:08X})", on ? "kept on" : "left to the driver again", uint32_t(result));
+	else if (on && !state.on)
+	{
+		D3D12_FEATURE_DATA_D3D12_OPTIONS6 options{};
+		device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &options, sizeof(options));
+		Log::Info("Driver optimization: kept on. The driver has it: {}", options.BackgroundProcessingSupported != FALSE);
+	}
+	else if (!on)
+		Log::Info("Driver optimization: up to the driver again");
+	if (on && SUCCEEDED(result) && (!state.on || !more != !state.more) && lines++ < Lines)
+		Log::Info("Driver optimization: {}", more ? "the driver wants to see more frames" : "the driver has seen enough");
+	state.failed = FAILED(result);
+	state.on = on && !state.failed;
+	state.more = more;
+	state.at = GetTickCount64();
+}
+
 bool FrameGenerator::CreateContext()
 {
 	auto newContext = std::make_shared<Context>();
@@ -1433,6 +1486,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.model = PickModel(frameCount);
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
+	DriverOptimizes(device.Get());
 	// 16-bit HDR is HDR10 for XeFG (Hdr16). Not for other formats, which the dll's kernels don't write. Only what asks for them first makes a new context: turning them off and on again is a matter of not using them
 	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()) &&
 		(wanted.format == DXGI_FORMAT_R8G8B8A8_UNORM || wanted.format == DXGI_FORMAT_B8G8R8A8_UNORM ||
