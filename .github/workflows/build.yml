@@ -20,15 +20,20 @@ jobs:
         with:
           submodules: true
 
-      # Before anything is built: the version, and that it isn't out already
+      # Before anything is built: the version, and that it isn't out already. An older build of the same version can be out: its release and
+      # tag have to be deleted by hand before this one is published
       - name: Version
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           source .github/version.sh
-          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .tag_name")
-          [[ -z $state ]] || { echo "::error::$tag is already published"; exit 1; }
+          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .body")
+          if [[ $state ]]; then
+            out=$(grep -o ' · build [0-9]* · ' <<< "$state" | tail -1 | tr -dc 0-9)
+            [[ $out && $out -lt $build ]] || { echo "::error::$tag is already published, as build ${out:-?}"; exit 1; }
+            echo "$tag is out as build $out"
+          fi
 
       # The only ones of dxil-spirv's submodules its C API needs
       - name: dxil-spirv dependencies

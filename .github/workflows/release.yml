@@ -35,7 +35,7 @@ jobs:
           published=$(jq -r 'select(.draft | not) | .id' found.json)
           if [[ $published ]]; then
             last=$(jq -r 'select(.draft | not) | .body' found.json | tr -d '\r' | grep '· GPLv3$' | tail -1)
-            [[ $last == "$title · "* ]] || { echo "::error::The notes of $tag don't end with its build"; exit 1; }
+            [[ $last == "$title · build $build · "* ]] || { echo "::error::$tag is out, but not as build $build: ${last:-no build in its notes}"; exit 1; }
             printf '\n%s\n' "$last" >> notes.md
             gh api -X PATCH "$releases/$published" -F body=@notes.md -f make_latest=true --jq .html_url
             exit 0

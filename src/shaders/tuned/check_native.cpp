@@ -1,4 +1,4 @@
-// Creates every one of this fork's native D3D12 kernels (TunedOpticalDxil.h) on Windows' own D3D12, on WARP: whether its runtime takes them,
+// Creates every one of this fork's native D3D12 kernels (TunedOpticalDxil.h, TunedUNetStock.hlsl) on Windows' own D3D12, on WARP: whether its runtime takes them,
 // with their root signatures. A GPU's driver may still not: NetworkPort.cpp then says which and why in the dll's log. In the workflow:
 // cl /std:c++20 /EHsc src\shaders\tuned\check_native.cpp d3d12.lib dxgi.lib
 #include <d3d12.h>
@@ -34,6 +34,7 @@ constexpr uint8_t NativeWrite = 128;
 #include "TunedMatchHudless.h"
 #include "TunedScaledInputs.h"
 #include "TunedTakeHudless.h"
+#include "TunedUNetScaleDxil.h"
 
 int main()
 {
@@ -83,6 +84,9 @@ int main()
 	check("MatchHudless", "", { TunedMatchHudless, sizeof(TunedMatchHudless) });
 	check("ScaledInputs", "", { TunedScaledInputs, sizeof(TunedScaledInputs) });
 	check("TakeHudless", "", { TunedTakeHudless, sizeof(TunedTakeHudless) });
+	check("UNetStockDown", "", { TunedUNetStockDownDxil, sizeof(TunedUNetStockDownDxil) });
+	check("UNetStockEdge", "", { TunedUNetStockEdgeDxil, sizeof(TunedUNetStockEdgeDxil) });
+	check("UNetStockUpscale", "", { TunedUNetStockUpscaleDxil, sizeof(TunedUNetStockUpscaleDxil) });
 	check("SharpBlend", "", { SharpBlend, sizeof(SharpBlend) });
 	if (D3D12_FEATURE_DATA_D3D12_OPTIONS4 types{}; SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &types, sizeof(types))) &&
 		types.Native16BitShaderOpsSupported)

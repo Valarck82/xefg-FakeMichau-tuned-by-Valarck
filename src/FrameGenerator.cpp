@@ -1223,7 +1223,8 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 		WaveMatrix::Prepare(device).dots.dots == D3D12OnVk::DotProducts::Preferred); // NetworkPort.cpp's FastNetworks()
 	offers.skipWaits = vulkan;
 	offers.reuse = port || model == XeFGModels::Hlsl; // with Stock on XeFG's own networks
-	offers.unetScale = dots && !failed.scale;
+	offers.unetThreeQuarters = dots;
+	offers.unetScale = (dots || (!port && model == XeFGModels::Hlsl)) && !failed.scale;
 }
 
 // How many contexts were created, each with XeFG's own shaders

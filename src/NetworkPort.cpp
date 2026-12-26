@@ -308,6 +308,8 @@ namespace
 	std::mutex lock;
 	// Never destroyed, as the port below
 	auto& shaders = *new std::unordered_map<ID3D12PipelineState*, Shader>;
+	// XeFG's U-Net layers themselves, for pipelines of their own (RecordStockUNet). The blobs are the same on every device
+	auto& stockLayers = *new std::map<Layer, std::shared_ptr<const std::vector<uint8_t>>>;
 	auto& seen = *new std::vector<Seen>;
 	constexpr size_t MaxSeen = 512;
 	std::atomic_bool off = false;
@@ -410,7 +412,7 @@ namespace
 		uint32_t span = 0;             // dispatches of the flow nets: counted while they run, expected while left out
 		std::vector<Capture> skipped;  // the dispatches left out so far, should XeFG record something else than expected
 
-		// With XeFG's own networks (StockReused): the parts whose last outputs are used again
+		// With XeFG's own networks (StockUNet, StockReused): what these take of them is on, the parts whose last outputs are used again
 		bool stock = false, stockCoarse = false, stockRefine = false, stockDeep = false;
 
 		bool sharp = false; // the blend is SharpBlend.hlsl's
@@ -876,7 +878,7 @@ namespace
 		ComPtr<ID3D12Device> device;
 		Blob blob;
 		bool wave32; // Port's
-		// Products' kernels, which aren't the dll's: their root signature, and what keeps them while the job lasts
+		// Products' kernels and XeFG's layers, which aren't the dll's: their root signature, and what keeps them while the job lasts
 		Blob rootSignature{};
 		std::shared_ptr<const void> owner{};
 	};
@@ -1084,14 +1086,14 @@ namespace
 						port.cudaFailed = true;
 					else if (removed)
 						port.failed = true;
+					else if (ScaleKernelFailed(job.blob.data))
+						scale = true;
 					else if (job.owner)
 						port.products.state = Products::Failed;
 					else if (FastKernelFailed(job.blob.data))
 						faster = true;
 					else if (job.blob.data == B(SharpBlend).data || job.blob.data == B(SharpBlendHalf).data)
 						sharp = port.sharpFailed = true;
-					else if (ScaleKernelFailed(job.blob.data))
-						scale = true;
 					else if (!(native = NativeKernelFailed(job.blob.data)))
 						port.networkFailed = true;
 				}
@@ -1101,14 +1103,14 @@ namespace
 				Log::Error("Network port: the device was removed while creating a kernel");
 			else if (!ok && !stale && job.blob.cuda)
 				Log::Error("Network port: creating a CUDA kernel failed, the CUDA kernels stay off");
+			else if (scale)
+				Log::Error("Network port: creating a kernel of the U-Net at a reduced resolution failed, it runs at XeFG's");
 			else if (!ok && !stale && job.owner)
 				Log::Warn("Network port: creating a kernel with fewer products failed, the ones that read the weights run");
 			else if (faster)
 				Log::Warn("Network port: creating one of the faster networks' kernels failed, the usual ones run");
 			else if (sharp)
 				Log::Error("Sharp blend: its shader can't be created here, XeFG's own blend runs where it isn't in the dll's composition");
-			else if (scale)
-				Log::Error("Network port: creating a kernel of the U-Net at a reduced resolution failed, it runs at XeFG's");
 			else if (native)
 				Log::Error("{}: off, its shaders can't be created here. The rest goes on", native);
 			else if (!ok && !stale)
@@ -1275,6 +1277,10 @@ namespace
 			for (const auto& table : *tables)
 				for (const auto& layer : table)
 					scale |= layer.first.blob == blob || layer.last.blob == blob;
+		for (const Blob& own : { B(TunedUNetStockDownDxil), B(TunedUNetStockEdgeDxil), B(TunedUNetStockUpscaleDxil) })
+			scale |= own.data == blob;
+		for (const auto& [layer, own] : stockLayers)
+			scale |= own->data() == blob;
 		port.scaleFailed |= scale;
 		return scale;
 	}
@@ -2500,6 +2506,34 @@ namespace
 		{ 16, 16, UNetKind::Up, 0 }, { 16, 16, UNetKind::Conv, 0 }, { 16, 16, UNetKind::Up, -1 },
 	};
 
+	// The layers' sizes from the input's: pooling halves (rounding up), up layers take their skip's
+	void UNetSizes(uint32_t inW, uint32_t inH, uint32_t (&widths)[UNetLayers], uint32_t (&heights)[UNetLayers])
+	{
+		uint32_t w = inW, h = inH;
+		for (uint32_t i = 0; i < UNetLayers; i++)
+		{
+			const auto& d = UNetDefs[i];
+			if (d.kind == UNetKind::Pool)
+				w = (w + 1) / 2, h = (h + 1) / 2;
+			else if (d.kind == UNetKind::Up)
+				w = d.skip < 0 ? inW : widths[d.skip], h = d.skip < 0 ? inH : heights[d.skip];
+			widths[i] = w, heights[i] = h;
+		}
+	}
+
+	// XeFG's constants hold each layer's input size for the pooling ones and the output size for the others
+	bool UNetSizesMatch(const std::vector<uint32_t>* const (&k)[UNetLayers], const uint32_t (&widths)[UNetLayers],
+		const uint32_t (&heights)[UNetLayers])
+	{
+		for (uint32_t i = 1; i < UNetLayers; i++) // the first one's is where they come from
+		{
+			const uint32_t of = UNetDefs[i].kind == UNetKind::Pool ? i - 1 : i;
+			if ((*k[i])[0] != widths[of] || (*k[i])[1] != heights[of])
+				return false;
+		}
+		return true;
+	}
+
 	// Guard against a future skip connection reading a stale intermediate on reuse.
 	static_assert([] {
 		for (uint32_t i = DeepLast + 1; i < UNetLayers; ++i)
@@ -2796,29 +2830,10 @@ namespace
 		if (!input.ptr || !output.ptr)
 			return Result::Failed;
 
-		// Sizes from the input's: pooling halves (rounding up), up layers take their skip's; XeFG's constants hold each
-		// layer's input size for the pooling ones and the output size for the others
 		uint32_t widths[UNetLayers], heights[UNetLayers];
-		const auto layerSizes = [&](uint32_t inW, uint32_t inH, bool check)
-			{
-				uint32_t w = inW, h = inH;
-				for (uint32_t i = 0; i < UNetLayers; i++)
-				{
-					const auto& d = UNetDefs[i];
-					if (check && d.kind == UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
-						return false;
-					if (d.kind == UNetKind::Pool)
-						w = (w + 1) / 2, h = (h + 1) / 2;
-					else if (d.kind == UNetKind::Up)
-						w = d.skip < 0 ? inW : widths[d.skip], h = d.skip < 0 ? inH : heights[d.skip];
-					if (check && d.kind != UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
-						return false;
-					widths[i] = w, heights[i] = h;
-				}
-				return true;
-			};
 		const uint32_t XW = (*k[0])[0], XH = (*k[0])[1];
-		if (!layerSizes(XW, XH, true))
+		UNetSizes(XW, XH, widths, heights);
+		if (!UNetSizesMatch(k, widths, heights))
 			return Result::Failed;
 
 		// valarck: the network at 3/4 or 1/2 of XeFG's input size (Plugin::Options::unetScale), on the dot product
@@ -2855,7 +2870,7 @@ namespace
 				Log::Info("Network port: fusion U-Net at {}x{} of XeFG's {}x{}", mainW, mainH, XW, XH);
 		}
 		if (scaled)
-			layerSizes(W, H, false);
+			UNetSizes(W, H, widths, heights);
 
 		const int sizeClass = UNetSizeClass(W, H);
 		const auto& variants = UNetVariants(r.path)[sizeClass];
@@ -3094,6 +3109,126 @@ namespace
 			dispatch(list, (XW + 7) / 8, (XH + 7) / 8, 1);
 			UavBarrier(list);
 		}
+		return Result::Done;
+	}
+
+	// This frame's U-Net at 1/2 on XeFG's own shaders: the menu's, or the side frames'
+	bool StockHalf(const Recording& r)
+	{
+		const auto& o = Plugin::options;
+		return o.unetScale == 2 || (o.unetSideHalf && r.slots >= 2 && SideFrame(r.slot, r.slots));
+	}
+
+	// RecordStockUNet's kernels are all created, as Ready: XeFG's layers once more, under the root signature of the passes around them
+	bool StockUNetReady(ID3D12Device* device)
+	{
+		if (stockLayers.size() != UNetLayers - 1) // its 9 is the last one too
+			return false;
+
+		const Blob rootSignature = B(TunedUNetStockDownDxil);
+		std::vector<Job> missing;
+		for (const auto& [layer, blob] : stockLayers)
+			if (!port.kernels.contains(blob->data()))
+				missing.push_back({ generation, device, { blob->data(), blob->size() }, port.wave32, rootSignature, blob });
+		for (const Blob& blob : { rootSignature, B(TunedUNetStockEdgeDxil), B(TunedUNetStockUpscaleDxil) })
+			if (!port.kernels.contains(blob.data))
+				missing.push_back({ generation, device, blob, port.wave32 });
+
+		if (missing.empty())
+			return true;
+		port.failed |= !Enqueue(std::move(missing));
+		return false;
+	}
+
+	// The captured U-Net at half its resolution on XeFG's own shaders, which take any size: they read texels by position, find 0
+	// outside the texture and only write whole groups. Pooling halves the way this does, so every layer but the two smallest has
+	// the size of one of XeFG's textures of a later layer, and it runs there: nothing of the dll's is needed. XeFG leaves these
+	// textures readable for the whole network and orders its passes by UAV barriers alone, as this does. Failed: nothing recorded
+	Result RecordStockUNet(Recording& r)
+	{
+		Profile::Part profilePart("unet");
+		// XeFG's texture (the one its layer n writes) that each layer's output goes to. One is free again after its last reader:
+		// the first's input stays until the end, the first three's are skips. Layer 6's stays for ReuseDeep: 2 to 6 write 3 to 5 only
+		constexpr uint32_t InputAt = 0, At[UNetLayers] = { 1, 2, 4, 3, 5, 3, 4, 6, 5, 7, 8, 9 };
+		// Pixels of its output that a group of each of XeFG's shaders writes
+		constexpr uint32_t Groups[UNetLayers][2] = { { 16, 16 }, { 4, 16 }, { 4, 8 }, { 8, 4 }, { 16, 16 }, { 8, 16 }, { 16, 8 }, { 32, 8 },
+			{ 8, 8 }, { 16, 32 }, { 8, 8 }, { 16, 32 } };
+		const auto groups = [](uint32_t size, uint32_t of) { return (size + of - 1) / of; };
+
+		const auto& c = r.captured;
+		const std::vector<uint32_t>* k[UNetLayers];
+		D3D12_GPU_DESCRIPTOR_HANDLE read[UNetLayers], write[UNetLayers], weights[UNetLayers]; // read: the texture each layer writes
+		for (uint32_t i = 0; i < UNetLayers; i++)
+		{
+			if (k[i] = Constants(c[i]); !k[i] || k[i]->size() < 2 || k[i]->size() > 12)
+				return Result::Failed;
+			read[i] = i + 1 < UNetLayers ? Descriptor(c[i + 1], Srv, 0) : D3D12_GPU_DESCRIPTOR_HANDLE{ 1 };
+			write[i] = Descriptor(c[i], Uav, 0);
+			weights[i] = Descriptor(c[i], Srv, 1);
+			// In one table, one after another
+			if (!read[i].ptr || !write[i].ptr || !weights[i].ptr || Descriptor(c[i], Srv, 2).ptr != weights[i].ptr + port.increment ||
+				Descriptor(c[i], Srv, 3).ptr != weights[i].ptr + 2 * uint64_t(port.increment))
+				return Result::Failed;
+		}
+		const auto input = Descriptor(c[0], Srv, 0);
+		if (!input.ptr)
+			return Result::Failed;
+
+		// XeFG's sizes and these
+		const uint32_t XW = (*k[0])[0], XH = (*k[0])[1];
+		uint32_t fullW[UNetLayers], fullH[UNetLayers], widths[UNetLayers], heights[UNetLayers];
+		UNetSizes(XW, XH, fullW, fullH);
+		if (!UNetSizesMatch(k, fullW, fullH))
+			return Result::Failed;
+		for (uint32_t i = 0; i < UNetLayers; i++)
+			if (c[i].groups[0] != groups(fullW[i], Groups[i][0]) || c[i].groups[1] != groups(fullH[i], Groups[i][1]) || c[i].groups[2] != 1)
+				return Result::Failed;
+		const uint32_t W = fullW[InputAt], H = fullH[InputAt];
+		UNetSizes(W, H, widths, heights);
+
+		static uint64_t logged = 0;
+		if (const uint64_t size = uint64_t(XW) << 32 | XH; std::exchange(logged, size) != size)
+			Log::Info("Network port: fusion U-Net at {}x{} of XeFG's {}x{} on XeFG's own shaders", W, H, XW, XH);
+
+		auto list = r.list;
+		constexpr uint64_t StockAtHalf = 4; // StockReused has 3
+		// XeFG has one texture for every generated frame of a pair
+		const bool reuse = r.slots == 1 && ReuseDeep(r, W, H, StockAtHalf, 1, 0);
+		const auto pass = [&](const uint8_t* blob, D3D12_GPU_DESCRIPTOR_HANDLE from, D3D12_GPU_DESCRIPTOR_HANDLE skip, uint32_t to,
+			D3D12_GPU_DESCRIPTOR_HANDLE weight, const uint32_t (&constants)[12], uint32_t x, uint32_t y)
+			{
+				Use(list, K(blob));
+				setConstants(list, 0, 12, constants, 0);
+				setTable(list, 1, from);
+				setTable(list, 2, skip);
+				setTable(list, 3, write[to]);
+				setTable(list, 4, weight);
+				dispatch(list, x, y, 1);
+				UavBarrier(list);
+			};
+
+		UavBarrier(list);
+		pass(TunedUNetStockDownDxil, input, input, InputAt, weights[0], { XW, XH, W, H }, groups(W, 8), groups(H, 8));
+		for (uint32_t i = 0; i < UNetLayers; i++)
+		{
+			if (reuse && i >= DeepFirst && i <= DeepLast)
+				continue;
+			const auto& d = UNetDefs[i];
+			const auto from = read[i ? At[i - 1] : InputAt], skip = d.kind != UNetKind::Up ? from : read[d.skip < 0 ? InputAt : At[d.skip]];
+			uint32_t constants[12]{};
+			std::ranges::copy(*k[i], constants);
+			const bool pool = d.kind == UNetKind::Pool;
+			constants[0] = !pool ? widths[i] : i ? widths[i - 1] : W;
+			constants[1] = !pool ? heights[i] : i ? heights[i - 1] : H;
+			pass(stockLayers.at(c[i].shader->layer)->data(), from, skip, At[i], weights[i], constants, groups(widths[i], Groups[i][0]),
+				groups(heights[i], Groups[i][1]));
+			// In a larger texture: the next layer reads past the edge, where the last group and what ran before wrote
+			if (widths[i] != fullW[At[i]] || heights[i] != fullH[At[i]])
+				pass(TunedUNetStockEdgeDxil, from, from, At[i], weights[i], { 0, 0, widths[i], heights[i] },
+					groups(2 * (widths[i] + heights[i] + 2), 64), d.cout / 16);
+		}
+		pass(TunedUNetStockUpscaleDxil, read[At[UNetLayers - 1]], input, UNetLayers - 1, weights[0], { XW, XH, W, H }, groups(XW, 8),
+			groups(XH, 8));
 		return Result::Done;
 	}
 
@@ -3401,6 +3536,46 @@ namespace
 
 		return (r.stockCoarse && layer <= Layer::CoarseConv) || (r.stockRefine && layer == Layer::RefineConv) ||
 			(r.stockDeep && layer >= Layer::UNet2 && layer <= Layer::UNet6);
+	}
+
+	// XeFG's own U-Net at half its resolution: its dispatches are kept until all twelve are there. True: this one is done with
+	bool StockUNet(Recording& r, UINT x, UINT y, UINT z)
+	{
+		const bool unet = r.shader && PartOf(r.shader->layer) == 2 && r.shader->layer <= Layer::UNet10;
+		if (r.captured.empty())
+		{
+			if (!r.stock || !unet || r.shader->layer != Layer::UNet0 || partOff[2] || !StockHalf(r))
+				return false;
+			std::scoped_lock guard(lock);
+			ComPtr<ID3D12Device> device;
+			if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()) || port.scaleFailed || !StockUNetReady(device.Get()))
+				return false;
+		}
+		else if (!unet)
+		{
+			Fail(r, 2);
+			return false;
+		}
+
+		r.captured.push_back({ r.shader, r.rootSignature, r.pso, r.args, { x, y, z } });
+		if (r.captured.size() < UNetLayers)
+			return true;
+
+		auto result = Result::Failed;
+		if (IsUNet(r.captured))
+		{
+			std::scoped_lock guard(lock);
+			result = RecordStockUNet(r);
+		}
+		if (result != Result::Done)
+		{
+			Fail(r, 2);
+			return true;
+		}
+		r.captured.clear();
+		// XeFG's state as it left it
+		Apply(r.list, r.rootSignature, r.pso, r.args);
+		return true;
 	}
 
 	// The time XeFG's flow nets take, as their first layers get it in word 11 of their root constants
@@ -3762,6 +3937,8 @@ namespace
 		if (Shared(*r, x, y, z))
 			return;
 		Retime(*r);
+		if (r->path == Path::None && StockUNet(*r, x, y, z))
+			return;
 
 		if (r->own && r->captured.empty() && NativeSeen(*r, x, y, z))
 			return;
@@ -4033,6 +4210,11 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* xefg
 	}
 
 	std::scoped_lock guard(lock);
+	if (known->layer >= Layer::UNet0 && known->layer <= Layer::UNet10 && !stockLayers.contains(known->layer))
+	{
+		const auto* bytes = static_cast<const uint8_t*>(blob);
+		stockLayers[known->layer] = std::make_shared<const std::vector<uint8_t>>(bytes, bytes + size);
+	}
 	shaders[pso] = std::move(shader);
 }
 
@@ -4239,7 +4421,7 @@ NetworkPort::HeapScope::~HeapScope()
 }
 
 void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat, bool sharp, OwnPasses own,
-	bool stockReuse)
+	bool stock)
 {
 	// A new pair of real frames (every evaluation at 2X), whatever this evaluation records
 	if (pair.first || !pair.key)
@@ -4273,8 +4455,8 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 		time = 0.0f;
 
 	const auto& o = Plugin::options;
-	const bool reuse = stockReuse && (o.coarseReuse > 1 || o.refineReuse > 1 || o.deepReuse > 1);
-	if (off || (path == Path::None && time <= 0.0f && !sharp && !own.on && !reuse) || !list)
+	stock = stock && (o.coarseReuse > 1 || o.refineReuse > 1 || o.deepReuse > 1 || o.unetScale == 2 || o.unetSideHalf);
+	if (off || (path == Path::None && time <= 0.0f && !sharp && !own.on && !stock) || !list)
 		return;
 
 	Hook(list);
@@ -4293,13 +4475,13 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	if (path == Path::None)
 		for (auto& ported : partPorted)
 			ported = false;
-	if (path == Path::None && time <= 0.0f && !sharp && !own.on && !reuse)
+	if (path == Path::None && time <= 0.0f && !sharp && !own.on && !stock)
 		return;
 
 	auto& r = current;
 	r = Recording{ list, path, time };
 	r.slot = pair.index, r.slots = (std::max)(pair.count, 1u);
-	r.stock = reuse && path == Path::None;
+	r.stock = stock && path == Path::None;
 	r.sharp = sharp;
 	r.own = own.on, r.uiPair = own.on ? own.uiPair : 0;
 	r.uiBare[0] = own.uiBare[0], r.uiBare[1] = own.uiBare[1];

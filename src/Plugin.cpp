@@ -723,21 +723,24 @@ namespace
 		{
 			const char* const scaleItems[] = { "Full (as Intel's)", "3/4", "1/2" };
 			int32_t scale = std::clamp(Plugin::options.unetScale.load(), 0, 2);
-			const bool scaleDisabled[] = { false, false, false };
+			const bool scaleDisabled[] = { false, !offers.unetThreeQuarters, false };
+			if (scaleDisabled[scale])
+				scale = 0; // what it runs at
 			if (api->Combo("U-Net resolution", &scale, scaleItems, 3, scaleDisabled))
 			{
 				Plugin::options.unetScale = scale;
 				api->SetInt(self, "UNetScale", scale);
 			}
 			api->ItemTooltip("XeFG's blending network (its biggest cost) at 3/4 or 1/2 size per axis: faster, softer edges on\n"
-							 "moving things, UI text can flicker without HUDless. Only with the DP4a variant.");
+							 "moving things, UI text can flicker without HUDless. Only with the DP4a and Stock variants, 3/4 only\n"
+							 "with DP4a.");
 
 			bool sideHalf = Plugin::options.unetSideHalf;
 			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &sideHalf))
 				setSideHalf(sideHalf);
 			api->ItemTooltip("3X: the 2nd generated frame, 4X and up: the frames away from the middle run the U-Net at 1/2,\n"
 							 "the rest at the resolution above. UI text can flicker on them without HUDless. Only\n"
-							 "with the DP4a variant.");
+							 "with the DP4a and Stock variants.");
 		}
 
 		// The original's "Half-res MVs and depth" (key HalfInputs), moved here, and from 2x on 80 % instead of

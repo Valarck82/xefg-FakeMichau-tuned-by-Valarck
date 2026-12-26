@@ -83,7 +83,7 @@ namespace Plugin
 		// Not saved: GPU time of every dispatch in the log (costs ~40 us per dispatch)
 		std::atomic_bool profile = false;
 		// valarck: the fusion U-Net runs at 0 full, 1 three quarters or 2 half of XeFG's input size per axis, its
-		// input resampled and its output interpolated back (NetworkPort's RecordUNet). Int8 dot products only
+		// input resampled and its output interpolated back (NetworkPort's RecordUNet). On int8 dot products, half on Stock too
 		std::atomic<int32_t> unetScale = 0;
 
 		// Latched once per real frame. Independent of Direct output for the first generated frame.
@@ -218,7 +218,8 @@ namespace Plugin
 		std::atomic_bool fastNetworks = true;
 		std::atomic_bool skipWaits = true;
 		std::atomic_bool reuse = true;          // the network port runs, or XeFG's own default network
-		std::atomic_bool unetScale = true;      // on int8 dot products
+		std::atomic_bool unetScale = true;      // on int8 dot products, or on XeFG's own default network
+		std::atomic_bool unetThreeQuarters = true; // only on the first
 	};
 	inline Offers offers;
 
