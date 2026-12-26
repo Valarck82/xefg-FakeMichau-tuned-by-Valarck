@@ -901,7 +901,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
-		{ "reduced inputs", o.halfInputs }, { "debug lines", o.debugLines } };
+		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines } };
 	static int32_t logged[std::size(now)];
 	static uint64_t at = 0;
 	// Not every time where they change all the time: by a game that picks the frames as it goes, or by Measure
@@ -1156,6 +1156,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.unetSideHalf = api->GetBool(self, "UNetSideHalf", Plugin::options.unetSideHalf);
 	Plugin::options.opticalCompose = api->GetBool(self, "OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.fastWarp = api->GetBool(self, "Rdna2Warp", Plugin::options.fastWarp);
+	Plugin::options.driverOptimizes = api->GetBool(self, "DriverOptimizes", Plugin::options.driverOptimizes);
 	Plugin::options.fastNetworks = api->GetBool(self, "FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.advanced = api->GetBool(self, "Advanced", false);

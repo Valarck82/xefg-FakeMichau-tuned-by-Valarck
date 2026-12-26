@@ -125,6 +125,9 @@ namespace NetworkPort
 	};
 	OwnFailures OwnPassesFailed();
 
+	// How many of the dll's kernels were created on native D3D12 so far
+	uint32_t KernelsCreated();
+
 	// Something of the CUDA kernels failed on device (a kernel's creation, a launch, the self-test): XeFG's shaders run
 	// there while they stay the path, so Auto goes on to what it has after them
 	bool CudaFailed(ID3D12Device* device);

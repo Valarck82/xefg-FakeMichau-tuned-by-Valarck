@@ -3,6 +3,15 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 29+vlck v18.1 (build 98)
+
+Based on FakeMichau's Build 26, with changes from Builds 28 and 29.
+
+Changes since v18:
+
+- NVIDIA on DX12: fixed frame generation staying slower than it should for a whole session in some games. The driver could give up on
+  optimizing the shaders of **Rewritten warp** while the CPU was busy. Now it's asked to finish, automatically.
+
 ## Build 29+vlck v18 (build 96)
 
 Based on FakeMichau's Build 26, with changes from Builds 28 and 29.

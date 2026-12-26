@@ -108,6 +108,9 @@ namespace Plugin
 		// In the wave size the driver picks
 		std::atomic_bool fastWarp = true;
 		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
+		// With the rewritten warp on, NVIDIA's driver is asked to optimize the shaders once they're created, whatever the CPU is doing
+		// (FrameGenerator.cpp). Not in the menu: only the ini key DriverOptimizes turns it off
+		std::atomic_bool driverOptimizes = true;
 
 		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights

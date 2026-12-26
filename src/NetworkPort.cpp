@@ -897,6 +897,7 @@ namespace
 
 	// Set while this thread creates one of the port's own pipelines, which OnPipeline then leaves alone
 	thread_local bool creatingKernel = false;
+	std::atomic<uint32_t> kernelsCreated = 0;
 
 	// valarck: one of TunedNative.inl's kernels couldn't be created, which leaves the port alone. What it leaves off, null: not one of them
 	const char* NativeKernelFailed(const uint8_t* blob);
@@ -992,6 +993,7 @@ namespace
 		creatingKernel = true;
 		const HRESULT result = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
 		creatingKernel = false;
+		kernelsCreated++;
 		return result;
 	}
 
@@ -4069,6 +4071,8 @@ void NetworkPort::Trim()
 	ResetReuse();
 	Log::Info("Network port: not in use, its memory is given back");
 }
+
+uint32_t NetworkPort::KernelsCreated() { return kernelsCreated; }
 
 NetworkPort::OwnFailures NetworkPort::OwnPassesFailed()
 {

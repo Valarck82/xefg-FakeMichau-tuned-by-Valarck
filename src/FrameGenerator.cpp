@@ -1226,8 +1226,81 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.unetScale = dots && !failed.scale;
 }
 
+// How many contexts were created, each with XeFG's own shaders
+static uint32_t contextsCreated = 0;
+
+// NVIDIA's driver watches new shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has
+// no time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's
+// for the whole device, the game's shaders too, so only from before ours are created until the driver has had no more to see for a while
+static void DriverOptimizes(ID3D12Device* device)
+{
+	constexpr ULONGLONG IntervalMs = 1000, QuietMs = 30000, LongestMs = 120000, WatchMs = 60000;
+	constexpr uint32_t Lines = 40;
+	static struct
+	{
+		ID3D12Device* device;
+		bool usable, on, wanted;
+		BOOL more;
+		uint32_t created;
+		ULONGLONG at, since, moreAt; // the last time it was asked, the first one, and the last one that it wanted more
+	} state{};
+	static uint32_t lines = 0;
+
+	const ULONGLONG now = GetTickCount64();
+	if (state.device != device)
+	{
+		state = { device, !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE };
+	}
+	if (!state.usable)
+		return;
+
+	// Again for shaders created since, and once the rewritten warp is turned on
+	const bool enabled = Plugin::options.driverOptimizes && Plugin::options.fastWarp;
+	const uint32_t created = contextsCreated + NetworkPort::KernelsCreated();
+	if (!state.since || state.created != created || !enabled)
+	{
+		state.created = created;
+		state.wanted = true;
+		state.since = state.moreAt = now;
+	}
+
+	const bool on = enabled && state.wanted;
+	if (on ? state.on && now - state.at < IntervalMs : !state.on)
+		return;
+
+	Microsoft::WRL::ComPtr<ID3D12Device6> device6;
+	state.usable = SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device6)));
+	if (!state.usable)
+		return;
+
+	BOOL more = FALSE;
+	const HRESULT result = device6->SetBackgroundProcessingMode(on ? D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS
+		: D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
+	const bool log = lines < Lines && (FAILED(result) || on != state.on || (on && !more != !state.more));
+	lines += log;
+	if (log && FAILED(result))
+		Log::Warn("Driver optimization: it can't be {} ({:08X})", on ? "asked for" : "left to the driver again", uint32_t(result));
+	else if (log && !on)
+		Log::Info("Driver optimization: up to the driver again");
+	else if (log)
+		Log::Info("Driver optimization: {}, the driver {}", state.on ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
+	state.usable = SUCCEEDED(result);
+	state.on = on && state.usable;
+	state.more = more;
+	state.at = now;
+	if (!state.on)
+		return;
+
+	Timing::Watch(WatchMs); // to log what comes of it
+	if (more)
+		state.moreAt = now;
+	if (now - state.moreAt >= QuietMs || now - state.since >= LongestMs)
+		state.wanted = false;
+}
+
 bool FrameGenerator::CreateContext()
 {
+	contextsCreated++;
 	auto newContext = std::make_shared<Context>();
 
 	if (Hdr16() && !hdrPass.pipeline)
@@ -1433,6 +1506,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.model = PickModel(frameCount);
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
+	DriverOptimizes(device.Get());
 	// 16-bit HDR is HDR10 for XeFG (Hdr16). Not for other formats, which the dll's kernels don't write. Only what asks for them first makes a new context: turning them off and on again is a matter of not using them
 	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()) &&
 		(wanted.format == DXGI_FORMAT_R8G8B8A8_UNORM || wanted.format == DXGI_FORMAT_B8G8R8A8_UNORM ||

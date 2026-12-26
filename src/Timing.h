@@ -14,9 +14,10 @@
 
 namespace Timing
 {
-	// Someone reads the times: the tab was drawn a moment ago
+	// Someone reads the times: the tab was drawn a moment ago, or the log has them (LogChange)
 	bool Wanted();
 	void TabDrawn();
+	void Watch(uint32_t ms); // the log has them for that long from now
 
 	// A real frame's first evaluation is about to be recorded
 	void RealFrame();
