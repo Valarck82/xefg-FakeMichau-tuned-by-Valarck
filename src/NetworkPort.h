@@ -25,8 +25,9 @@ namespace NetworkPort
 	// where the device may come from. Before WaveMatrix hooks it. input: one of the game's resources
 	void LogDevice(ID3D12Device* device, ID3D12Resource* input);
 
-	// libxess_fg created pipeline state pso from shader blob (its own bytecode, before any replacement)
-	void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size);
+	// libxess_fg created pipeline state pso from shader blob (its own bytecode, before any replacement) and rootSignature,
+	// the one it sets for it
+	void OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignature, const void* blob, size_t size);
 
 	// The dll's shader for one of XeFG's (blob) that is replaced whatever the path, empty for every other: the flow
 	// upsample, which then scales its flows (XeFGFlowUp.hlsl), and the stem, which gives the same bits in less time

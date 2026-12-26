@@ -148,8 +148,8 @@ namespace
 	HRESULT Created(HRESULT hr, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** pipelineState)
 	{
 		if (SUCCEEDED(hr) && pipelineState && *pipelineState && riid == __uuidof(ID3D12PipelineState))
-			NetworkPort::OnPipeline(static_cast<ID3D12PipelineState*>(*pipelineState), desc->CS.pShaderBytecode,
-				desc->CS.BytecodeLength);
+			NetworkPort::OnPipeline(static_cast<ID3D12PipelineState*>(*pipelineState), desc->pRootSignature,
+				desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
 		return hr;
 	}
 

@@ -55,6 +55,15 @@ jobs:
           .\check_native.exe
           if ($LASTEXITCODE) { exit 1 }
 
+      - name: Run the padded splat on Windows' D3D12, also under longer root signatures
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc /I src\shaders src\shaders\tuned\check_splat.cpp d3d12.lib dxgi.lib"
+          if ($LASTEXITCODE) { exit 1 }
+          .\check_splat.exe
+          if ($LASTEXITCODE) { exit 1 }
+
       - name: Package
         shell: bash
         env:

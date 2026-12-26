@@ -3050,8 +3050,8 @@ namespace
 			// The port knows XeFG's network shaders by their bytecode
 			if (!own && WaveMatrix::InScope())
 			{
-				NetworkPort::OnPipeline(reinterpret_cast<ID3D12PipelineState*>(pso), desc->CS.pShaderBytecode,
-					desc->CS.BytecodeLength);
+				NetworkPort::OnPipeline(reinterpret_cast<ID3D12PipelineState*>(pso), desc->pRootSignature,
+					desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
 			}
 
 			return Return(pso, riid, out);

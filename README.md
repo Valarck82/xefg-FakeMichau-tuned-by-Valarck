@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 and with changes from its builds 27 and 28, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 and with changes from its builds 27, 28 and 29, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -161,5 +161,5 @@ What it changes in the original's files: `git diff ba2f839 -- src`.
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with changes from builds 27 and 28, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with changes from builds 27, 28 and 29, by Valarck in
 December 2026.

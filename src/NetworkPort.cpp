@@ -3891,7 +3891,7 @@ namespace
 	}
 } // namespace
 
-void NetworkPort::OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size)
+void NetworkPort::OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* xefgRootSignature, const void* blob, size_t size)
 {
 	if (!pso || !blob || creatingKernel)
 		return;
@@ -3922,10 +3922,15 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t 
 			};
 
 		Splat splat{ pso };
-		// XeFG's shaders carry their root signature
-		ComPtr<ID3D12RootSignature> rootSignature;
 
-		if (!create(blob, size, known.padded, rootSignature, splat.padded))
+		// It runs under the root signature XeFG sets, which has to be the very one it's created with. The one in XeFG's shader
+		// can be another: ReShade addons like RenoDX add parameters to those created through ReShade's device
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{ xefgRootSignature, { known.padded.data(), known.padded.size() } };
+		creatingKernel = true;
+		const bool padded = xefgRootSignature && SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&splat.padded)));
+		creatingKernel = false;
+
+		if (!padded)
 			Log::Warn("Padded motion vector splat: the pipeline couldn't be created, XeFG's own is used");
 
 		if ((known.cmFlows || CmFlowsOnHlsl()) &&

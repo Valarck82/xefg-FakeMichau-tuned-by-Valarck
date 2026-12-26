@@ -3,6 +3,19 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 29+vlck v18 (build 96)
+
+Based on FakeMichau's Build 26, with changes from Builds 28 and 29.
+
+Changes since v17:
+
+- No more ghosting around hands and other moving things with ReShade add-ons such as RenoDX, as in S.T.A.L.K.E.R. 2. From FakeMichau's
+  build 29.
+- Fewer dark dots on surfaces that come nearer or turn fast, and fewer double images of thin objects, in games with motion vectors smaller
+  than the output. From FakeMichau's build 29.
+- **Cleaner UI**'s fallback (games with no HUDless from nvngx or working HUDFix) keeps texts and icons clean when something of their own
+  color, such as a bright sky, passes behind them.
+
 ## Build 28+vlck v17 (build 95)
 
 Based on FakeMichau's Build 26, with changes from Build 28.

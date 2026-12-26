@@ -2,9 +2,9 @@
 // README says which one the code starts from), this fork's version, which goes up by one with each release, and its own number of the build
 #pragma once
 
-#define VLCK_BASE "Build 28"
-#define VLCK_VERSION "vlck v17"
-#define VLCK_BUILD 95
+#define VLCK_BASE "Build 29"
+#define VLCK_VERSION "vlck v18"
+#define VLCK_BUILD 96
 
 // The commit and the day: written by the workflow that compiles it, never committed
 #if __has_include("BuildCommit.h")
