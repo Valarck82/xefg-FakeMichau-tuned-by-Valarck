@@ -3,6 +3,16 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 29+vlck v18.3 (build 100)
+
+Based on FakeMichau's Build 26, with changes from Builds 28 and 29.
+
+Changes since v18.2:
+
+- **Variant** on Auto is back to how it was in v18.1. It no longer picks `DP4a` on NVIDIA's GTX cards, where it can be slower than `Stock`.
+- **Reuse coarse flow net**, **Reuse refinement flow net** and **Reuse U-Net deep layers** now work with the `Stock` variant too. The U-Net
+  one only at 2X there.
+
 ## Build 29+vlck v18.2 (build 99)
 
 Based on FakeMichau's Build 26, with changes from Builds 28 and 29.

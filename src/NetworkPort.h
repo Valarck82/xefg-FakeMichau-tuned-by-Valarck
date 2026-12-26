@@ -69,8 +69,10 @@ namespace NetworkPort
 		uint64_t uiPair = 0; // the pair of real frames for Cleaner UI, 0: off
 		ID3D12Resource* uiBare[2]{}; // the older and the newer of them without interface, null if the game doesn't give both
 	};
+	//
+	// stockReuse: the reuse options act on XeFG's own networks too, model 18's, where path is None
 	void Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, Pair pair = {}, bool paddedSplat = false,
-		bool sharp = false, OwnPasses own = {});
+		bool sharp = false, OwnPasses own = {}, bool stockReuse = false);
 	// Begin for XeFG's model 17, whose flow nets are Intel's CM kernels: they run at 0.5 for every frame, the flows are
 	// scaled to time (the generated frame's, always given) and with a key shared like above. Returns the time XeFG has to
 	// be given for it, 0 where it has to run as it is. DLSSG_TO_XEFG_FLOW_TIME=0 turns this off too

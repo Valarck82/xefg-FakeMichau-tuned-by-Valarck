@@ -1128,8 +1128,7 @@ int32_t FrameGenerator::PickModel(uint32_t frameCount)
 // port's cooperative matrix kernels; or on both the port's int8 dot product kernels, ahead of those where the device
 // prefers them, or its CUDA kernels.
 // Auto on an NVIDIA GPU, on either API: the CUDA kernels where they run and haven't failed, else LinAlg where the
-// driver has it, else the dot products where the GPU accelerates them, else XeFG's own shaders. Only DLSSG_TO_XEFG_DOT=1 puts the dot
-// products ahead of them, as on any GPU
+// driver has it, else XeFG's own shaders. Only DLSSG_TO_XEFG_DOT=1 puts the dot products ahead of them, as on any GPU
 static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 {
 	using Plugin::Xmx;
@@ -1156,7 +1155,7 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 		{
 		case Plugin::WaveMatrices::Auto:
 			return dot == D3D12OnVk::DotProducts::Preferred ? DotProduct : cuda && !NetworkPort::CudaFailed(device) ? Cuda
-				: cooperative && !nvidia ? CooperativeMatrix : dot == D3D12OnVk::DotProducts::Accelerated ? DotProduct : None;
+				: cooperative && !nvidia ? CooperativeMatrix : None;
 		case Plugin::WaveMatrices::Cuda:
 			return cuda ? Cuda : None;
 		case Plugin::WaveMatrices::CooperativeMatrix:
@@ -1180,11 +1179,9 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 	{
 	case Plugin::WaveMatrices::Auto:
 		// The dot products are only preferred on RDNA2, unless DLSSG_TO_XEFG_DOT=1 says so, and the intrinsics are
-		// AMD's: an NVIDIA GPU gets its CUDA kernels, then LinAlg. They're also what's left where the GPU accelerates them
-		// and has nothing better, as the GTX ones
+		// AMD's: an NVIDIA GPU gets its CUDA kernels, then LinAlg
 		return dots == D3D12OnVk::DotProducts::Preferred ? DotProduct : support.cuda && !NetworkPort::CudaFailed(device) ? Cuda
-			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg : dots == D3D12OnVk::DotProducts::Accelerated ? DotProduct
-			: None;
+			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg : None;
 	case Plugin::WaveMatrices::Cuda:
 		return support.cuda ? Cuda : None;
 	case Plugin::WaveMatrices::AmdIntrinsics:
@@ -1225,7 +1222,7 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.fastNetworks = dots && !failed.networks && (vulkan ? D3D12OnVk::DotSubgroupSize(device) == 32 : WaveMatrix::DotWaveSize() == 32 &&
 		WaveMatrix::Prepare(device).dots.dots == D3D12OnVk::DotProducts::Preferred); // NetworkPort.cpp's FastNetworks()
 	offers.skipWaits = vulkan;
-	offers.reuse = port;
+	offers.reuse = port || model == XeFGModels::Hlsl; // with Stock on XeFG's own networks
 	offers.unetScale = dots && !failed.scale;
 }
 
@@ -1946,7 +1943,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			scaleFlows ? flowTime : 0.0f, { scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1, frameIndex - 1, frameCount },
 			context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !Timing::CurrentShot().number,
 			{ settings.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp && !Timing::CurrentShot().number,
-				cleanPair, { bare[0], bare[1] } });
+				cleanPair, { bare[0], bare[1] } },
+			settings.model == XeFGModels::Hlsl);
 	}
 
 	// Bind only the current position and only for this Execute. OptiScaler need not

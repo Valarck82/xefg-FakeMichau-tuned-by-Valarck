@@ -42,8 +42,7 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 - Optional tweaks for all GPUs: shared flow nets, lower res MVs/depth and sharper motion (read about them below).
 - RDNA3 and RDNA4 get the biggest boost thanks to reimplementing some shaders on INT8 matrices (WMMA or LinAlg on DX12,
   cooperative matrices on Vulkan) and optimizing the kernels to take advantage of that. LinAlg can be considered WIP.
-- RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan with RADV. So do other GPUs that have those but
-  can't run INT8 matrices, such as NVIDIA's GTX 16 series.
+- RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan with RADV.
 - Nvidia RTX cards run them as CUDA kernels on their tensor cores, on DX12 and Vulkan with any driver, vkd3d-proton
   included. LinAlg takes over on DX12 where the CUDA kernels can't run.
 - vkd3d-proton doesn't expose INT8 WMMA, so on RADV XeFG runs on vkd3d-proton's Vulkan device through its
@@ -112,12 +111,10 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Variant** (Auto): which kernels run model `18`, the image is the same with all of them. It isn't saved: every start of the game is
   in Auto.
   - `Stock`: XeFG's own shaders.
-  - `DP4a`: INT8 dot products. Auto's pick on RDNA2, and on the GPUs that have them and can run none of the ones below, such as
-    NVIDIA's GTX 16 series. On Intel's it's never Auto's pick.
+  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
-  - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where neither WMMA nor
-    Cuda runs, except on RDNA2.
+  - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where none of the above run.
 - The original's **Tweaks** switch is three separate options here:
   - **Share flow nets between fake frames** (on): faster at 3x and 4x, but on `18` objects that left the screen between the
     two real frames may show artifacts. Always on at 5x, 6x and in constant fps mode.

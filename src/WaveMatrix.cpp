@@ -617,19 +617,6 @@ namespace
 			device == 0x1506;
 	}
 
-	// GPUs with an instruction for packed 4x8-bit signed dot products, by PCI ids: D3D12 doesn't say it. NVIDIA's from Pascal
-	// (GP102, 0x1B00) on. AMD's, besides RDNA2's: Navi 12 and 14, and all of RDNA3's and RDNA4's, whose APUs are Phoenix, Hawk
-	// Point, Strix and Krackan. Not Intel's, where nobody has compared them with XeFG's own shaders
-	bool AcceleratedDots(uint32_t ids)
-	{
-		const uint32_t device = ids & 0xFFFF;
-		if (ids >> 16 == 0x10DE)
-			return device >= 0x1B00;
-		constexpr uint32_t Apus[] = { 0x15BF, 0x15C8, 0x164F, 0x1900, 0x1901, 0x1902, 0x150E, 0x1586, 0x1114 };
-		return ids >> 16 == 0x1002 && ((device >= 0x7340 && device <= 0x737F) || device == 0x73F0 ||
-			(device >= 0x7440 && device <= 0x75FF) || std::ranges::find(Apus, device) != std::end(Apus));
-	}
-
 	// See Support::dots
 	D3D12OnVk::DotSupport CheckDotProducts(ID3D12Device* device)
 	{
@@ -658,8 +645,8 @@ namespace
 		else
 		{
 			const uint32_t ids = RealVendor::PciIds(device);
-			found = D3D12OnVk::DotSettings(true, ids >> 16 == 0x1002 && Rdna2(ids & 0xFFFF), AcceleratedDots(ids), 32,
-				options1.WaveLaneCountMin, options1.WaveLaneCountMax);
+			found = D3D12OnVk::DotSettings(true, ids >> 16 == 0x1002 && Rdna2(ids & 0xFFFF), 32, options1.WaveLaneCountMin,
+				options1.WaveLaneCountMax);
 			gpu = ids ? std::format("PCI {:04X}:{:04X}", ids >> 16, ids & 0xFFFF) : "no PCI ids";
 		}
 
@@ -668,8 +655,7 @@ namespace
 
 		using enum D3D12OnVk::DotProducts;
 		Log::Info("Network port: int8 dot products (DXIL): {} ({}, Shader Model 6.6 {}, waves of {}-{})",
-			found.dots == None ? "no" : std::format("{}, waves of {}", found.dots == Preferred ? "preferred" :
-				found.dots == Accelerated ? "accelerated" : "usable",
+			found.dots == None ? "no" : std::format("{}, waves of {}", found.dots == Preferred ? "preferred" : "usable",
 				found.subgroupSize), gpu, sm66, options1.WaveLaneCountMin, options1.WaveLaneCountMax);
 		return found;
 	}

@@ -62,11 +62,10 @@ namespace D3D12OnVk
 
 	// Whether the network port's int8 dot product kernels run on the device: packed 4x8-bit signed dot products the GPU
 	// accelerates (VK_KHR_shader_integer_dot_product) and compute subgroups of DotSubgroupSize. Preferred: they are
-	// what the port runs unless told otherwise, on RDNA2 (GFX10.3) on RADV, where they were made for. Accelerated: the GPU
-	// has the instruction, they run unless told otherwise where none of the port's other kernels do. Usable: only when
-	// picked. DLSSG_TO_XEFG_DOT=1 prefers them wherever they run, over cooperative matrices and CUDA kernels too, =0 says
+	// what the port runs unless told otherwise, on RDNA2 (GFX10.3) on RADV, where they were made for; other GPUs only
+	// run them when picked. DLSSG_TO_XEFG_DOT=1 prefers them wherever they run, over cooperative matrices and CUDA kernels too, =0 says
 	// they don't
-	enum class DotProducts { None, Usable, Accelerated, Preferred };
+	enum class DotProducts { None, Usable, Preferred };
 	DotProducts IntegerDotProducts(ID3D12Device* device);
 
 	// The subgroup size of the dot product kernels the port runs on the device: 64 on AMD's GFX11 on (RDNA3, RDNA4:
@@ -89,9 +88,9 @@ namespace D3D12OnVk
 		VkPhysicalDevice physicalDevice);
 
 	// DLSSG_TO_XEFG_DOT and DLSSG_TO_XEFG_DOT_WAVE applied to a GPU's dot products, which run (usable) with subgroups of
-	// minSize to maxSize: Preferred on RDNA2 (rdna2) and with DOT=1, Accelerated where the GPU has the instruction
-	// (accelerated), None with DOT=0; subgroups of DOT_WAVE, else size, as far as the GPU has them
-	DotSupport DotSettings(bool usable, bool rdna2, bool accelerated, uint32_t size, uint32_t minSize, uint32_t maxSize);
+	// minSize to maxSize: Preferred on RDNA2 (rdna2) and with DOT=1, None with DOT=0; subgroups of DOT_WAVE, else size,
+	// as far as the GPU has them
+	DotSupport DotSettings(bool usable, bool rdna2, uint32_t size, uint32_t minSize, uint32_t maxSize);
 
 	// CUDA kernels can be created on the device and launched in its command buffers, as NVAPI's cubin calls do on
 	// D3D12 (NvCuda.h), through VK_NVX_binary_import: the GPU is NVIDIA's, lists the extension and has

@@ -410,6 +410,9 @@ namespace
 		uint32_t span = 0;             // dispatches of the flow nets: counted while they run, expected while left out
 		std::vector<Capture> skipped;  // the dispatches left out so far, should XeFG record something else than expected
 
+		// With XeFG's own networks (StockReused): the parts whose last outputs are used again
+		bool stock = false, stockCoarse = false, stockRefine = false, stockDeep = false;
+
 		bool sharp = false; // the blend is SharpBlend.hlsl's
 		bool blended = false; // XeFG's blend was one the sharp one can replace
 		Capture stem;       // XeFG's stem, recorded as it is: the sharp blend needs what it was bound to
@@ -3367,6 +3370,39 @@ namespace
 		return true;
 	}
 
+	// With XeFG's own networks, whichever of its two sets of flow net shaders: true for a dispatch of a reused part, which is
+	// left out. Each layer writes a buffer or texture of its own that nothing else writes, so what it wrote the last time is
+	// still there for the layers that read it, as the port's tensors are. XeFG's barriers stay. The U-Net's deep layers only at
+	// 2X: from 3X up every generated frame of a pair would need its own output, and XeFG has one
+	bool StockReused(Recording& r)
+	{
+		if (!r.stock || !r.shader)
+			return false;
+
+		const Layer layer = r.shader->layer;
+		const bool unet = layer == Layer::UNet0;
+		if (layer == Layer::CoarseIn || layer == Layer::RefineIn || (unet && r.slots == 1))
+		{
+			const auto* k = Constants({ r.shader, r.rootSignature, r.pso, r.args });
+			const size_t size = unet ? 0 : 4; // the words with the part's size
+			if (!k || k->size() < size + 2)
+				return false;
+
+			constexpr uint64_t Stock = 3; // RecordUNet and RecordCudaUNet have 0 to 2
+			const uint32_t w = (*k)[size], h = (*k)[size + 1];
+			std::scoped_lock guard(lock);
+			ApplyReuseReset();
+			if (unet)
+				r.stockDeep = ReuseDeep(r, w, h, Stock, 1, 0);
+			else
+				(layer == Layer::CoarseIn ? r.stockCoarse : r.stockRefine) = (layer == Layer::CoarseIn ? coarseReuse : refineReuse).Due(
+					Mix(Mix(Stock, w) ^ h, TimeKey(r, !r.pair && r.slots > 1)));
+		}
+
+		return (r.stockCoarse && layer <= Layer::CoarseConv) || (r.stockRefine && layer == Layer::RefineConv) ||
+			(r.stockDeep && layer >= Layer::UNet2 && layer <= Layer::UNet6);
+	}
+
 	// The time XeFG's flow nets take, as their first layers get it in word 11 of their root constants
 	constexpr uint32_t NetTime(float time) { return uint32_t(std::clamp(int(time * 127.0f), 0, 127)); }
 
@@ -3770,7 +3806,11 @@ namespace
 		}
 
 		if (r->path == Path::None)
-			return dispatch(list, x, y, z);
+		{
+			if (!StockReused(*r))
+				dispatch(list, x, y, z);
+			return;
+		}
 
 		// A dispatch that isn't of the part being captured: the part is incomplete and must run before it
 		if (!r->captured.empty() &&
@@ -4198,7 +4238,8 @@ NetworkPort::HeapScope::~HeapScope()
 		Log::Warn("Rewritten warp: XeFG's descriptor heap wasn't created by the dll's hook, another mod's may be over it. XeFG's own passes run");
 }
 
-void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat, bool sharp, OwnPasses own)
+void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat, bool sharp, OwnPasses own,
+	bool stockReuse)
 {
 	// A new pair of real frames (every evaluation at 2X), whatever this evaluation records
 	if (pair.first || !pair.key)
@@ -4231,7 +4272,9 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	if (OwnFlowTime())
 		time = 0.0f;
 
-	if (off || (path == Path::None && time <= 0.0f && !sharp && !own.on) || !list)
+	const auto& o = Plugin::options;
+	const bool reuse = stockReuse && (o.coarseReuse > 1 || o.refineReuse > 1 || o.deepReuse > 1);
+	if (off || (path == Path::None && time <= 0.0f && !sharp && !own.on && !reuse) || !list)
 		return;
 
 	Hook(list);
@@ -4250,12 +4293,13 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	if (path == Path::None)
 		for (auto& ported : partPorted)
 			ported = false;
-	if (path == Path::None && time <= 0.0f && !sharp && !own.on)
+	if (path == Path::None && time <= 0.0f && !sharp && !own.on && !reuse)
 		return;
 
 	auto& r = current;
 	r = Recording{ list, path, time };
 	r.slot = pair.index, r.slots = (std::max)(pair.count, 1u);
+	r.stock = reuse && path == Path::None;
 	r.sharp = sharp;
 	r.own = own.on, r.uiPair = own.on ? own.uiPair : 0;
 	r.uiBare[0] = own.uiBare[0], r.uiBare[1] = own.uiBare[1];
