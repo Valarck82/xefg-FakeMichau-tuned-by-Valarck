@@ -24,11 +24,6 @@ something else. On Intel GPUs, **Rewritten warp** and **Optical warp in composit
 | **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Not part of *Apply recommended* |
 | **Reuse** of the flow nets and the U-Net, **U-Net resolution**, **Reduced MVs and depth** | More speed for some image quality. Not part of *Apply recommended* |
 
-The menu only shows what your GPU and mode can use. If a driver can't create the shaders of an option, that option is
-left out and the menu and the log say so.
-
-It's developed and tested on an RX 6700M (RDNA 2) on Linux. The other GPUs run the same passes, but
-have been tested far less, so logs from them are welcome.
 
 ## The original
 
