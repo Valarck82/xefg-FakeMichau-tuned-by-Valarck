@@ -14,7 +14,7 @@
 
 namespace Timing
 {
-	// Someone reads the times: the tab was drawn a moment ago, or the log has them (LogChange)
+	// Someone reads the times: the tab was drawn a moment ago
 	bool Wanted();
 	void TabDrawn();
 

@@ -40,47 +40,10 @@ namespace
 
 	std::deque<Real> window;
 
-	Timing::Times Average()
-	{
-		if (window.empty())
-			return {};
-
-		// The real frames of a window may not have the same number of generated ones: another multiplier, or a game that picks them as it goes
-		float ms = 0.0f;
-		uint32_t evaluations = 0;
-		for (const auto& real : window)
-			ms += real.ms, evaluations += real.evaluations;
-		return { ms / float(evaluations), ms / float(window.size()), window.back().evaluations };
-	}
-
 #include "TunedMeasure.inl"
-
-	// In the log when it changes, where the driver may make the same shaders faster while they run (FrameGenerator.cpp)
-	void LogChange()
-	{
-		constexpr float Change = 0.1f; // of what it was
-		constexpr ULONGLONG IntervalMs = 3000;
-		constexpr uint32_t Lines = 60;
-		static float logged = 0.0f;
-		static ULONGLONG at = 0;
-		static uint32_t lines = 0;
-
-		if (!Plugin::offers.driverOptimizes || measure.running || window.size() < Window || lines == Lines || GetTickCount64() - at < IntervalMs)
-			return;
-		const float now = Average().perGenerated;
-		if (std::abs(now - logged) < Change * logged)
-			return;
-		Log::Info("GPU time: {:.2f} ms per fake frame{}", now, logged ? std::format(", it was {:.2f}", logged) : "");
-		logged = now;
-		at = GetTickCount64();
-		lines++;
-	}
 } // namespace
 
-bool Timing::Wanted()
-{
-	return measure.running || GetTickCount64() - tabDrawnAt < TabIdleMs || (Plugin::offers.driverOptimizes && Plugin::options.driverOptimizes);
-}
+bool Timing::Wanted() { return measure.running || GetTickCount64() - tabDrawnAt < TabIdleMs; }
 
 void Timing::TabDrawn() { tabDrawnAt = GetTickCount64(); }
 
@@ -107,7 +70,6 @@ void Timing::Add(uint64_t frame, float ms)
 		window.push_back({ openMs, openEvaluations });
 		if (window.size() > Window)
 			window.pop_front();
-		LogChange();
 		openMs = 0.0f;
 		openEvaluations = 0;
 	}
@@ -120,7 +82,15 @@ void Timing::Add(uint64_t frame, float ms)
 Timing::Times Timing::Get()
 {
 	std::scoped_lock lock(mutex);
-	return Average();
+	if (window.empty())
+		return {};
+
+	// The real frames of a window may not have the same number of generated ones: another multiplier, or a game that picks them as it goes
+	float ms = 0.0f;
+	uint32_t evaluations = 0;
+	for (const auto& real : window)
+		ms += real.ms, evaluations += real.evaluations;
+	return { ms / float(evaluations), ms / float(window.size()), window.back().evaluations };
 }
 
 void Timing::StartMeasure() { measure.start = true; }

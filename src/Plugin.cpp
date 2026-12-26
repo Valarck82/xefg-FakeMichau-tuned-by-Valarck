@@ -573,12 +573,6 @@ namespace
 				api->SetBool(self, "ColumnSplat", enabled);
 			};
 
-		const auto setDriverOptimizes = [](bool enabled)
-			{
-				Plugin::options.driverOptimizes = enabled;
-				api->SetBool(self, "DriverOptimizes", enabled);
-			};
-
 		if (api->Button("Apply recommended"))
 		{
 			setInt("DeepReuse", Plugin::options.deepReuse, 1);
@@ -649,7 +643,6 @@ namespace
 			setFastNetworks(false);
 			setSkipWaits(false);
 			setColumnSplat(false);
-			setDriverOptimizes(false);
 			Plugin::options.sharpBlend = false;
 			api->SetBool(self, "SharpBlend", false);
 			Plugin::options.cleanUi = false;
@@ -671,17 +664,6 @@ namespace
 				missing += (missing.empty() ? "" : ", ") + std::string(name);
 		if (!missing.empty())
 			api->Text(("Not available, their shaders can't be created here (more in the log):\n" + missing).c_str());
-
-		if (offers.driverOptimizes)
-		{
-			bool driverOptimizes = Plugin::options.driverOptimizes;
-			if (api->Checkbox("Keep driver optimization on", &driverOptimizes))
-				setDriverOptimizes(driverOptimizes);
-			api->ItemTooltip("NVIDIA's driver optimizes shaders again while they run, and stops when it thinks that the CPU has no\n"
-							 "time for it. With this on it doesn't stop: for when the GPU time above stays higher than other times\n"
-							 "with the same settings. It may take some minutes to go down, and does it by itself.\n"
-							 "It's for the game's shaders too, and may cost some frame rate. Same image.");
-		}
 
 		// OptiScaler gives plugins nothing that folds. Hidden, every option stays as it is
 		bool advanced = Plugin::options.advanced;
@@ -919,7 +901,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
-		{ "reduced inputs", o.halfInputs }, { "driver optimization kept on", o.driverOptimizes }, { "debug lines", o.debugLines } };
+		{ "reduced inputs", o.halfInputs }, { "debug lines", o.debugLines } };
 	static int32_t logged[std::size(now)];
 	static uint64_t at = 0;
 	// Not every time where they change all the time: by a game that picks the frames as it goes, or by Measure
@@ -1174,7 +1156,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.unetSideHalf = api->GetBool(self, "UNetSideHalf", Plugin::options.unetSideHalf);
 	Plugin::options.opticalCompose = api->GetBool(self, "OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.fastWarp = api->GetBool(self, "Rdna2Warp", Plugin::options.fastWarp);
-	Plugin::options.driverOptimizes = api->GetBool(self, "DriverOptimizes", false);
 	Plugin::options.fastNetworks = api->GetBool(self, "FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.skipWaits = api->GetBool(self, "SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.advanced = api->GetBool(self, "Advanced", false);
