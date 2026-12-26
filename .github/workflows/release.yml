@@ -26,6 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           source .github/version.sh
+          [[ $title != *" test" ]] || { echo "::error::$title is only to be tried"; exit 1; }
           releases=repos/$GITHUB_REPOSITORY/releases
           gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" > found.json
           awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
