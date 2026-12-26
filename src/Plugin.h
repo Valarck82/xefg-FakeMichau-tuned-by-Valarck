@@ -16,7 +16,8 @@ namespace Plugin
 		Off, // Stock: XeFG's own shaders
 		Auto, // int8 dot products where the device prefers them (D3D12OnVk::IntegerDotProducts, WaveMatrix::Support::dots),
 		      // else the CUDA kernels where they run, else AMD intrinsics where there, else LinAlg; on Vulkan cooperative
-		      // matrices, which an NVIDIA GPU only runs when they're picked (FrameGenerator.cpp PickWaveMatrix)
+		      // matrices, which an NVIDIA GPU only runs when they're picked; else the dot products where the GPU accelerates
+		      // them (FrameGenerator.cpp PickWaveMatrix)
 		AmdIntrinsics,
 		LinAlg,
 		CooperativeMatrix, // Vulkan

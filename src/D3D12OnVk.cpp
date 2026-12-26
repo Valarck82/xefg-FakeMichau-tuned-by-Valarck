@@ -3536,10 +3536,12 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 	const bool usable = properties13.integerDotProduct4x8BitPackedSignedAccelerated && features13.subgroupSizeControl &&
 		features13.computeFullSubgroups && (properties13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
 		(properties11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
-	return DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
+	// Not on Intel's, where nobody has compared them with XeFG's own shaders
+	const bool accelerated = usable && properties.properties.vendorID != 0x8086;
+	return DotSettings(usable, rdna2, accelerated, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
 }
 
-D3D12OnVk::DotSupport D3D12OnVk::DotSettings(bool usable, bool rdna2, uint32_t size, uint32_t minSize, uint32_t maxSize)
+D3D12OnVk::DotSupport D3D12OnVk::DotSettings(bool usable, bool rdna2, bool accelerated, uint32_t size, uint32_t minSize, uint32_t maxSize)
 {
 	char setting[8]{};
 	const bool set = GetEnvironmentVariableA("DLSSG_TO_XEFG_DOT", setting, sizeof(setting)) != 0;
@@ -3553,7 +3555,7 @@ D3D12OnVk::DotSupport D3D12OnVk::DotSettings(bool usable, bool rdna2, uint32_t s
 		return {};
 
 	const bool preferred = (set && setting[0] == '1') || rdna2;
-	return { preferred ? DotProducts::Preferred : DotProducts::Usable, size };
+	return { preferred ? DotProducts::Preferred : accelerated ? DotProducts::Accelerated : DotProducts::Usable, size };
 }
 
 ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
@@ -3637,7 +3639,7 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	const auto dots = device->dots.dots;
 	Log::Info("D3D12OnVk: device on {}, integer dot product: {}, int8 cooperative matrices: {}, the network port's int8 "
 		"dot products: {}", device->properties.deviceName, device->integerDotProduct, device->cooperativeMatrices,
-		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" : "usable",
+		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" : dots == Accelerated ? "accelerated" : "usable",
 			device->dots.subgroupSize));
 	Log::Info("D3D12OnVk: CUDA kernels (VK_NVX_binary_import): {}. NVIDIA GPU: {}, extension listed: {}, "
 		"bufferDeviceAddress: {}, commands resolved: {}, enabled on the device: {}", device->cudaKernels, nvidia, listed,

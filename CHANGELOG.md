@@ -3,6 +3,15 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 29+vlck v18.2 (build 99)
+
+Based on FakeMichau's Build 26, with changes from Builds 28 and 29.
+
+Changes since v18.1:
+
+- **Variant** on Auto now picks `DP4a` on GPUs that have it and can't run anything better, such as NVIDIA's GTX 16 series. Before, they
+  stayed on `Stock`.
+
 ## Build 29+vlck v18.1 (build 98)
 
 Based on FakeMichau's Build 26, with changes from Builds 28 and 29.

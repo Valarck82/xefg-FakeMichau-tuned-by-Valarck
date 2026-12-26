@@ -1128,7 +1128,8 @@ int32_t FrameGenerator::PickModel(uint32_t frameCount)
 // port's cooperative matrix kernels; or on both the port's int8 dot product kernels, ahead of those where the device
 // prefers them, or its CUDA kernels.
 // Auto on an NVIDIA GPU, on either API: the CUDA kernels where they run and haven't failed, else LinAlg where the
-// driver has it, else XeFG's own shaders. Only DLSSG_TO_XEFG_DOT=1 puts the dot products ahead of them, as on any GPU
+// driver has it, else the dot products where the GPU accelerates them, else XeFG's own shaders. Only DLSSG_TO_XEFG_DOT=1 puts the dot
+// products ahead of them, as on any GPU
 static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 {
 	using Plugin::Xmx;
@@ -1155,7 +1156,7 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 		{
 		case Plugin::WaveMatrices::Auto:
 			return dot == D3D12OnVk::DotProducts::Preferred ? DotProduct : cuda && !NetworkPort::CudaFailed(device) ? Cuda
-				: cooperative && !nvidia ? CooperativeMatrix : None;
+				: cooperative && !nvidia ? CooperativeMatrix : dot == D3D12OnVk::DotProducts::Accelerated ? DotProduct : None;
 		case Plugin::WaveMatrices::Cuda:
 			return cuda ? Cuda : None;
 		case Plugin::WaveMatrices::CooperativeMatrix:
@@ -1179,9 +1180,11 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 	{
 	case Plugin::WaveMatrices::Auto:
 		// The dot products are only preferred on RDNA2, unless DLSSG_TO_XEFG_DOT=1 says so, and the intrinsics are
-		// AMD's: an NVIDIA GPU gets its CUDA kernels, then LinAlg
+		// AMD's: an NVIDIA GPU gets its CUDA kernels, then LinAlg. They're also what's left where the GPU accelerates them
+		// and has nothing better, as the GTX ones
 		return dots == D3D12OnVk::DotProducts::Preferred ? DotProduct : support.cuda && !NetworkPort::CudaFailed(device) ? Cuda
-			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg : None;
+			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg : dots == D3D12OnVk::DotProducts::Accelerated ? DotProduct
+			: None;
 	case Plugin::WaveMatrices::Cuda:
 		return support.cuda ? Cuda : None;
 	case Plugin::WaveMatrices::AmdIntrinsics:
