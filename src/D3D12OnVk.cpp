@@ -1231,7 +1231,7 @@ namespace
 		Resource* hudSways[2]{};
 		Resource* hudCounts = nullptr;
 		uint32_t bareCurrent = 0;
-		uint64_t barePair = 0, watchedPair = 0;
+		uint64_t barePair = 0;
 		TunedMap::BareWatch bareWatch;
 		VkPipelineLayout mapLayout = VK_NULL_HANDLE;
 		VkDescriptorSetLayout mapSet = VK_NULL_HANDLE;

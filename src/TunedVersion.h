@@ -3,7 +3,7 @@
 #pragma once
 
 #define VLCK_BASE "Build 30"
-#define VLCK_VERSION "vlck v20"
+#define VLCK_VERSION "vlck v20 HUDless T1"
 #define VLCK_BUILD 104
 
 // The commit and the day: written by the workflow that compiles it, never committed

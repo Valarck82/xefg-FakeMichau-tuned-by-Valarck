@@ -419,6 +419,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
 		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4, D3D12_HEAP_TYPE_READBACK));
 		pso.hudPair = pso.barePair = 0; // nothing in them yet
+		pso.bareWatch = {};
 		return ready();
 	}
 	images.bareLists = { pso.hudLists->buffer, 0, VK_WHOLE_SIZE };
@@ -431,12 +432,9 @@ bool CommandList::PrepareHud(HudImages& images)
 	const bool only = Plugin::hudlessNvngx; // by the game's image or not at all
 	if (pso.hudBare && whole(device->uiBare[0]) && whole(device->uiBare[1]))
 	{
-		if (std::exchange(pso.watchedPair, device->uiPair) != device->uiPair)
-		{
-			const auto* counts = reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped);
-			if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only))
-				Plugin::CleanUiImage(pso.bareWatch);
-		}
+		const auto* counts = reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped);
+		if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, device->uiPair))
+			Plugin::CleanUiImage(pso.bareWatch);
 		images.byBare = pso.bareWatch.use || (only && pso.bareWatch.look);
 		if (images.byBare || pso.bareWatch.look)
 		{

@@ -78,7 +78,7 @@ struct Native
 	const uint32_t* bareCounted = nullptr;
 	uint32_t tilesX = 0, tilesY = 0; // of those
 	uint32_t bareCurrent = 0, bareSet = 0;
-	uint64_t barePair = 0, watchedPair = 0;
+	uint64_t barePair = 0;
 	TunedMap::BareWatch bareWatch;
 	// The warp whose last composition was one that the kernels do, and that composition's HUD mode and debug squares
 	ID3D12PipelineState* matched = nullptr;
@@ -270,8 +270,14 @@ bool CreateNativeLists(Native& native, NativeImage& lists, uint32_t tilesX, uint
 	if (lists.texture)
 		port.retired.push_back(std::move(lists.texture));
 	lists = { CreateBuffer(NativeCountsAt(tilesX, tilesY) + TunedMap::BareWatch::Bytes(tilesX, tilesY)) };
-	if (!native.bareCounts)
+	if (&lists == &native.lists)
 	{
+		// The counters in a resized list start at zero. Don't read the previous grid
+		// or let pending copies to its readback buffer affect the new one.
+		native.bareWatch = {};
+		native.bareCounted = nullptr;
+		if (native.bareCounts)
+			port.retired.push_back(std::move(native.bareCounts));
 		void* mapped = nullptr;
 		if (!(native.bareCounts = CreateBuffer(256, D3D12_HEAP_TYPE_READBACK)) || FAILED(native.bareCounts->Map(0, nullptr, &mapped)))
 			return false;
@@ -697,12 +703,15 @@ bool RecordNativeStem(Recording& r)
 	if (bare)
 	{
 		auto& watch = native->bareWatch;
-		if (std::exchange(native->watchedPair, r.uiPair) != r.uiPair && native->bareCounted)
+		// PrepareNativeImages replaces the watch and its counters on a resize. Let it
+		// allocate the new grid even if the previous resolution was rejected.
+		if (native->bareCounted && native->tilesX == TunedMap::Groups(w[38], 16) && native->tilesY == TunedMap::Groups(w[39], 16))
 		{
-			if (watch.Pair(native->bareCounted, native->tilesX * native->tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only))
+			if (native->barePair != r.uiPair && watch.Pair(native->bareCounted, native->tilesX * native->tilesY,
+				Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, r.uiPair))
 				Plugin::CleanUiImage(watch);
+			bare = watch.use || (only && watch.look), look = watch.look;
 		}
-		bare = watch.use || (only && watch.look), look = watch.look;
 	}
 	hud = hud && (bare || !only);
 

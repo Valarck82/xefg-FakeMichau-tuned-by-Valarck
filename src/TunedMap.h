@@ -22,7 +22,7 @@ namespace TunedMap
 	// nothing is decided until enough has, and until then nothing goes by the image. One that isn't of use is looked at again now and then.
 	// And it may lack a part of the scene, as what is brightest: shaders/tuned/TunedHudTiles.comp counts what goes along with the scene, which most of
 	// the interface doesn't. Prompts, names and other markers do, so some of that is fine. It isn't seen in every scene, so such an image isn't
-	// tried again
+	// tried again until a new NVNGX scene or a new set of images
 	// One whose colors were changed afterwards, as ReShade does, differs in all of it. FrameGenerator learns the change then and gives the image
 	// with it (TunedColors.h), which is looked at from the start and isn't used until it's known to be right
 	class BareWatch
@@ -51,17 +51,36 @@ namespace TunedMap
 		// many more go along with the scene than the few that would be fine; and from the tenth, the ones of late and early. all: the tiles of
 		// an image. match: matched, for this pair. only: that there's no other way when it isn't of use, so one that is as the frame isn't
 		// refused, and the interface is seen as soon as there is any. True: use changed, or known, or same, or it's refused once more
-		bool Pair(const volatile uint32_t* counts, uint32_t all, bool match, bool only)
+		bool Pair(const volatile uint32_t* counts, uint32_t all, bool match, bool only, uint64_t pair)
 		{
+			// A 6x frame calls here five times. A retry advances once per real pair, even when
+			// there was no GPU work to read back. Reset and a new XeFG context skip pair numbers.
+			if (pair == watchedPair)
+				return false;
+			const bool cut = only && watchedPair && !Remembered(watchedPair, pair);
+			if (cut)
+				*this = BareWatch{};
+			watchedPair = pair;
 			const uint32_t tiles = counts[0], pairs = counts[1], moved = counts[2], along = counts[3], lates = counts[10], earlies = counts[11];
 			constexpr uint32_t Enough = 8, Old = 512, Long = 16, First = 32, Most = 1024, MostLooks = 64, Settled = 1024, Restarted = 4096, MostShare = 35, Calm = 4, Along = 9;
 			const bool usedBefore = use, knownBefore = known, sameBefore = same;
 			const auto start = [&] { lastPairs = pairs, lastTiles = tiles, lastMoved = moved, lastAlong = along, lastLates = lates, lastEarlies = earlies; };
+			if (cut)
+			{
+				// Ignore old accumulated counts and let in-flight pairs drain. Keep checking,
+				// but don't let the shader use the new scene before it qualifies on its own.
+				start();
+				matched = match;
+				use = !match;
+				look = match;
+				settles = true;
+				return false;
+			}
 			refused = false;
 			if (match != matched)
 			{
 				matched = match, settles = match || use;
-				if (settles) // not what it was before a pause
+				if (settles || only) // not what it was before a pause
 					left = 0;
 				use = known = lacks = differs = same = false, bad = good = calm = 0, strays = 0;
 			}
@@ -120,11 +139,25 @@ namespace TunedMap
 			}
 			if ((decides || passed >= Old) && !settles)
 				start();
+			// NVNGX has no fallback while its HUDless image is rejected. Look through a
+			// transient mismatch without a blind pause. A persistently bad source costs
+			// GPU time to probe, so space further attempts by 4, 8, 16 and at most 32 pairs.
+			// This only schedules probes. BareKnown, BareFits and the missing-scene veto
+			// still have to allow cleaning, as they did before.
+			if (!only || known)
+				retry = 0;
+			else if (refused && !lacks)
+			{
+				left = retry;
+				retry = retry ? (std::min)(2 * retry, First) : 4u;
+			}
 			look = !use && !lacks && (!left || !--left);
 			return use != usedBefore || known != knownBefore || same != sameBefore || refused;
 		}
 
 	private:
+		uint64_t watchedPair = 0;
+		uint32_t retry = 0;
 		uint32_t lastTiles = 0, lastPairs = 0, lastMoved = 0, lastAlong = 0, lastLates = 0, lastEarlies = 0, bad = 0, good = 0, wait = 32, left = 0, calm = 0;
 		int32_t strays = 0;
 		bool settles = false; // the image is another one since a moment ago
