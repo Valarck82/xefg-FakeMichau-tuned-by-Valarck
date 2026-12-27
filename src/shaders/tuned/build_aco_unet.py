@@ -68,5 +68,12 @@ with tempfile.TemporaryDirectory() as directory:
         wide = 32 if kind=='up' else 8 if kind=='pool' else 16
         tall = threads//(16 if kind=='up' else 8)*ph
         entries.append(f'\t{{ {i}, {ci}, {co}, {wide}, {tall}, {name}, TunedProductsLayers[{n}].rootSignature }},')
+    # Same grid, weights, accumulator order and root as the last layer. Keep
+    # its two rows in a loop for smaller inputs to reduce register pressure.
+    assert i == 11 and co == 16 and ctrl == 1
+    data = b.template(i,ci,co,kind,lo,ph,threads,2,'glslangValidator')
+    words = struct.unpack(f'<{len(data)//4}I',data)
+    lines += ['inline constexpr uint32_t AcoRows11[] = {']
+    lines += ['\t'+','.join(map(str,words[t:t+24]))+',' for t in range(0,len(words),24)] + ['};','']
 lines += ['inline constexpr TunedProductsLayer AcoProductLayers[] = {',*entries,'};','']
 (here/'AcoUNet.h').write_text('\n'.join(lines))

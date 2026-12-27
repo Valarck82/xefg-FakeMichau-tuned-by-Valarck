@@ -3,6 +3,22 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 30+vlck v20.1 (build 105)
+
+- **Cleaner UI** checks the game's HUDless image again sooner after a temporary mismatch through NVNGX.
+  It clears stale validation data on scene breaks and when the tile grid changes.
+  It still rejects mismatched images and keeps automatic UI detection off on this path to avoid trails.
+- **Advanced → ACO** lets you switch dedicated RDNA 2 kernels on or off during play.
+  It starts on where supported and remembers your choice independently of the other quality settings.
+  On Linux this switch controls the plugin kernels. RADV still chooses its own compiler.
+- **RDNA 2 on Windows DX12** can now use ACO for six coarse flow passes as well as six refinement passes.
+  If pipeline creation fails, the coarse net falls back to DXIL. Refinement tries the v20 kernel before DXIL.
+- **RDNA 2 on Linux with RADV** uses a lower-register last layer for unscaled U-Net inputs up to 1280×720.
+  Larger inputs keep the previous kernel.
+- Validation covered synthetic HUDless inputs and RADV shader comparisons on an RX 6700M.
+  The new Windows ACO objects were checked offline. Native Radeon execution and the moving eye icon in
+  Control Resonant have not been verified in game. Disable **ACO** in Advanced if you encounter issues.
+
 ## Build 30+vlck v20 (build 104)
 
 - Open **Advanced** for **Cleaner UI** and **Sharper motion**. Both start enabled where supported and remember

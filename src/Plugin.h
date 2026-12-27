@@ -116,7 +116,9 @@ namespace Plugin
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
 		// (TunedProducts.h), at any size. Part of Quality tweaks
 		std::atomic_bool fastNetworks = true;
-		// Automatic RDNA2 native path. Pending, active or DXIL fallback.
+		// Dedicated RDNA 2 kernels. The preference is independent of Quality tweaks.
+		std::atomic_bool acoEnabled = true;
+		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same

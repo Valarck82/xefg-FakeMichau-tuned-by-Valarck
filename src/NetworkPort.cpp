@@ -401,6 +401,7 @@ namespace
 		ID3D12GraphicsCommandList* list = nullptr;
 		Path path = Path::None;
 		float time = 0.0f;         // the frame's interpolation time when the flows are scaled to it, 0: XeFG's nets get it
+		bool allowAco = false;    // snapshot for all three networks in this recording
 		uint32_t retimed = 0;      // flow nets given 0.5 instead of time so far
 		ID3D12RootSignature* rootSignature = nullptr;
 		ID3D12PipelineState* pso = nullptr;
@@ -815,6 +816,7 @@ namespace
 		} layers[std::size(TunedProductsLayers)], acoLayers[std::size(AcoProductLayers)];
 		// Keep only the packed coefficients to make a second set of templates on demand.
 		std::vector<TunedProducts::Weights> acoWeights[std::size(AcoProductLayers)];
+		std::shared_ptr<const std::vector<uint32_t>> acoRows;
 		bool acoQueued = false, acoReady = false;
 	};
 
@@ -834,9 +836,11 @@ namespace
 		uint32_t dotTable = 0;                    // PortDotConvs' for the device's subgroup size: 0 for 32, 1 for 64
 		// Whether the coarse and the refinement net being recorded take FlowConvs' kernels
 		bool fastCoarse = false, fastRefine = false;
-		std::shared_ptr<Aco22::Direct> aco[6];
+		std::shared_ptr<Aco22::Direct> aco[12]; // refinement, then coarse
 		Aco22::Target acoTarget{};
 		int acoState = 0;
+		unsigned acoRejected = 0;
+		bool acoCoarse = false, newAco = false;
 		bool acoFailed = false, acoUNetFailed = false, acoUpFailed = false;
 		bool acoDeepReady[3]{};
 		bool fastFailed = false;                  // one of TunedNetworks.h's couldn't be created, the usual ones run
@@ -1103,7 +1107,7 @@ namespace
 			// Not a kernel that can't be created: the port has to wait for another device, and nothing is left off on that one
 			const bool removed = !ok && !stale && !D3D12OnVk::IsDevice(job.device.Get()) && FAILED(job.device->GetDeviceRemovedReason());
 
-			bool aco = false, acoUNet = false, acoUp = false, matrixTestFailed = false;
+			bool aco = false, acoUNet = false, acoUp = false, acoRows = false, matrixTestFailed = false;
 			bool faster = false, sharp = false, scale = false; // one of TunedNetworks.h's failed, SharpBlend.hlsl's, or a reduced U-Net's
 			const char* native = nullptr; // or one of TunedNative.inl's
 			{
@@ -1126,6 +1130,8 @@ namespace
 						acoUp = port.acoUpFailed = true;
 					else if (ScaleKernelFailed(job.blob.data))
 						scale = true;
+					else if (job.acoProduct && job.owner == port.products.acoRows)
+						acoRows = true;
 					else if (job.acoProduct || std::ranges::any_of(AcoDeepKernels, [&](const auto& k) { return k.blob == job.blob.data; }))
 					{
 						acoUNet = port.acoUNetFailed = true;
@@ -1157,6 +1163,8 @@ namespace
 				Log::Warn("ACO RDNA2: packed upsample unavailable, keeping the original upsample");
 			else if (matrixTestFailed)
 				Log::Warn("Network port: matrix self-test kernel unavailable, keeping the other variants");
+			else if (acoRows)
+				Log::Warn("ACO RDNA2: row loop unavailable, keeping the original last layer");
 			else if (acoUNet)
 				Log::Warn("ACO RDNA2: U-Net kernel failed, using standard U-Net kernels");
 			else if (!ok && !stale && job.owner)
@@ -1615,6 +1623,9 @@ namespace
 		// Only RDNA2, the one it's measured on: waves of 32 may not be the best for other GPUs.
 		// It's where the dot products are preferred, which takes Shader Model 6.6 and waves of 32 too
 		port.wave32 = port.dxilDots && !port.dotTable && WaveMatrix::Prepare(device).dots.dots == D3D12OnVk::DotProducts::Preferred;
+		// Allow comparison with the v20 kernels, without changing any quality settings.
+		char oldAco[8]{};
+		port.newAco = !(GetEnvironmentVariableA("DLSSG_TO_XEFG_ACO_V20", oldAco, sizeof(oldAco)) == 1 && oldAco[0] == '1');
 		if (port.wave32 && Aco22::Native())
 		{
 			const auto pci = RealVendor::KernelPciIds(device->GetAdapterLuid());
@@ -1829,10 +1840,11 @@ namespace
 
 	// Called with the recording lock. A different tensor address, extent or scale
 	// needs another immutable table. Leave the old one alive for queued frames.
-	bool PrepareDirect(uint32_t slot, const UINT (&words)[12], UINT groups, const Aco22::Buffers& buffers)
+	bool PrepareDirect(uint32_t slot, const UINT (&words)[12], Aco22::Grid grid, const Aco22::Buffers& buffers)
 	{
 		auto& entry = port.aco[slot];
-		if (entry && entry->Matches(words, groups, buffers))
+		const UINT groups = grid.spatial;
+		if (entry && entry->grid.kind == grid.kind && entry->Matches(words, groups, buffers))
 			return true;
 
 		Aco22::Args args{};
@@ -1844,17 +1856,48 @@ namespace
 		auto next = std::make_shared<Aco22::Direct>();
 		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
 		creatingKernel = true;
-		const HRESULT hr = next->Init(port.device, port.acoTarget, args, table);
+		const HRESULT hr = next->Init(port.device, port.acoTarget, args, table, grid);
 		creatingKernel = false;
 		if (FAILED(hr))
 		{
-			Log::Warn("ACO direct {}: layer {} failed {:08X}, keeping DXIL", port.acoTarget.name, slot + 2, unsigned(hr));
+			Log::Warn("ACO direct {}: kernel {} layer {} failed {:08X}", port.acoTarget.name, unsigned(grid.kind), slot % 6 + 2, unsigned(hr));
 			return false;
 		}
 		next->Retain(buffers);
 		if (entry)
 			DeferredDestroy::Add(std::move(entry));
 		entry = std::move(next);
+		return true;
+	}
+
+	// Prepare all six immutable tables before recording any of this net's direct
+	// dispatches. An unsupported kernel cannot disable the other net or size classes.
+	bool PrepareFlow(Aco22::Flow kind, Part& part, const std::vector<uint32_t>* const k[Layers], const std::vector<Capture>& c)
+	{
+		const unsigned bit = 1u << unsigned(kind);
+		if (port.acoRejected & bit)
+			return false;
+		const auto& t = part.tensors;
+		const uint32_t base = &part == &port.coarse ? 6 : 0;
+		const auto grid = Aco22::DispatchGrid(kind, t[1].width, t[1].height);
+		if (!grid.spatial || t[1].channels != (base ? 224u : 64u))
+			return false;
+		for (uint32_t i = 2; i < 8; ++i)
+		{
+			const UINT words[12] = { t[i].width, t[i].height, t[i].padded, (*k[i])[9], (*k[i])[10], 0,
+				t[i - 1].height, t[i - 1].padded, c[i].shader->clamp, 0x58544632, 0xBA75C819, 0x079EFACE };
+			const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get() };
+			if (!PrepareDirect(base + i - 2, words, grid, buffers))
+			{
+				port.acoRejected |= bit;
+				// Nothing from the failed set may be used. Retire any previous
+				// tables with queued commands, including a partially replaced set.
+				for (uint32_t j = base; j < base + 6; ++j)
+					if (port.aco[j])
+						DeferredDestroy::Add(std::move(port.aco[j]));
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -1868,7 +1911,7 @@ namespace
 			setRootSignature(list, native->pipeline.root.Get());
 			setPipelineState(list, native->pipeline.pso.Get());
 			setConstants(list, 0, 48, native->args.words, 0);
-			dispatch(list, (dst.width * dst.height + 63) / 64, 4, 1);
+			dispatch(list, native->grid.x, native->grid.y, 1);
 			UavBarrier(list);
 			return;
 		}
@@ -2417,7 +2460,7 @@ namespace
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::CoarseDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::CoarseConv, sizeClass) : nullptr;
 		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass);
-		const auto* aco = PickAco(device.Get(), r.path, sizeClass);
+		const auto* aco = r.allowAco ? PickAco(device.Get(), r.path, sizeClass) : nullptr;
 		const Blob conv = aco ? Blob{ aco->conv.blob, aco->conv.size } :
 			cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass);
 		const bool k32 = K32(r.path);
@@ -2474,10 +2517,19 @@ namespace
 		// 11764 and 12068 x6: 3x3 convs on wave matrices, dot products or CUDA kernels
 		if (cuda && !RecordCudaFlow(list, part, *pickDown, *pickConv, 112, k, c))
 			return CudaOff("a launch");
+		const auto kind = sizeClass == 0 ? Aco22::Flow::Small : sizeClass == 1 ? Aco22::Flow::Medium : Aco22::Flow::Large;
+		const bool native = r.allowAco && port.newAco && port.acoTarget.object && port.dxilDots && port.fastCoarse &&
+			PrepareFlow(kind, part, k, c);
+		if (native != port.acoCoarse)
+		{
+			port.acoCoarse = native;
+			Log::Info("ACO direct {}: coarse {}x{} {}", port.acoTarget.name, w1, h1, native ? "active" : "on DXIL");
+		}
 		for (uint32_t i = 1; i < 8 && !cuda; i++)
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In112 : ConvKind::In224, sizeClass), t[i - 1], t[i],
-				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
+				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp,
+				native && i >= 2 ? port.aco[6 + i - 2].get() : nullptr);
 		}
 
 		if (aco && !reuse)
@@ -2562,7 +2614,7 @@ namespace
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::RefineDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::RefineConv, sizeClass) : nullptr;
 		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass);
-		const auto* aco = PickAco(device.Get(), r.path, 3);
+		const auto* aco = r.allowAco ? PickAco(device.Get(), r.path, 3) : nullptr;
 		const Blob conv = aco ? Blob{ aco->conv.blob, aco->conv.size } :
 			cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass);
 		std::vector<Blob> wanted = { B(PortRefineHead), B(PortRepack16432), k32 ? B(PortRepackConvK32) : B(PortRepackConv),
@@ -2630,33 +2682,21 @@ namespace
 		if (cuda && !RecordCudaFlow(list, part, *pickDown, *pickConv, 32, k, c, reuse))
 			return CudaOff("a launch");
 		// Use the same decision for all six layers. Only replace a ready DXIL path.
-		const bool requested = port.acoTarget.object != nullptr;
+		const bool requested = r.allowAco && port.acoTarget.object != nullptr;
 		bool native = requested && !reuse && port.fastRefine && port.dxilDots &&
 			conv.data == TunedRefineConvDxil && port.acoState != 3;
 		if (native)
 		{
-			const UINT gx = (w1 * h1 + 63) / 64;
-			for (uint32_t i = 2; i < 8; ++i)
-			{
-				const UINT words[12] = { w1, h1, t[i].padded, (*k[i])[9], (*k[i])[10], 0,
-					t[i - 1].height, t[i - 1].padded, c[i].shader->clamp, 0x58544632, 0xBA75C819, 0x079EFACE };
-				const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get() };
-				if (!PrepareDirect(i - 2, words, gx, buffers))
-				{
-					native = false;
-					Log::Warn("ACO direct {}: layer {} unavailable, keeping all six on DXIL", port.acoTarget.name, i);
-					port.acoState = 3;
-					break;
-				}
-			}
-			if (native && port.acoState != 1)
-			{
-				Log::Info("ACO direct {}: six refinement passes active ({}x{})", port.acoTarget.name, w1, h1);
-				port.acoState = 1;
-			}
+			const bool tuned = port.newAco && PrepareFlow(Aco22::Flow::Refine, part, k, c);
+			native = tuned || PrepareFlow(Aco22::Flow::Legacy, part, k, c);
+			const int state = tuned ? 2 : native ? 1 : 3;
+			if (state != port.acoState)
+				Log::Info("ACO direct {}: refinement {}x{} {}", port.acoTarget.name, w1, h1,
+					tuned ? "64 threads" : native ? "256 threads (v20)" : "on DXIL");
+			port.acoState = state;
 		}
 		if (requested && !reuse)
-			Plugin::options.acoDxStatus = native ? 1 : port.acoState == 3 ? 3 : 0;
+			Plugin::options.acoDxStatus = native || (port.acoCoarse && port.fastRefine) ? 1 : port.acoState == 3 ? 3 : 0;
 		for (uint32_t i = 1; i < (reuse ? 2u : 8u) && !cuda; i++)
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
@@ -2907,6 +2947,12 @@ namespace
 				const size_t count = weights.size() / slices;
 				auto& layer = p.acoLayers[n];
 				layer.params = p.layers[n].params;
+				if (port.newAco && l.layer == 11 && slices == 1)
+				{
+					auto rows = TunedProducts::Fill(AcoRows11, 0, weights);
+					if (!rows.empty())
+						p.acoRows = std::make_shared<const std::vector<uint32_t>>(std::move(rows));
+				}
 				for (uint32_t slice = 0; slice < slices; slice++)
 				{
 					auto code = TunedProducts::Fill(l.code, slice, std::span(weights).subspan(slice * count, count));
@@ -2916,6 +2962,12 @@ namespace
 					jobs.push_back({ generation, device, { reinterpret_cast<const uint8_t*>(kept->data()), kept->size() * 4 },
 						false, { l.rootSignature.data(), l.rootSignature.size() }, kept, true });
 				}
+			}
+			if (const auto& rows = p.acoRows)
+			{
+				const auto& root = AcoProductLayers[std::size(AcoProductLayers) - 1].rootSignature;
+				jobs.push_back({ generation, device, { reinterpret_cast<const uint8_t*>(rows->data()), rows->size() * 4 },
+					false, { root.data(), root.size() }, rows, true });
 			}
 			if (!Enqueue(std::move(jobs)))
 				return fail();
@@ -3156,7 +3208,7 @@ namespace
 		// Seven layers with fewer products, at any size (RecordCoarse gets them ready)
 		const bool fewer = dot && !port.dxilDots && FastNetworks() && port.products.state == Products::Ready;
 		// Snapshot once per U-Net. The workgroup grid and the selected bytecode must stay together.
-		const bool dedicated = dot && Plugin::options.fastNetworks && !port.acoUNetFailed && D3D12OnVk::Rdna2Aco(device.Get());
+		const bool dedicated = r.allowAco && dot && Plugin::options.fastNetworks && !port.acoUNetFailed && D3D12OnVk::Rdna2Aco(device.Get());
 		const bool acoProducts = dedicated && fewer && ReadyAcoProducts(device.Get());
 		const bool acoDeep = dedicated && !port.acoUNetFailed && ReadyAcoDeep(device.Get(), sizeClass);
 		const auto* productLayers = acoProducts ? port.products.acoLayers : port.products.layers;
@@ -3171,6 +3223,11 @@ namespace
 			};
 		const auto code = [](const std::shared_ptr<const std::vector<uint32_t>>& kernel)
 			{ return Blob{ reinterpret_cast<const uint8_t*>(kernel->data()), kernel->size() * 4 }; };
+		// The looped 32x16 tail only helps on smaller full-resolution inputs.
+		// Keep the original until the optional job succeeds, and for large or scaled U-Nets.
+		const auto& rows = port.products.acoRows;
+		const bool loopRows = acoProducts && !scaled && rows && W <= 1280 && H <= 720 &&
+			port.kernels.contains(code(rows).data);
 		// The fused up + last convolution variant has dynamic extents. Only the tile
 		// changes, not W, H, the weights or the skip. Keep the user's scaled variants intact.
 		const bool optical = vulkan && D3D12OnVk::OpticalUNet(r.list);
@@ -3376,8 +3433,11 @@ namespace
 				const auto& l = productDefs[products - productLayers];
 				const uint32_t x = (outW + l.wide - 1) / l.wide, y = (outH + l.tall - 1) / l.tall;
 				const bool flat = !acoProducts && d.kind == UNetKind::Up;
-				for (const auto& kernel : products->kernels)
-					run(code(kernel).data, flat ? x * y : x, flat ? 1 : y);
+				if (loopRows && i == 11)
+					run(code(rows).data, x, y);
+				else
+					for (const auto& kernel : products->kernels)
+						run(code(kernel).data, flat ? x * y : x, flat ? 1 : y);
 			}
 			else if (dot)
 				run(blobOf(i).data, UNetDotGroups(dotOf(i), outW, outH), d.cout / (dotOf(i).OC * dotOf(i).OSPLIT));
@@ -4597,11 +4657,9 @@ void NetworkPort::Trim()
 		for (auto& entry : port.aco)
 			if (entry)
 				DeferredDestroy::Add(std::move(entry), port.lastUse);
-		if (port.acoState == 1)
-		{
-			port.acoState = 0;
-			Plugin::options.acoDxStatus = 0;
-		}
+		port.acoState = 0;
+		port.acoCoarse = false;
+		Plugin::options.acoDxStatus = 0;
 		retired = std::exchange(port.retired, {});
 		images = std::exchange(natives, {});
 	}
@@ -4808,6 +4866,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 
 	auto& r = current;
 	r = Recording{ list, path, time };
+	r.allowAco = path == Path::DotProduct && Plugin::options.acoEnabled && Plugin::options.fastNetworks;
 	r.slot = pair.index, r.slots = (std::max)(pair.count, 1u);
 	r.stock = stock && path == Path::None;
 	r.sharp = sharp;

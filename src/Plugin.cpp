@@ -204,7 +204,7 @@ namespace
 			if (model.ownKernels)
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
-				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.fastNetworks)
+				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.fastNetworks && Plugin::options.acoEnabled)
 				{
 					const bool dx = Plugin::options.acoDxAvailable && Plugin::options.acoDxStatus == 1;
 					const bool vk = Plugin::offers.acoRdna2 &&
@@ -609,6 +609,24 @@ namespace
 		api->ItemTooltip("Keeps moving textures detailed. Requires Quality tweaks and model 18.");
 		api->Disabled(false);
 
+		if (offers.acoRdna2 || o.acoDxAvailable)
+		{
+			const bool canAco = quality && o.fastNetworks && offers.fastNetworks;
+			api->Disabled(!canAco);
+			bool aco = canAco && o.acoEnabled;
+			if (api->Checkbox("ACO", &aco))
+			{
+				o.acoEnabled = aco;
+				o.acoDxStatus = 0;
+				Plugin::acoStatus = 0;
+				Plugin::acoUNet = 0;
+				NetworkPort::ResetReuse();
+				api->SetBool(self, "AdvancedACO", aco);
+			}
+			api->ItemTooltip("Use dedicated RDNA 2 kernels with DP4a. Off uses the regular kernels and keeps the other quality settings.");
+			api->Disabled(false);
+		}
+
 		if (api->Checkbox("Lossy options", &lossyEnabled))
 			SaveLossy();
 		api->ItemTooltip("Off disables all options below and remembers your preset. Performance tweaks is independent.");
@@ -746,7 +764,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
 		{ "quality tweaks", o.qualityTweaks }, { "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
-		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "skip waits", o.skipWaits },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO preference", o.acoEnabled }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
 		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines } };
@@ -995,6 +1013,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// As in build 29, saved group switches take priority over the older combined Tweaks key.
 	// New keys avoid inheriting obsolete, pre-v19 individual overrides.
 	preferCleaner = api->GetBool(self, "AdvancedCleanerUI", true);
+	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);
 	preferSharper = api->GetBool(self, "AdvancedSharperMotion", Plugin::options.sharpBlend);
 	const bool tweaks = api->GetBool(self, "Tweaks", true);
 	const bool quality = api->GetBool(self, "QualityTweaks", tweaks);

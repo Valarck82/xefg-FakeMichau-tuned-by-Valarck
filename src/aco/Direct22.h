@@ -1,4 +1,4 @@
-// RDNA 2 on native D3D12. Import the ACO refinement kernel with a direct argument table.
+// RDNA 2 on native D3D12. Import the ACO flow kernels with a direct argument table.
 #pragma once
 #include <windows.h>
 #include <dxgi1_4.h>
@@ -7,7 +7,7 @@
 #include <cstring>
 #include <cwchar>
 #include "AmdExtD3DDeviceApi.h"
-#include "DirectTargets.h"
+#include "Flow.h"
 #ifdef __MINGW32__
 __CRT_UUID_DECL(IAmdExtD3DFactory,0x014937EC,0x9288,0x446F,0xA9,0xAC,0xD7,0x5A,0x8E,0x3A,0x98,0x4F)
 __CRT_UUID_DECL(IAmdExtD3DDevice5,0xBDC14598,0xB7D2,0x4A8D,0x9C,0xA5,0x67,0x84,0x8E,0x2A,0xF7,0x45)
@@ -43,7 +43,7 @@ namespace Aco22
     {
         ComPtr<ID3D12RootSignature> root;
         ComPtr<ID3D12PipelineState> pso;
-        HRESULT Create(ID3D12Device* dev,const unsigned char* object, size_t bytes)
+        HRESULT Create(ID3D12Device* dev,const unsigned char* object, size_t bytes, UINT threads)
         {
             HMODULE amd=GetModuleHandleW(L"amdxc64.dll");
             auto proc=amd ? GetProcAddress(amd,"AmdExtD3DCreateInterface") : nullptr;
@@ -64,7 +64,7 @@ namespace Aco22
             if (!root) return E_FAIL;
             AmdExtD3DPipelineElfInfo info{};
             info.type=AmdExtD3DStructPipelineElf;
-            info.threadsPerGroup={256,1,1};
+            info.threadsPerGroup={threads,1,1};
             info.pElfBinary=object;
             info.elfSizeInBytes=bytes;
             hr=ext->CreateComputePipelineFromElf(&info,IID_PPV_ARGS(&pso));
@@ -98,6 +98,7 @@ namespace Aco22
     using Buffers = ID3D12Resource*[4];
     struct Direct
     {
+        Grid grid;
         Args args;
         ComPtr<ID3D12Resource> table;
         Pipeline pipeline;
@@ -120,10 +121,12 @@ namespace Aco22
             return true;
         }
 
-        HRESULT Init(ID3D12Device* device, Target target, const Args& values, ComPtr<ID3D12Resource> buffer)
+        HRESULT Init(ID3D12Device* device, Target target, const Args& values, ComPtr<ID3D12Resource> buffer, Grid dispatch)
         {
             if (!target.object) return DXGI_ERROR_UNSUPPORTED;
             if (!buffer) return E_OUTOFMEMORY;
+            if (!dispatch.spatial || dispatch.spatial != values.words[12]) return E_INVALIDARG;
+            grid = dispatch;
             const auto addr=buffer->GetGPUVirtualAddress();
             if (!addr || (addr>>48) || (addr&(1ull<<46)) || UINT(addr)>0xfffff000u)
                 return E_INVALIDARG;
@@ -138,13 +141,10 @@ namespace Aco22
             table=buffer;
 
             // Patch the address and distinguish pipelines bound to different immutable tables.
-            alignas(256) unsigned char object[sizeof(upload)];
-            memcpy(object,target.object,sizeof(object));
-            const UINT lo=UINT(addr),hi=UINT(addr>>32);
-            memcpy(object+Lo,&lo,4);
-            memcpy(object+Hi,&hi,4);
-            for (UINT j=0;j<8;j++) object[Hash+j]^=static_cast<unsigned char>(addr>>(8*j));
-            return pipeline.Create(device,object,sizeof(object));
+            Binary object;
+            if (!object.Load(grid.kind, target.object)) return DXGI_ERROR_UNSUPPORTED;
+            object.Bind(addr);
+            return pipeline.Create(device, object.bytes, object.size, grid.threads);
         }
     };
 }
