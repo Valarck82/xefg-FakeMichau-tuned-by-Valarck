@@ -72,6 +72,8 @@ namespace D3D12OnVk
 	// faster there), 32 on the others, among them the older AMD ones that run wave64 in two passes.
 	// DLSSG_TO_XEFG_DOT_WAVE=32 or 64 picks one, as far as the GPU has it
 	uint32_t DotSubgroupSize(ID3D12Device* device);
+	// Vulkan DP4a on RADV RDNA 2 only, independent of a forced preference for dot products.
+	bool Rdna2Aco(ID3D12Device* device);
 
 	// The device can run this fork's warp, splat and composition (TunedOptical.inl, TunedWarp.inl, TunedSplat.inl)
 	bool OwnPasses(ID3D12Device* device);
@@ -80,6 +82,7 @@ namespace D3D12OnVk
 	{
 		DotProducts dots = DotProducts::None;
 		uint32_t subgroupSize = 32;
+		bool radvRdna2 = false;
 	};
 
 	// IntegerDotProducts and DotSubgroupSize by what the GPU of physicalDevice has, whatever a device of it enabled. Also

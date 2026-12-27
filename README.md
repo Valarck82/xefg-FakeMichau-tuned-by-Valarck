@@ -10,9 +10,9 @@ does the hard part: all credit for it goes to its author. Please don't report pr
 
 ## What this fork adds
 
-The speed-ups that preserve image quality, the ones that **Apply recommended** sets in the menu, are on unless you have saved
-something else. On Intel GPUs, **Rewritten warp** and **Optical warp in composition** start off. Everything else is off, and
-**Defaults (original)** turns all of it off. Check **Advanced** to see each option on its own.
+**Quality tweaks** and **Performance tweaks** start enabled. The first groups the recommended optimizations with
+**Sharper motion** and **Cleaner UI**. The second reduces motion vector and depth resolution where supported.
+If moving edges lose detail, try turning **Performance tweaks** off. Open **Lossy options** for additional trade-offs.
 
 | Option | What it does |
 |---|---|
@@ -21,8 +21,8 @@ something else. On Intel GPUs, **Rewritten warp** and **Optical warp in composit
 | **Skip unneeded waits** | Passes that don't depend on each other run at the same time. Same image. Vulkan only |
 | **Direct output**, **Optimize MFG copies** | Fewer copies of the generated frames. Same image |
 | **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves, and keeps the UI sharper. It goes by the game's HUD-less image or OptiScaler's HUDFix, and finds the UI on its own where there's neither |
-| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Not part of *Apply recommended* |
-| **Reuse** of the flow nets and the U-Net, **U-Net resolution**, **Reduced MVs and depth** | More speed for some image quality. Not part of *Apply recommended* |
+| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Under **Lossy options** |
+| **Reuse** of the flow nets and the U-Net, **U-Net resolution** | More speed for some image quality. Under **Lossy options** |
 
 
 ## The original
@@ -34,7 +34,7 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 
 - Up to 6x frame generation. XeFG normally stops at 4x, and at 2x on non-Intel cards.
 - Works in DirectX 12 and Vulkan games.
-- Optional tweaks for all GPUs: shared flow nets, lower res MVs/depth and sharper motion (read about them below).
+- Compatible models share flow networks across generated frames at 3x and above.
 - RDNA3 and RDNA4 get the biggest boost thanks to reimplementing some shaders on INT8 matrices (WMMA or LinAlg on DX12,
   cooperative matrices on Vulkan) and optimizing the kernels to take advantage of that. LinAlg can be considered WIP.
 - RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan with RADV.
@@ -86,15 +86,13 @@ keeps loading the old one. With the game closed:
    `custom\dlssg-to-xefg-vlck\dlssg`.
 2. Delete `custom\dlssg-to-xefg`. If you want the original too, extract its zip after that.
 3. In `OptiScaler.ini`, set `FGNvngxReplacement=dlssg-to-xefg-vlck`, or pick it in the menu later as in step 4 above.
-4. To keep your settings, rename `[Plugin.dlssg-to-xefg]` to `[Plugin.dlssg-to-xefg-vlck]` in the same file. Otherwise they start
-   as **Apply recommended** leaves them.
+4. To keep your settings, rename `[Plugin.dlssg-to-xefg]` to `[Plugin.dlssg-to-xefg-vlck]` in the same file. Otherwise the new defaults apply.
 
 ## Settings
 
 The tab shows whether XeFG is running and how much GPU time it takes. Settings are saved in `OptiScaler.ini`.
 
-- **Model** (Auto): which of XeFG's networks runs. It's there on Intel GPUs, and on any other GPU with the file for `16`.
-  Changing it recreates XeFG.
+- **Model** defaults to Auto. Changing it recreates XeFG. Unavailable models are grayed out.
   - `18`: the default network, for every GPU, and the one that this fork's speed-ups are for.
   - `17`: the same network on XMX, or on Intel's own kernels on Intel GPUs without it. Intel and DX12 only.
   - `15`: made for several fake frames per real one. Intel and DX12 only.
@@ -110,18 +108,25 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
   - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where none of the above run.
-- The original's **Tweaks** switch is three separate options here:
-  - **Share flow nets between fake frames** (on): faster at 3x and 4x, but on `18` objects that left the screen between the
-    two real frames may show artifacts. Always on at 5x, 6x and in constant fps mode.
-  - **Reduced MVs and depth** (off, under *Speed-ups* with **Advanced** checked): half the output resolution where the
-    game upscales by less than 2x (up to 1.9x), and 80 % of the game's from 2x on. Faster, but edges of moving things are a little
-    less accurate.
-  - **Sharper motion** (off): keeps the detail of moving textures that XeFG blurs, most visible on roads in racing games.
-    Slightly slower.
+- **Quality tweaks** groups Direct output, optimized MFG copies, both warp optimizations, faster networks,
+  fewer waits, Sharper motion and Cleaner UI. Each runs where supported. On Intel the two warp optimizations
+  stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
+- **ACO** appears beside the active variant when compatible RDNA 2 hardware runs the dedicated kernels.
+  Use Quality tweaks and DP4a. Native Windows DX12 can accelerate six refinement passes.
+  On Linux, leave vkd3d-proton's Vulkan device enabled for the RADV flow and U-Net paths.
+  Hardware coverage is limited. Turn off Quality tweaks if you encounter issues.
+- **Performance tweaks** reduces the resolution of motion vectors and depth where possible.
+  Flow networks are shared at 3x and above on compatible models regardless of this setting.
+  On model 18, objects leaving the screen between real frames may show artifacts.
+- **Lossy options** shows extra controls for reuse, U-Net resolution and faster splat.
+  Closing the panel keeps the selected values. **Maximum savings** also enables Performance tweaks.
+- **Debug** contains debug lines and per-dispatch logging. Leave profiling off for normal play.
+- When upgrading, the group switches replace the older individual toggles. Saved reuse, splat and U-Net resolution
+  settings still apply.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
-- **Cleaner UI** (off): only for model `18`, with **UI interpolation** on. It turns on **Rewritten warp** and **Optical warp in
-  composition**, which it needs. The menu says below it how it finds the UI:
+- **Cleaner UI** runs on model 18 with Quality tweaks and UI interpolation on, where the warp shaders are available.
+  Hover over Quality tweaks for information about the UI source.
   - `Using HUDless from ...`: by the image without UI that the game gives. It gives the best result.
   - `Using HUDfix`: by the one that OptiScaler's **HUDFix** takes when **FG Input** is `OptiFG (Upscaler)`. If the menu says that
     it has the UI in it, try a lower **Limit** next to HUDFix, or a higher one if it lacks a part of the scene. If it says
@@ -129,7 +134,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     **Use Game's Reflex Markers**.
   - `Checking ..., move the camera`: it can only tell whether the image is good once something moves.
   - `using UI detection`: there's no such image, or it isn't usable, so it finds the UI on its own and makes that image itself. It cleans less.
-    The menu and the log say why the image isn't used, and name the ReShade add-ons that may be the cause.
+    Check the log for details about the HUD-less image and any ReShade add-ons.
   - `nothing to clean`, `nothing is cleaned`: the game gives the image through nvngx, so Cleaner UI goes by nothing else. It has no UI over it
     now, or isn't usable for the moment.
   - `with its colors adapted to the frame's`: a mod changes the colors after the game gives that image, and it has learnt the change.
@@ -152,7 +157,7 @@ Visual Studio 2026 (v145 toolset) and CMake on PATH. Clone with `--recursive` (o
 
 This fork's code is in the `Tuned*` files of `src` and in `src/shaders/tuned`, which has the shaders, the headers made
 from them (committed, so building the dll doesn't need a shader compiler) and the `build_*.py` scripts that make them.
-What it changes in the original's files: `git diff ba2f839 -- src`.
+See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to reproduce the native RDNA 2 objects.
 
 ## License
 

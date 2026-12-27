@@ -3,6 +3,20 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 29+vlck v19 (build 102)
+
+Based on FakeMichau's Build 26, with changes from Builds 28 and 29.
+
+- **Quality tweaks** is on by default. It groups the recommended optimizations with **Sharper motion** and **Cleaner UI** where available.
+- **Performance tweaks** is also on by default. It reduces motion vector and depth resolution where supported.
+  Turn it off if moving edges lose detail. Compatible models share flow networks at 3x and above independently of this switch.
+- **Model** and **Variant** are visible together. **Lossy options** opens the extra controls, including **Maximum savings**.
+  **Debug** keeps just the debug lines and per-dispatch logging.
+- **ACO** runs automatically on compatible RDNA 2 GPUs with Quality tweaks and DP4a. Look for ACO next to the active variant.
+  Windows DX12 uses native refinement kernels. Linux with RADV uses optimized flow and U-Net kernels on vkd3d-proton's Vulkan device.
+  Other GPUs retain their existing paths.
+- Hardware coverage is still limited. If you encounter problems with ACO, switch **Quality tweaks** off and include your GPU, driver and plugin log in the report.
+
 ## Build 29+vlck v18.2 (build 101)
 
 Based on FakeMichau's Build 26, with changes from Builds 28 and 29.

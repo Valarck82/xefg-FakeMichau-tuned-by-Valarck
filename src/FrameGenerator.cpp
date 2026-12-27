@@ -1221,6 +1221,7 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.sharpPassFailed = model == XeFGModels::Hlsl && failed.sharpPass;
 	offers.fastNetworks = dots && !failed.networks && (vulkan ? D3D12OnVk::DotSubgroupSize(device) == 32 : WaveMatrix::DotWaveSize() == 32 &&
 		WaveMatrix::Prepare(device).dots.dots == D3D12OnVk::DotProducts::Preferred); // NetworkPort.cpp's FastNetworks()
+	offers.acoRdna2 = dots && !failed.port && vulkan && D3D12OnVk::Rdna2Aco(device);
 	offers.skipWaits = vulkan;
 	offers.reuse = port || model == XeFGModels::Hlsl; // with Stock on XeFG's own networks
 	offers.unetThreeQuarters = dots;

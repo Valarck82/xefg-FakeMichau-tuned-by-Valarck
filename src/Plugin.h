@@ -50,9 +50,9 @@ namespace Plugin
 		std::atomic_bool cmFlows = true;
 		// Depth and motion vectors that come at the back buffer's size, or up to 1.9 times smaller, go to XeFG at half of
 		// it per axis (FrameGenerator::CaptureHalf)
-		std::atomic_bool halfInputs = false;
+		std::atomic_bool halfInputs = true;
 		// The final blend is the dll's own, which samples moving textures sharper (shaders/SharpBlend.hlsl). Default network
-		std::atomic_bool sharpBlend = false;
+		std::atomic_bool sharpBlend = true;
 		std::atomic<int32_t> sharpActive = 0; // Last composition: 0 XeFG's blend, 1 a pass of its own, 2 in the dll's composition. Not persisted
 		// On vkd3d-proton, where its D3D12 has int8 wave matrices or the port's dot products and its Vulkan device the
 		// network port's cooperative matrices, or where the Vulkan device runs the port's int8 dot products, or its
@@ -97,14 +97,14 @@ namespace Plugin
 		// unetScale (NetworkPort's RecordUNet). Ini key UNetSideHalf. Off by default and left out of the presets
 		std::atomic_bool unetSideHalf = false;
 
-		// Enabled by Apply recommended. The Vulkan path validates each warp/composition pair.
+		// Part of Quality tweaks. The Vulkan path validates each warp/composition pair.
 		std::atomic_bool opticalCompose = true;
 		std::atomic_bool opticalActive = false; // Last composition, not persisted
 
 		// XeFG's warp (42068B) rewritten for RDNA 2 (TunedWarp.inl): the same bytes with about half the
 		// instructions. With opticalCompose none of its images is stored, and the composition blends the colors without the
 		// rounding to 10 bits they had there: up to 1/1023 of difference, towards the exact blend.
-		// Ini key Rdna2Warp, in Apply recommended and maximum savings.
+		// Part of Quality tweaks.
 		// In the wave size the driver picks
 		std::atomic_bool fastWarp = true;
 		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
@@ -114,14 +114,16 @@ namespace Plugin
 
 		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
-		// (TunedProducts.h), at any size. Ini key FastNetworks, in Apply recommended and maximum savings
+		// (TunedProducts.h), at any size. Part of Quality tweaks
 		std::atomic_bool fastNetworks = true;
-
+		// Automatic RDNA2 native path. Pending, active or DXIL fallback.
+		std::atomic_int acoDxStatus = 0;
+		std::atomic_bool acoDxAvailable = false;
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
-		// passes and the same bytes. Ini key SkipWaits, in Apply recommended and maximum savings
+		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;
-		// The menu shows each speed-up, not only the buttons that set them. It's of the menu alone. Ini key Advanced
-		std::atomic_bool advanced = false;
+		// QualityTweaks controls the recommended group.
+		std::atomic_bool qualityTweaks = true;
 
 		// XeFG's motion vector splat for games with inverted depth, with half the writes (TunedSplat.inl): the same bytes for
 		// the motion map, the only one that reads it. With opticalCompose and fastWarp. Ini key ColumnSplat, off by default. Without
@@ -131,9 +133,8 @@ namespace Plugin
 
 		// The game's interface, which XeFG gets drawn into
 		// the frames, is found once per real frame (shaders/tuned/TunedHud.comp) and the composition takes neither its copies carried along
-		// with the scene nor a moved one where it is. Changes the image. With opticalCompose and fastWarp. Ini key CleanUi, off by
-		// default and left out of the presets
-		std::atomic_bool cleanUi = false;
+		// with the scene nor a moved one where it is. Changes the image. With opticalCompose and fastWarp, part of Quality tweaks.
+		std::atomic_bool cleanUi = true;
 		// Last composition, not persisted. 1: the interface found in the two real frames, 2: by the game's HUDless image
 		// (shaders/tuned/TunedHudBare.comp), which it takes on its own wherever there's one that is of use, 3: by it, but nothing has moved yet
 		// to tell whether it's right, 4: by nothing, nvngx's image isn't of use now (hudlessNvngx)
@@ -216,12 +217,17 @@ namespace Plugin
 		// The first two in one of their modes: with Sharper motion on or off, and UI interpolation on or, the Hudless ones, off
 		std::atomic_bool sharperFailed = false, sharperHudlessFailed = false, plainFailed = false, plainHudlessFailed = false;
 		std::atomic_bool fastNetworks = true;
+		std::atomic_bool acoRdna2 = false;
 		std::atomic_bool skipWaits = true;
 		std::atomic_bool reuse = true;          // the network port runs, or XeFG's own default network
 		std::atomic_bool unetScale = true;      // on int8 dot products, or on XeFG's own default network
 		std::atomic_bool unetThreeQuarters = true; // only on the first
 	};
 	inline Offers offers;
+	// Last full runs with the dedicated RADV kernels. Bit 0 coarse, bit 1 refinement, bit 2 creation failed.
+	inline std::atomic_uint acoUNet = 0; // Last recorded U-Net: bit 0 deep, bit 1 dynamic, bit 2 reduced resolution
+	inline std::atomic_bool acoUNetFailed = false;
+	inline std::atomic_uint acoStatus = 0;
 
 	// Optical warp in composition and Rewritten warp haven't been seen running on this GPU's maker: they start off, unless they're saved or
 	// Cleaner UI needs them

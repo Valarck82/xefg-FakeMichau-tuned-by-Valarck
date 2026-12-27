@@ -107,6 +107,7 @@ namespace NetworkPort
 	// The subgroup size one of the port's SPIR-V kernels (blob) is built for: the dot product kernels' own, 32 for the
 	// others, whose 16x16x16 cooperative matrices are spread over 32 invocations
 	uint32_t SubgroupSize(const void* blob);
+	bool AcoKernel(const void* blob);
 
 	// The cooperative matrix self-test found another layout than the kernels', or never answered: XeFG's shaders run
 	// on that device from now on

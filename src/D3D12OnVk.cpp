@@ -7,6 +7,7 @@
 #include "Plugin.h"
 
 #include "shaders/PortCudaCopy.h"
+#include "shaders/tuned/AcoCache.h"
 
 #include <dxil_spirv_c.h>
 #include <wrl/client.h>
@@ -3023,9 +3024,54 @@ namespace
 				own ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main" }; // dxil-spirv's entry point, whatever the DXIL called it
 			pipelineInfo.layout = pso->layout;
+			// Only the optional static kernels can use this cache. Keep it local to pipeline creation so the
+			// default path and the device's own pipeline cache are untouched. Different Mesa builds and GPUs
+			// use the same SPIR-V through RADV without importing incompatible machine code.
+			VkPipelineCache warm = VK_NULL_HANDLE;
+			VkPipelineCreationFeedback feedback{};
+			VkPipelineCreationFeedbackCreateInfo feedbackInfo{ VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO };
+			const bool aco = result == VK_SUCCESS && own && self->dots.radvRdna2 && NetworkPort::AcoKernel(desc->CS.pShaderBytecode);
+			if (aco)
+			{
+				VkPipelineCacheHeaderVersionOne header{};
+				static_assert(sizeof(header) == 32 && sizeof(AcoFlowCache) >= sizeof(header));
+				memcpy(&header, AcoFlowCache, sizeof(header));
+				if (header.headerSize == sizeof(header) && header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+					header.vendorID == self->properties.vendorID && header.deviceID == self->properties.deviceID &&
+					!memcmp(header.pipelineCacheUUID, self->properties.pipelineCacheUUID, VK_UUID_SIZE))
+				{
+					VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+					ci.initialDataSize = sizeof(AcoFlowCache);
+					ci.pInitialData = AcoFlowCache;
+					VkPipelineCache cache = VK_NULL_HANDLE;
+					if (vk.vkCreatePipelineCache(self->handle, &ci, nullptr, &cache) == VK_SUCCESS)
+						warm = cache;
+				}
+				if (warm && self->properties.apiVersion >= VK_API_VERSION_1_3 && vk.vkGetDeviceImageMemoryRequirements)
+				{
+					feedbackInfo.pPipelineCreationFeedback = &feedback;
+					pipelineInfo.pNext = &feedbackInfo;
+				}
+			}
 			if (result == VK_SUCCESS)
-				creating = "vkCreateComputePipelines", result = vk.vkCreateComputePipelines(self->handle, self->pipelineCache, 1, &pipelineInfo,
-					nullptr, &pso->pipeline);
+			{
+				creating = "vkCreateComputePipelines";
+				result = vk.vkCreateComputePipelines(self->handle, warm ? warm : self->pipelineCache, 1, &pipelineInfo, nullptr, &pso->pipeline);
+				if (warm)
+				{
+					vk.vkDestroyPipelineCache(self->handle, warm, nullptr);
+					if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+					{
+						pipelineInfo.pNext = nullptr;
+						feedback = {};
+						result = vk.vkCreateComputePipelines(self->handle, self->pipelineCache, 1, &pipelineInfo, nullptr, &pso->pipeline);
+					}
+				}
+				if (aco && result == VK_SUCCESS)
+					Log::Info("ACO RDNA2: network kernel ({} bytes), {}", desc->CS.BytecodeLength,
+						(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ?
+						"precompiled cache hit" : "RADV pipeline (no confirmed embedded cache hit)");
+			}
 			vk.vkDestroyShaderModule(self->handle, module, nullptr);
 
 			if (result != VK_SUCCESS)
@@ -3536,7 +3582,9 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 	const bool usable = properties13.integerDotProduct4x8BitPackedSignedAccelerated && features13.subgroupSizeControl &&
 		features13.computeFullSubgroups && (properties13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
 		(properties11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
-	return DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
+	auto support = DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
+	support.radvRdna2 = rdna2;
+	return support;
 }
 
 D3D12OnVk::DotSupport D3D12OnVk::DotSettings(bool usable, bool rdna2, uint32_t size, uint32_t minSize, uint32_t maxSize)
@@ -3674,6 +3722,14 @@ D3D12OnVk::DotProducts D3D12OnVk::IntegerDotProducts(ID3D12Device* device)
 }
 
 bool D3D12OnVk::OwnPasses(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->fastWarpSupported; }
+
+bool D3D12OnVk::Rdna2Aco(ID3D12Device* device)
+{
+	if (!IsDevice(device))
+		return false;
+	const auto& dots = As<Device>(device)->dots;
+	return dots.radvRdna2 && dots.dots != DotProducts::None && dots.subgroupSize == 32;
+}
 
 uint32_t D3D12OnVk::DotSubgroupSize(ID3D12Device* device) { return IsDevice(device) ? As<Device>(device)->dots.subgroupSize : 32; }
 
