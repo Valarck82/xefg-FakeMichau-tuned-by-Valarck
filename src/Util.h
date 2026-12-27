@@ -153,6 +153,19 @@ inline void Copy(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* destination
 	Barrier(cmdList, source, D3D12_RESOURCE_STATE_COPY_SOURCE, sourceState);
 }
 
+// The same for a part of them, at the same place in both
+inline void CopyRegion(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* destination, D3D12_RESOURCE_STATES destinationState,
+	ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState, const D3D12_BOX& box)
+{
+	const D3D12_TEXTURE_COPY_LOCATION to{ destination, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	const D3D12_TEXTURE_COPY_LOCATION from{ source, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	Barrier(cmdList, destination, destinationState, D3D12_RESOURCE_STATE_COPY_DEST);
+	Barrier(cmdList, source, sourceState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	cmdList->CopyTextureRegion(&to, box.left, box.top, 0, &from, &box);
+	Barrier(cmdList, destination, D3D12_RESOURCE_STATE_COPY_DEST, destinationState);
+	Barrier(cmdList, source, D3D12_RESOURCE_STATE_COPY_SOURCE, sourceState);
+}
+
 // Typed formats for views on typeless or depth resources. 8-bit sRGB maps to UNORM, typed UAVs can't be sRGB
 inline DXGI_FORMAT TypedFormat(DXGI_FORMAT format)
 {

@@ -3,6 +3,22 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 30+vlck v20 (build 104)
+
+- Open **Advanced** for **Cleaner UI** and **Sharper motion**. Both start enabled where supported and remember
+  your individual choices when you switch Quality tweaks off and back on.
+- Unchecking **Lossy options** stops all three reuse modes, U-Net downscaling, half-size side frames and Faster splat.
+  Rechecking it restores your preset. **Maximum savings** and **Restore defaults** only affect the lossy group.
+  Closing Advanced leaves the settings alone and shows a warning if any lossy effects are selected.
+- RDNA 2 on Linux with RADV uses packed integer arithmetic for the separate U-Net upsample on the full ACO product path.
+  The original upsample stays available. The plugin imports its compatible shader cache once per device.
+- RDNA 2 on Windows DX12 reuses the six ACO refinement argument tables while the buffers and constants match.
+  It keeps the DXIL fallback. The native GPU instructions have not changed.
+- Selected fixes from [FakeMichau's Build 30](https://github.com/FakeMichau/dlssg-to-xefg/commit/8a280d95fdbab0e592e1972ecfe09fe182e97f9c)
+  cover jitter after resizing inputs, stale letterbox pixels, Intel pipeline restoration, CUDA detection under Proton,
+  Vulkan GPU completion tracking, failed self-tests and the RADV RDNA 3/4 dot-product fallback.
+  This fork keeps models 15 and 16, LinAlg and its existing warp and UI paths.
+
 ## Build 29+vlck v19.1 (build 103)
 
 - Restored FakeMichau's Build 29 behavior for **Model**. Intel GPUs always show the selector, including the multi-frame

@@ -95,11 +95,30 @@ namespace Aco22
 
     // The GPU reads this table via its embedded VA. Never overwrite a table
     // after recording, even if options change between submissions.
+    using Buffers = ID3D12Resource*[4];
     struct Direct
     {
         Args args;
         ComPtr<ID3D12Resource> table;
         Pipeline pipeline;
+
+        // These are committed buffers. Holding them prevents pointer reuse
+        // and keeps the immutable VA table valid while commands are in flight.
+        ComPtr<ID3D12Resource> bound[4];
+        void Retain(const Buffers& buffers)
+        {
+            for (UINT i = 0; i < 4; ++i)
+                bound[i] = buffers[i];
+        }
+        bool Matches(const UINT (&words)[12], UINT groups, const Buffers& buffers) const
+        {
+            if (args.words[12] != groups || std::memcmp(args.words, words, sizeof(words)) != 0)
+                return false;
+            for (UINT i = 0; i < 4; ++i)
+                if (bound[i].Get() != buffers[i])
+                    return false;
+            return true;
+        }
 
         HRESULT Init(ID3D12Device* device, Target target, const Args& values, ComPtr<ID3D12Resource> buffer)
         {

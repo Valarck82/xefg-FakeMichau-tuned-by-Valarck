@@ -335,7 +335,7 @@ static bool OnVkd3dVulkan(const FeatureHandle& feature)
 {
 	const bool device = feature.interop && vulkanDevice;
 	const bool dots = device && Vkd3dDotProducts();
-	const bool matrices = device && D3D12OnVk::CooperativeMatrices(vulkanDevice.Get()) && !NetworkPort::MatricesFailed();
+	const bool matrices = device && D3D12OnVk::CooperativeMatrices(vulkanDevice.Get()) && !NetworkPort::MatricesFailed(vulkanDevice.Get());
 	const auto picked = Plugin::options.waveMatrices.load();
 	Plugin::vkd3dCuda = device && vkd3dCuda;
 	const bool cuda = Plugin::vkd3dCuda && (picked == Plugin::WaveMatrices::Cuda ||

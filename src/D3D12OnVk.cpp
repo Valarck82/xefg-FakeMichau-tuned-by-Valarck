@@ -359,6 +359,8 @@ namespace
 		uint32_t outputBits = 0;
 		CommandList* opticalOwner = nullptr; // only on the recording thread, never across evaluations
 		VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+		std::once_flag importAcoCache;
+		VkPipelineCache acoCache = VK_NULL_HANDLE;
 
 		// Raw and structured SRVs can be storage buffers when any 4-byte aligned range can be bound as one
 		bool storageBuffers = false;
@@ -573,6 +575,8 @@ namespace
 				vk.vkDestroyDescriptorPool(handle, pool, nullptr);
 		}
 
+		if (acoCache)
+			vk.vkDestroyPipelineCache(handle, acoCache, nullptr);
 		vk.vkDestroyPipelineCache(handle, pipelineCache, nullptr);
 	}
 
@@ -1850,7 +1854,8 @@ namespace
 	struct CommandList : Object
 	{
 		static inline const IID Iids[] = { __uuidof(IUnknown), __uuidof(ID3D12Object), __uuidof(ID3D12DeviceChild),
-			__uuidof(ID3D12CommandList), __uuidof(ID3D12GraphicsCommandList) };
+			__uuidof(ID3D12CommandList), __uuidof(ID3D12GraphicsCommandList), __uuidof(ID3D12GraphicsCommandList1),
+			__uuidof(ID3D12GraphicsCommandList2) }; // 2 for WriteBufferImmediate, of 1 there's nothing
 		static void** VTable();
 
 		VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -2041,6 +2046,9 @@ namespace
 			started = true;
 			return cmd;
 		}
+
+		// The game's command buffer can be a compute queue's, which makes no difference here
+		static D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE GetType(CommandList*) { return D3D12_COMMAND_LIST_TYPE_DIRECT; }
 
 		static HRESULT STDMETHODCALLTYPE Close(CommandList* self) { return self->allocator ? S_OK : E_FAIL; }
 
@@ -2260,6 +2268,29 @@ namespace
 
 			self->device->vk.vkCmdCopyQueryPoolResults(self->Record(), As<QueryHeap>(heap)->pool, first, count,
 				As<Resource>(destination)->buffer, offset, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+			self->device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
+		}
+
+		// Whatever the mode asks for, once all of the layer's work recorded before it is done, and visible to a CPU that
+		// has the buffer mapped. For GpuProgress, by which what that work uses is destroyed
+		static void STDMETHODCALLTYPE WriteBufferImmediate(CommandList* self, UINT count,
+			const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER* parameters, const D3D12_WRITEBUFFERIMMEDIATE_MODE*)
+		{
+			auto cmd = self->Record();
+			auto& vk = self->device->vk;
+			Barrier(self->device, cmd);
+
+			for (UINT i = 0; i < count; i++)
+			{
+				uint64_t offset = 0;
+				if (Resource* buffer = self->device->FindAddress(parameters[i].Dest, offset))
+					vk.vkCmdFillBuffer(cmd, buffer->buffer, offset, sizeof(uint32_t), parameters[i].Value);
+			}
+
+			const VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_ACCESS_HOST_READ_BIT };
+			vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0,
+				nullptr);
 			self->device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
 		}
 	};
@@ -2627,7 +2658,7 @@ namespace
 	{
 		static void** vtable = BuildVTable("ID3D12GraphicsCommandList", D3D12Vtables::GraphicsCommandListMethods,
 			CommonMethods,
-			{ METHOD(CommandList, Close), METHOD(CommandList, Reset), METHOD(CommandList, SetPipelineState),
+			{ METHOD(CommandList, GetType), METHOD(CommandList, Close), METHOD(CommandList, Reset), METHOD(CommandList, SetPipelineState),
 				METHOD(CommandList, SetDescriptorHeaps), METHOD(CommandList, SetComputeRootSignature),
 				METHOD(CommandList, SetComputeRootDescriptorTable), METHOD(CommandList, SetComputeRoot32BitConstant),
 				METHOD(CommandList, SetComputeRoot32BitConstants), METHOD(CommandList, SetComputeRootConstantBufferView),
@@ -2636,7 +2667,7 @@ namespace
 				METHOD(CommandList, Dispatch), METHOD(CommandList, ResourceBarrier), METHOD(CommandList, CopyBufferRegion),
 				METHOD(CommandList, CopyTextureRegion), METHOD(CommandList, CopyResource),
 				METHOD(CommandList, ClearUnorderedAccessViewUint), METHOD(CommandList, EndQuery),
-				METHOD(CommandList, ResolveQueryData) });
+				METHOD(CommandList, ResolveQueryData), METHOD(CommandList, WriteBufferImmediate) });
 		return vtable;
 	}
 
@@ -2843,6 +2874,16 @@ namespace
 				options->ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_2;
 				return S_OK;
 			}
+			case D3D12_FEATURE_D3D12_OPTIONS3:
+			{
+				if (size != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS3))
+					return E_INVALIDARG;
+
+				auto options = static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS3*>(data);
+				*options = {};
+				options->WriteBufferImmediateSupportFlags = D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT | D3D12_COMMAND_LIST_SUPPORT_FLAG_COMPUTE;
+				return S_OK;
+			}
 			case D3D12_FEATURE_SHADER_MODEL:
 			{
 				if (size != sizeof(D3D12_FEATURE_DATA_SHADER_MODEL))
@@ -3024,29 +3065,32 @@ namespace
 				own ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main" }; // dxil-spirv's entry point, whatever the DXIL called it
 			pipelineInfo.layout = pso->layout;
-			// Only the optional static kernels can use this cache. Keep it local to pipeline creation so the
-			// default path and the device's own pipeline cache are untouched. Different Mesa builds and GPUs
-			// use the same SPIR-V through RADV without importing incompatible machine code.
+			// Import the embedded cache at most once per device, separate from the
+			// default cache. No external synchronization flag is requested.
 			VkPipelineCache warm = VK_NULL_HANDLE;
 			VkPipelineCreationFeedback feedback{};
 			VkPipelineCreationFeedbackCreateInfo feedbackInfo{ VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO };
 			const bool aco = result == VK_SUCCESS && own && self->dots.radvRdna2 && NetworkPort::AcoKernel(desc->CS.pShaderBytecode);
 			if (aco)
 			{
-				VkPipelineCacheHeaderVersionOne header{};
-				static_assert(sizeof(header) == 32 && sizeof(AcoFlowCache) >= sizeof(header));
-				memcpy(&header, AcoFlowCache, sizeof(header));
-				if (header.headerSize == sizeof(header) && header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
-					header.vendorID == self->properties.vendorID && header.deviceID == self->properties.deviceID &&
-					!memcmp(header.pipelineCacheUUID, self->properties.pipelineCacheUUID, VK_UUID_SIZE))
-				{
-					VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-					ci.initialDataSize = sizeof(AcoFlowCache);
-					ci.pInitialData = AcoFlowCache;
-					VkPipelineCache cache = VK_NULL_HANDLE;
-					if (vk.vkCreatePipelineCache(self->handle, &ci, nullptr, &cache) == VK_SUCCESS)
-						warm = cache;
-				}
+				std::call_once(self->importAcoCache, [&]()
+					{
+						VkPipelineCacheHeaderVersionOne header{};
+						static_assert(sizeof(header) == 32 && sizeof(AcoFlowCache) >= sizeof(header));
+						memcpy(&header, AcoFlowCache, sizeof(header));
+						if (header.headerSize == sizeof(header) && header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+							header.vendorID == self->properties.vendorID && header.deviceID == self->properties.deviceID &&
+							!memcmp(header.pipelineCacheUUID, self->properties.pipelineCacheUUID, VK_UUID_SIZE))
+						{
+							VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+							ci.initialDataSize = sizeof(AcoFlowCache);
+							ci.pInitialData = AcoFlowCache;
+							VkPipelineCache cache = VK_NULL_HANDLE;
+							if (vk.vkCreatePipelineCache(self->handle, &ci, nullptr, &cache) == VK_SUCCESS)
+								self->acoCache = cache;
+						}
+					});
+				warm = self->acoCache;
 				if (warm && self->properties.apiVersion >= VK_API_VERSION_1_3 && vk.vkGetDeviceImageMemoryRequirements)
 				{
 					feedbackInfo.pPipelineCreationFeedback = &feedback;
@@ -3059,7 +3103,6 @@ namespace
 				result = vk.vkCreateComputePipelines(self->handle, warm ? warm : self->pipelineCache, 1, &pipelineInfo, nullptr, &pso->pipeline);
 				if (warm)
 				{
-					vk.vkDestroyPipelineCache(self->handle, warm, nullptr);
 					if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
 					{
 						pipelineInfo.pNext = nullptr;
@@ -3448,6 +3491,9 @@ namespace
 			return luid;
 		}
 
+		// The game's queue reports a lost device to the game, nothing here does
+		static HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason(Device*) { return S_OK; }
+
 		static HRESULT STDMETHODCALLTYPE SetResidencyPriority(Device*, UINT, ID3D12Pageable* const*,
 			const D3D12_RESIDENCY_PRIORITY*) { return S_OK; }
 	};
@@ -3465,7 +3511,7 @@ namespace
 				METHOD(DeviceMethods, CreatePlacedResource), METHOD(DeviceMethods, CreateFence),
 				METHOD(DeviceMethods, CreateQueryHeap),
 				METHOD(DeviceMethods, GetCopyableFootprints), METHOD(DeviceMethods, GetAdapterLuid),
-				METHOD(DeviceMethods, SetResidencyPriority) });
+				METHOD(DeviceMethods, GetDeviceRemovedReason), METHOD(DeviceMethods, SetResidencyPriority) });
 		return vtable;
 	}
 } // namespace
@@ -3584,6 +3630,8 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 		(properties11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
 	auto support = DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
 	support.radvRdna2 = rdna2;
+	if (support.dots == DotProducts::Usable && gfx11 && driver.driverID == VK_DRIVER_ID_MESA_RADV)
+		support.dots = DotProducts::Fallback;
 	return support;
 }
 

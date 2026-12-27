@@ -162,7 +162,8 @@ private:
 		ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState, xefgd_2d_t base, bool toPq);
 	bool CaptureColor(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState,
 		xefgd_2d_t base, ComPtr<ID3D12Resource>& copy, ComPtr<ID3D12Resource>& exact, bool keepExact);
-	bool WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated);
+	bool WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated,
+		ID3D12Resource* real, D3D12_RESOURCE_STATES realState);
 	bool MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& frame);
 	void RecordHudless(ID3D12GraphicsCommandList* cmdList, Pass& pass, const Frame& frame, ID3D12Resource* map, ID3D12Resource* target,
 		std::span<const uint32_t> constants, uint32_t x, uint32_t y);

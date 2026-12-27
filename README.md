@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 and with changes from its builds 27, 28 and 29, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 and with changes from its builds 27, 28, 29 and 30, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -12,7 +12,7 @@ does the hard part: all credit for it goes to its author. Please don't report pr
 
 **Quality tweaks** and **Performance tweaks** start enabled. The first groups the recommended optimizations with
 **Sharper motion** and **Cleaner UI**. The second reduces motion vector and depth resolution where supported.
-If moving edges lose detail, try turning **Performance tweaks** off. Open **Lossy options** for additional trade-offs.
+If moving edges lose detail, try turning **Performance tweaks** off. Open **Advanced** to adjust each quality feature or enable **Lossy options**.
 
 | Option | What it does |
 |---|---|
@@ -119,8 +119,12 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Performance tweaks** reduces the resolution of motion vectors and depth where possible.
   Flow networks are shared at 3x and above on compatible models regardless of this setting.
   On model 18, objects leaving the screen between real frames may show artifacts.
-- **Lossy options** shows extra controls for reuse, U-Net resolution and faster splat.
-  Closing the panel keeps the selected values. **Maximum savings** also enables Performance tweaks.
+- **Advanced** reveals **Cleaner UI** and **Sharper motion**, enabled by default under Quality tweaks.
+  Opening or closing Advanced leaves all settings unchanged.
+- **Lossy options** enables a separate preset for reuse, U-Net scaling and Faster splat. Uncheck it to stop
+  these effects while retaining the preset. **Maximum savings** sets the strongest preset. **Restore defaults**
+  clears the preset and switches the group off. Neither button changes Performance tweaks or quality settings.
+  Use OptiScaler's **Save Settings** to keep changes across restarts.
 - **Debug** contains debug lines and per-dispatch logging. Leave profiling off for normal play.
 - When upgrading, the group switches replace the older individual toggles. Saved reuse, splat and U-Net resolution
   settings still apply.
@@ -162,5 +166,5 @@ See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with changes from builds 27, 28 and 29, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with changes from builds 27, 28, 29 and 30, by Valarck in
 December 2026.

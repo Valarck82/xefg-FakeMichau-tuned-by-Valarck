@@ -65,7 +65,8 @@ namespace D3D12OnVk
 	// what the port runs unless told otherwise, on RDNA2 (GFX10.3) on RADV, where they were made for; other GPUs only
 	// run them when picked. DLSSG_TO_XEFG_DOT=1 prefers them wherever they run, over cooperative matrices and CUDA kernels too, =0 says
 	// they don't
-	enum class DotProducts { None, Usable, Preferred };
+	// Fallback on RADV GFX11+ comes after matrix kernels in Auto.
+	enum class DotProducts { None, Usable, Preferred, Fallback };
 	DotProducts IntegerDotProducts(ID3D12Device* device);
 
 	// The subgroup size of the dot product kernels the port runs on the device: 64 on AMD's GFX11 on (RDNA3, RDNA4:

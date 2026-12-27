@@ -1,0 +1,197 @@
+"""Run from the repository root with Python 3 and a C++23 compiler.
+Use the real tab callbacks with a fake OptiScaler settings store, without a game.
+"""
+from pathlib import Path
+import tempfile
+import subprocess as sp
+s=Path('src/Plugin.cpp').read_text()
+h=Path('src/Plugin.h').read_text()
+target=Path('src/aco/Direct22.h').read_text()
+def part(a,b,code=s):
+    i=code.index(a)
+    return code[i:code.index(b,i)]
+cpp=r'''
+#include <cassert>
+#include <cmath>
+#include <limits>
+#include <cstdint>
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <format>
+#include <span>
+#include <string>
+#include <map>
+#include <vector>
+#include <iostream>
+#include "XeFGModels.h"
+#include "aco/DirectTargets.h"
+using UINT=unsigned int;
+namespace Aco22 {''' + part('struct Target','inline bool Native()',target)+r'''
+}
+''' + part('namespace Plugin','// Optical warp in composition and Rewritten warp haven',h) +r'''
+const char* HudlessName(){return "HUDless";}
+}
+std::mutex mutex;
+struct {int model=18;} status;
+struct Mock {
+    std::vector<std::string> labels;
+    std::map<std::string,bool> saved;
+    std::string click;
+    std::map<std::string,int> ints;
+    std::map<std::string,float> floats;
+    bool disabled=false;
+    bool variantDisabled=false;
+    bool Checkbox(std::string key, bool* value){
+        labels.push_back(key);
+        if(click!=key||disabled) return false;
+        *value=!*value; return true;
+    }
+    bool Button(std::string key){labels.push_back(key);return !disabled&&click==key;}
+    bool Combo(std::string k,int* item,const char*const* names,int n,const bool* disabledItems){
+        labels.push_back(k); assert(*item<n);
+        if(k=="Variant") variantDisabled=disabled;
+        if(k=="Model"){
+            assert(Plugin::intel||Plugin::model16);
+            if(Plugin::intel){
+                assert(n==5&&std::string(names[1]).starts_with("17, ")&&std::string(names[2]).starts_with("15, "));
+                assert(disabledItems[1]==!Plugin::cmModels);
+                assert(disabledItems[2]==(!Plugin::cmModels||Plugin::ModelFailed(15)));
+                assert(disabledItems[4]==!Plugin::model16);
+                if(click=="Choose Intel MFG" && !disabledItems[2]){*item=2;return true;}
+            } else {
+                assert(n==3&&!disabledItems[2]&&std::string(names[2]).starts_with("16, "));
+            }
+        }
+        if(k=="Model"||k=="Variant") assert(std::string(names[*item])=="Auto");
+        return false;
+    }
+    void Disabled(bool b){disabled=b;}
+    void SetBool(int,const char* key,bool val){saved[key]=val;}
+    bool GetBool(int,const char* key,bool def){return saved.contains(key)?saved[key]:def;}
+    void SetInt(int,const char* k,int v){ints[k]=v;}
+    int GetInt(int,const char* k,int v){return ints.contains(k)?ints[k]:v;}
+    void SetFloat(int,const char* k,float v){floats[k]=v;}
+    float GetFloat(int,const char* k,float v){return floats.contains(k)?floats[k]:v;}
+    void Section(const char* label){labels.push_back(label);}
+    void Text(const char*){}
+    void TextDisabled(const char*){}
+    void TextColored(float,float,float,float,const char* text){labels.push_back(text);}
+    void ItemTooltip(const char*){}
+    void SameLine(){}
+    bool SliderInt(const char*,int*,int,int,const char*){return false;}
+    bool SliderFloat(const char*,float*,float,float,const char*){return false;}
+} mock;
+auto api=&mock;
+int self=0;
+namespace XeFGModel16 {bool Available(){return false;}}
+namespace Timing {struct M{bool running=false;}; M state; M MeasureState(){return state;}}
+namespace NetworkPort {unsigned resets=0; void ResetReuse(){resets++;}}
+namespace Log {void Info(const char*,const char*){}}
+void SetReuseMotion(float x){Plugin::options.reuseMotion=x;}
+''' +part('std::string ModelName','const char* VariantName')+part('bool preferSharper =','void DrawTab') +r'''
+void startup(){
+    LoadLossy();
+''' +part('preferCleaner = api->GetBool','return api->RegisterTab') +r'''
+}
+void draw(std::string key={}){
+    mock.click=key;
+    mock.labels.clear();
+    DrawSettings();
+    DrawAdvanced();
+    DrawDebug();
+    assert(!mock.disabled);
+}
+bool shows(std::string k){return std::ranges::find(mock.labels,k)!=mock.labels.end();}
+void quality(bool q){
+    auto& o=Plugin::options;
+    assert(o.qualityTweaks==q&&o.fastWarp==q&&o.opticalCompose==q&&o.fastNetworks==q);
+    assert(o.sharpBlend==q&&o.cleanUi==q&&o.skipWaits==q&&o.directOutput==(q?2:0)&&o.mfgCopies==q);
+    assert(o.shareFlows);
+}
+int main(){
+    using namespace Plugin;
+    auto& o=options;
+    dotProducts=Xmx::Supported;halfInputsUsable=true;
+    startup(); draw();quality(true);
+    assert(o.halfInputs&&o.uiInterpolation&&o.deepReuse==1&&o.unetScale==0);
+    for(auto& row:mock.labels)std::cout<<row<<" | ";
+    std::cout<<std::endl;
+    const std::vector<std::string> expected={"Settings","Variant","Quality tweaks","Performance tweaks","UI interpolation","Advanced","Debug","Debug lines","Per-dispatch profile (log)"};
+    assert(mock.labels==expected&&!mock.variantDisabled);
+    draw("Quality tweaks"); quality(false); assert(o.halfInputs);
+    draw("Performance tweaks"); quality(false); assert(!o.halfInputs);
+    SetQualityTweaks(true);o.halfInputs=true;startup();quality(false);assert(!o.halfInputs);
+    draw("Quality tweaks");quality(true);assert(!o.halfInputs);
+    assert(!shows("Maximum savings")&&!shows("Cleaner UI"));
+    draw("Advanced");
+    assert(shows("Cleaner UI")&&shows("Sharper motion")&&shows("Lossy options")&&!shows("Maximum savings"));
+    assert(std::ranges::find(mock.labels,"Sharper motion")<std::ranges::find(mock.labels,"Lossy options"));
+    draw("Cleaner UI");assert(!o.cleanUi&&o.sharpBlend);
+    draw("Quality tweaks");assert(!o.sharpBlend&&!o.cleanUi);
+    draw("Quality tweaks");assert(!o.cleanUi&&o.sharpBlend);
+    startup();assert(!o.cleanUi&&o.sharpBlend);
+    draw("Cleaner UI");draw("Sharper motion");startup();assert(!o.sharpBlend&&o.cleanUi);
+    draw("Lossy options"); assert(shows("Maximum savings")&&shows("Restore defaults")&&!shows("Apply recommended"));
+    draw("Maximum savings");
+    const auto maximum=[&](){assert(!o.halfInputs&&o.deepReuse==6&&o.coarseReuse==6&&o.refineReuse==6&&o.unetScale==2&&o.columnSplat&&o.reuseStagger);};
+    const auto full=[&](){assert(o.deepReuse==1&&o.coarseReuse==1&&o.refineReuse==1&&o.unetScale==0&&!o.columnSplat&&!o.unetSideHalf&&!o.reuseStagger&&o.reuseMotion==0.01f);};
+    maximum();
+    draw("Side frames' U-Net at 1/2 (3X and up)");assert(o.unetSideHalf);
+    draw("Advanced");assert(shows("Lossy options active")&&!shows("Maximum savings"));maximum();
+    draw("Advanced");Timing::state.running=true;draw("Lossy options");maximum();assert(!shows("Maximum savings"));
+    Timing::state.running=false;
+    offers.columnSplat=offers.reuse=offers.unetScale=false;
+    unsigned before=NetworkPort::resets;
+    draw("Lossy options");assert(!shows("Maximum savings"));full();assert(NetworkPort::resets>before);
+    assert(mock.saved.at("LossyEnabled")==false);
+    startup();full();assert(!lossyEnabled);
+    draw("Lossy options");maximum();assert(o.unetSideHalf);
+    startup();maximum();assert(o.unetSideHalf&&lossyEnabled);
+    draw("Restore defaults");full();assert(!lossyEnabled&&!o.halfInputs&&!o.sharpBlend&&o.cleanUi);
+    startup();full();assert(!lossyEnabled&&!o.halfInputs&&!o.sharpBlend&&o.cleanUi);
+    offers.columnSplat=offers.reuse=offers.unetScale=true;
+    draw("Lossy options");full();
+    draw("Maximum savings");draw("Lossy options");full();draw("Lossy options");maximum();
+    draw("Restore defaults");draw("Sharper motion");quality(true);
+    mock.saved.erase("LossyEnabled");
+    mock.ints["DeepReuse"]=99;mock.ints["RefineReuse"]=-1;mock.ints["UNetScale"]=3;
+    mock.floats["ReuseTurnStep"]=std::numeric_limits<float>::quiet_NaN();
+    startup();assert(lossyEnabled&&o.deepReuse==6&&o.refineReuse==1&&o.unetScale==2&&o.reuseMotion==0.01f);
+    draw("Restore defaults");startup();full();
+    hudlessProvided=true;o.uiInterpolation=false;draw("Cleaner UI");assert(o.cleanUi);
+    hudlessProvided=false;o.uiInterpolation=true;offers.defaultNetwork=false;draw("Sharper motion");assert(o.sharpBlend);
+    offers.defaultNetwork=true;
+    draw("Advanced");assert(!shows("Cleaner UI")&&!shows("Lossy options active"));
+    std::cout<<"PASS individual quality controls, master switch, reset, persistence, legacy and invalid values, hidden options and locks."<<std::endl;
+    draw("Debug lines");assert(o.debugLines);
+    draw("Per-dispatch profile (log)");assert(o.profile);
+    for(bool isIntel:{false,true})for(bool has16:{false,true})for(bool extension:{false,true}){
+        intel=isIntel;model16=has16;cmModels=extension;
+        status.model=isIntel&&extension?17:18;
+        draw();assert(shows("Model")==bool(isIntel||has16));assert(shows("Variant"));
+        assert(mock.variantDisabled==(status.model==17));
+    }
+    intel=true;cmModels=true;model16=false;hasXmx=true;status.model=17;
+    draw("Choose Intel MFG");assert(o.model==15&&shows("Model"));
+    o.model=0;SetModelFailed(15);draw("Choose Intel MFG");assert(o.model==0);
+    failedModels=0;cmModels=false;draw("Choose Intel MFG");assert(o.model==0&&shows("Model"));
+    std::cout<<"PASS eight menu cases, Intel 15 MFG selection, failed model and CM fallback."<<std::endl;
+    intel=false;status.model=18;vulkan=true;vkd3dVulkanAvailable=true;draw();assert(!shows("Model")&&!mock.variantDisabled&&shows("Run on vkd3d-proton's Vulkan device"));
+    using namespace Aco22;
+    int count=0;
+    for(unsigned id=0;id<65536;++id){
+        assert(!Select(0x10de0000|id).object&&!Select(0x80860000|id).object);
+        if(Select(0x10020000|id).object)count++;
+    }
+    assert(count==27);
+    for(auto [pci,id]:std::map<unsigned,int>{{0x73bf,0x36},{0x73df,0x37},{0x73ff,0x38},{0x163f,0x39},{0x743f,0x3e},{0x1681,0x3d},{0x1506,0x45}})
+        assert(Select(0x10020000|pci).object[48]==id);
+    std::cout<<"PASS menu, persistence, AMD/Intel/Proton, 7 targets and "<<count<<" PCI IDs."<<std::endl;
+}
+'''
+tmp=tempfile.TemporaryDirectory()
+lab=Path(tmp.name)
+(lab/'testui.cpp').write_text(cpp)
+sp.run(['g++','-std=c++23','-O0','-Isrc',str(lab/'testui.cpp'),'-o',str(lab/'testui')],check=True)
+sp.run([str(lab/'testui')],check=True)

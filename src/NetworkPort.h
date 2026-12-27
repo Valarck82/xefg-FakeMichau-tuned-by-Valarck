@@ -111,7 +111,7 @@ namespace NetworkPort
 
 	// The cooperative matrix self-test found another layout than the kernels', or never answered: XeFG's shaders run
 	// on that device from now on
-	bool MatricesFailed();
+	bool MatricesFailed(ID3D12Device* device);
 
 	// What of OwnPasses is off because one of its kernels couldn't be created: XeFG's passes run in its place from now on
 	struct OwnFailures

@@ -710,7 +710,7 @@ WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)
 			const bool amdIntrinsics = EnableAmdIntrinsics(device);
 			linAlgShape = CheckLinAlg(device);
 			const Support found{ amdIntrinsics, linAlgShape != LinAlgShape::None, dots,
-				NvCuda::Supported(device, KernelPciIds(device->GetAdapterLuid()) & 0xFFFF) };
+				NvCuda::Supported(device, RealVendor::PciIds(device) & 0xFFFF) };
 
 			if (linAlgShape == LinAlgShape::M16K32N8 || linAlgShape == LinAlgShape::M16K32N8Emulated)
 			{

@@ -238,6 +238,10 @@ namespace
 		}
 	}
 
+	// Menu preferences survive switching the whole group off. Only effective values
+	// in Plugin::options are consumed by the rendering thread.
+	bool preferSharper = true, preferCleaner = true;
+
 	// Apply the recommended group together. Measure still snapshots each option independently.
 	void SetQualityTweaks(bool enabled)
 	{
@@ -250,8 +254,8 @@ namespace
 		o.fastWarp = enabled;
 		o.fastNetworks = enabled;
 		o.skipWaits = enabled;
-		o.sharpBlend = enabled;
-		o.cleanUi = enabled;
+		o.sharpBlend = enabled && preferSharper;
+		o.cleanUi = enabled && preferCleaner;
 		o.qualityTweaks = enabled;
 		o.opticalActive = o.columnSplatActive = false;
 		o.fastWarpActive = o.sharpActive = o.cleanUiActive = 0;
@@ -437,8 +441,8 @@ namespace
 			"Recommended. Direct output, optimized MFG copies, optical warp in composition,\n"
 			"rewritten warp, faster networks and fewer waits where supported.\n"
 			"Sharper motion keeps moving textures detailed. Cleaner UI reduces HUD trails.\n"
-			"Both can add GPU time on model 18.";
-		if (quality && offers.defaultNetwork)
+			"Both can add GPU time on model 18. Adjust them individually in Advanced.";
+		if (Plugin::options.cleanUi && offers.defaultNetwork)
 		{
 			if (!uiInterpolation)
 				qualityTip += "\nCleaner UI is idle while UI interpolation is off.";
@@ -482,7 +486,67 @@ namespace
 		// valarck: "Debug lines" moved to the Debug section (DrawDebug)
 	}
 
-	void DrawLossyOptions()
+	// Keep the user's preset separate from the live atomics. Disabled always
+	// publishes the neutral values, even for controls hidden by a model change.
+	struct LossySettings
+	{
+		int32_t deep = 1, coarse = 1, refine = 1, scale = 0;
+		float motion = 0.01f;
+		bool stagger = false, sides = false, splat = false;
+
+		bool Active() const { return deep > 1 || coarse > 1 || refine > 1 || scale || sides || splat; }
+	};
+	LossySettings lossy;
+	bool lossyEnabled = false;
+
+	void ApplyLossy()
+	{
+		const auto settings = lossyEnabled ? lossy : LossySettings{};
+		auto& o = Plugin::options;
+		o.deepReuse = settings.deep;
+		o.coarseReuse = settings.coarse;
+		o.refineReuse = settings.refine;
+		o.unetScale = settings.scale;
+		o.reuseMotion = settings.motion;
+		o.reuseStagger = settings.stagger;
+		o.unetSideHalf = settings.sides;
+		if (o.columnSplat.exchange(settings.splat) != settings.splat)
+			o.columnSplatActive = false;
+		NetworkPort::ResetReuse();
+	}
+
+	void LoadLossy()
+	{
+		const auto& o = Plugin::options;
+		lossy.deep = std::clamp(api->GetInt(self, "DeepReuse", o.deepReuse), 1, 6);
+		lossy.coarse = std::clamp(api->GetInt(self, "CoarseReuse", o.coarseReuse), 1, 6);
+		lossy.refine = std::clamp(api->GetInt(self, "RefineReuse", o.refineReuse), 1, 6);
+		lossy.scale = std::clamp(api->GetInt(self, "UNetScale", o.unetScale), 0, 2);
+		const float step = api->GetFloat(self, "ReuseTurnStep", o.reuseMotion);
+		lossy.motion = std::isfinite(step) ? std::clamp(step, 0.0f, 0.05f) : 0.01f;
+		lossy.stagger = api->GetBool(self, "ReuseStagger", o.reuseStagger);
+		lossy.sides = api->GetBool(self, "UNetSideHalf", o.unetSideHalf);
+		lossy.splat = api->GetBool(self, "ColumnSplat", false);
+		// v19 had no master switch. Show any existing active preset as enabled.
+		lossyEnabled = api->GetBool(self, "LossyEnabled", lossy.Active());
+		ApplyLossy();
+	}
+
+	void SaveLossy()
+	{
+		ApplyLossy();
+		api->SetBool(self, "LossyEnabled", lossyEnabled);
+		api->SetInt(self, "DeepReuse", lossy.deep);
+		api->SetInt(self, "CoarseReuse", lossy.coarse);
+		api->SetInt(self, "RefineReuse", lossy.refine);
+		api->SetInt(self, "UNetScale", lossy.scale);
+		api->SetFloat(self, "ReuseTurnStep", lossy.motion);
+		api->SetBool(self, "ReuseStagger", lossy.stagger);
+		api->SetBool(self, "UNetSideHalf", lossy.sides);
+		api->SetBool(self, "ColumnSplat", lossy.splat);
+	}
+
+	void DrawAdvanced()
 	{
 		const auto& offers = Plugin::offers;
 		// The options that this driver leaves without shaders aren't there (NetworkPort::OwnPassesFailed), which is said instead of keeping quiet
@@ -502,14 +566,15 @@ namespace
 
 		auto& o = Plugin::options;
 		static bool open = false;
-		api->Checkbox("Lossy options", &open);
-		api->ItemTooltip("Show additional settings that may reduce image quality. Hiding them keeps their values.");
+		if (api->Button("Advanced"))
+			open = !open;
+		api->ItemTooltip("Show or hide individual quality controls and lossy options.");
 		if (!open)
 		{
-			if (o.deepReuse > 1 || o.coarseReuse > 1 || o.refineReuse > 1 || o.unetScale || o.unetSideHalf || o.columnSplat)
+			if (lossyEnabled && lossy.Active())
 			{
 				api->SameLine();
-				api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "Active");
+				api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "Lossy options active");
 			}
 			return;
 		}
@@ -518,81 +583,89 @@ namespace
 			api->TextDisabled("Settings are locked during measurement.");
 			return;
 		}
-		api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "These settings can reduce image quality.");
-		const auto setStagger = [](bool enabled)
-			{
-				Plugin::options.reuseStagger = enabled;
-				api->SetBool(self, "ReuseStagger", enabled);
-			};
-		const auto setInt = [](const char* key, std::atomic<int32_t>& option, int32_t value)
-			{
-				option = value;
-				api->SetInt(self, key, value);
-			};
-		const auto setSideHalf = [](bool enabled)
-			{
-				Plugin::options.unetSideHalf = enabled;
-				api->SetBool(self, "UNetSideHalf", enabled);
-			};
-		const auto setColumnSplat = [](bool enabled)
-			{
-				if (Plugin::options.columnSplat.exchange(enabled) != enabled)
-					Log::Info("Faster splat: turned {} in the menu", enabled ? "on" : "off");
-				Plugin::options.columnSplatActive = false;
-				api->SetBool(self, "ColumnSplat", enabled);
-			};
 
+		const bool quality = o.qualityTweaks;
+		const bool ui = !Plugin::hudlessProvided || o.uiInterpolation;
+		const bool canClean = quality && offers.cleanUi && o.fastWarp && o.opticalCompose && ui;
+		api->Disabled(!canClean);
+		bool cleaner = o.cleanUi;
+		if (api->Checkbox("Cleaner UI", &cleaner))
+		{
+			o.cleanUi = preferCleaner = cleaner;
+			o.cleanUiActive = 0;
+			api->SetBool(self, "AdvancedCleanerUI", cleaner);
+		}
+		api->ItemTooltip("Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
+		api->Disabled(false);
+
+		api->Disabled(!quality || !offers.defaultNetwork);
+		bool sharper = o.sharpBlend;
+		if (api->Checkbox("Sharper motion", &sharper))
+		{
+			o.sharpBlend = preferSharper = sharper;
+			o.sharpActive = o.cleanUiActive = 0;
+			api->SetBool(self, "AdvancedSharperMotion", sharper);
+		}
+		api->ItemTooltip("Keeps moving textures detailed. Requires Quality tweaks and model 18.");
+		api->Disabled(false);
+
+		if (api->Checkbox("Lossy options", &lossyEnabled))
+			SaveLossy();
+		api->ItemTooltip("Off disables all options below and remembers your preset. Performance tweaks is independent.");
+		if (!lossyEnabled)
+			return;
+		api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "These settings can reduce image quality.");
 		if (api->Button("Maximum savings"))
 		{
-			setInt("DeepReuse", o.deepReuse, 6);
-			setInt("CoarseReuse", o.coarseReuse, 6);
-			setInt("RefineReuse", o.refineReuse, 6);
-			setInt("UNetScale", o.unetScale, 2);
-			o.reuseMotion = 0.01f;
-			api->SetFloat(self, "ReuseTurnStep", 0.01f);
-			o.halfInputs = true;
-			api->SetBool(self, "PerformanceTweaks", true);
-			setStagger(true);
-			setColumnSplat(true);
+			lossy = { 6, 6, 6, 2, 0.01f, true, false, true };
+			SaveLossy();
 		}
-		api->ItemTooltip("Enables Performance tweaks, staggered reuse, half-resolution U-Net and faster splat where supported.");
+		api->ItemTooltip("Enables staggered reuse, half-resolution U-Net and faster splat where supported.");
+		api->SameLine();
+		if (api->Button("Restore defaults"))
+		{
+			lossy = {};
+			lossyEnabled = false;
+			SaveLossy();
+			return;
+		}
+		api->ItemTooltip("Reset just the lossy preset to full quality and switch it off.");
 
 		// What this device or mode has no use for isn't shown (Plugin::Offers). The preset sets them too, but they stay idle.
-		const auto every = [](const char* label, const char* key, std::atomic<int32_t>& option, const char* tooltip)
+		const auto every = [](const char* label, int32_t& option, const char* tooltip)
 			{
 				int32_t value = option;
 				if (api->SliderInt(label, &value, 1, 6, value <= 1 ? "off" : "1 of every %d"))
 				{
 					option = std::clamp(value, 1, 6);
-					api->SetInt(self, key, option);
+					SaveLossy();
 				}
 				api->ItemTooltip(tooltip);
 			};
 
 		if (offers.reuse)
 		{
-			every("Reuse U-Net deep layers", "DeepReuse", Plugin::options.deepReuse,
+			every("Reuse U-Net deep layers", lossy.deep,
 				"Runs U-Net layers 2-6 once every N evaluations per frame position, the saved output in between.\n"
 				"With the Stock variant only at 2X.");
 
-			every("Reuse coarse flow net", "CoarseReuse", Plugin::options.coarseReuse,
+			every("Reuse coarse flow net", lossy.coarse,
 				"The coarse flow net runs in full on 1 of every N real frames (its head every time).");
-			every("Reuse refinement flow net", "RefineReuse", Plugin::options.refineReuse,
+			every("Reuse refinement flow net", lossy.refine,
 				"The refinement flow net's deep layers run on 1 of every N real frames. Watch fast moving edges.");
 
-			float motion = Plugin::options.reuseMotion;
+			float motion = lossy.motion;
 			if (api->SliderFloat("Anti-ghosting on camera turns", &motion, 0.0f, 0.03f,
 				motion <= 0.0f ? "off" : "%.3f (lower = safer)"))
 			{
-				SetReuseMotion(motion);
-				api->SetFloat(self, "ReuseTurnStep", Plugin::options.reuseMotion);
+				lossy.motion = std::isfinite(motion) ? std::clamp(motion, 0.0f, 0.03f) : 0.01f;
+				SaveLossy();
 			}
 			api->ItemTooltip("With Reuse on: each time the camera's turning changes by this much, reuse drops one step,\n"
 							 "and climbs back once the turn is steady. Lower = safer, higher = saves more. 0 = off.");
 
-			bool stagger = Plugin::options.reuseStagger;
-			if (api->Checkbox("Stagger reuse full runs", &stagger))
-				setStagger(stagger);
+			if (api->Checkbox("Stagger reuse full runs", &lossy.stagger))
+				SaveLossy();
 			api->ItemTooltip("With Reuse on: each reused part runs in full on a different real frame, so frame times stay\n"
 							 "even. Same savings on average.");
 		}
@@ -600,22 +673,21 @@ namespace
 		if (offers.unetScale)
 		{
 			const char* const scaleItems[] = { "Full (as Intel's)", "3/4", "1/2" };
-			int32_t scale = std::clamp(Plugin::options.unetScale.load(), 0, 2);
+			int32_t scale = lossy.scale;
 			const bool scaleDisabled[] = { false, !offers.unetThreeQuarters, false };
 			if (scaleDisabled[scale])
 				scale = 0; // what it runs at
 			if (api->Combo("U-Net resolution", &scale, scaleItems, 3, scaleDisabled))
 			{
-				Plugin::options.unetScale = scale;
-				api->SetInt(self, "UNetScale", scale);
+				lossy.scale = std::clamp(scale, 0, 2);
+				SaveLossy();
 			}
 			api->ItemTooltip("XeFG's blending network (its biggest cost) at 3/4 or 1/2 size per axis: faster, softer edges on\n"
 							 "moving things, UI text can flicker without HUDless. Only with the DP4a and Stock variants, 3/4 only\n"
 							 "with DP4a.");
 
-			bool sideHalf = Plugin::options.unetSideHalf;
-			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &sideHalf))
-				setSideHalf(sideHalf);
+			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &lossy.sides))
+				SaveLossy();
 			api->ItemTooltip("3X: the 2nd generated frame, 4X and up: the frames away from the middle run the U-Net at 1/2,\n"
 							 "the rest at the resolution above. UI text can flicker on them without HUDless. Only\n"
 							 "with the DP4a and Stock variants.");
@@ -623,16 +695,15 @@ namespace
 
 		if (offers.columnSplat)
 		{
-			bool columnSplat = Plugin::options.columnSplat;
 			api->Disabled(!Plugin::options.fastWarp || !Plugin::options.opticalCompose);
-			if (api->Checkbox("Faster splat", &columnSplat))
-				setColumnSplat(columnSplat);
+			if (api->Checkbox("Faster splat", &lossy.splat))
+				SaveLossy();
 			api->ItemTooltip("XeFG moves every motion vector to where it lands in the generated frame. This does it with half the\n"
 							 "writes, so it saves the most while things move. Edges of moving objects become less defined, as\n"
 							 "the original splat fills them in. Needs Quality tweaks,\n"
 							 "and a game with inverted depth and motion vectors smaller than the output.");
 			api->Disabled(false);
-			if (columnSplat)
+			if (lossy.splat)
 				api->Text(Plugin::options.columnSplatActive ? "Last splat: ours" : "Last splat: XeFG's or pending");
 		}
 	}
@@ -657,7 +728,7 @@ namespace
 	{
 		DrawStatus();
 		DrawSettings();
-		DrawLossyOptions();
+		DrawAdvanced();
 		DrawDebug();
 	}
 } // namespace
@@ -914,27 +985,27 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		Plugin::options.model = XeFGModels::Hlsl;
 	Plugin::options.cmFlows = api->GetBool(self, "CmFlows", Plugin::options.cmFlows);
 	Plugin::options.vkd3dVulkan = api->GetBool(self, "Vkd3dVulkan", Plugin::options.vkd3dVulkan);
-	Plugin::options.deepReuse = std::clamp(api->GetInt(self, "DeepReuse", Plugin::options.deepReuse), 1, 6);
-	Plugin::options.coarseReuse = std::clamp(api->GetInt(self, "CoarseReuse", Plugin::options.coarseReuse), 1, 6);
-	Plugin::options.refineReuse = std::clamp(api->GetInt(self, "RefineReuse", Plugin::options.refineReuse), 1, 6);
-	SetReuseMotion(api->GetFloat(self, "ReuseTurnStep", Plugin::options.reuseMotion));
-	Plugin::options.unetScale = std::clamp(api->GetInt(self, "UNetScale", Plugin::options.unetScale), 0, 2);
+	LoadLossy();
 	SetXmxUploads(api->GetInt(self, "XmxUploads", Plugin::options.xmxUploads));
 	Plugin::options.xmxTimeTest = api->GetBool(self, "XmxTimeTest", Plugin::options.xmxTimeTest);
 	// The Variant isn't read: WaveMatrices, Wmma and NetworkPort are what earlier versions saved of it, and one that is picked once and
 	// forgotten would keep the slower kernels for good
 
-	Plugin::options.reuseStagger = api->GetBool(self, "ReuseStagger", Plugin::options.reuseStagger);
-	Plugin::options.unetSideHalf = api->GetBool(self, "UNetSideHalf", Plugin::options.unetSideHalf);
 	Plugin::options.driverOptimizes = api->GetBool(self, "DriverOptimizes", Plugin::options.driverOptimizes);
-	Plugin::options.columnSplat = api->GetBool(self, "ColumnSplat", false);
 	// As in build 29, saved group switches take priority over the older combined Tweaks key.
-	// HalfInputs, SharpBlend, CleanUi and ShareFlows are no longer menu preferences.
+	// New keys avoid inheriting obsolete, pre-v19 individual overrides.
+	preferCleaner = api->GetBool(self, "AdvancedCleanerUI", true);
+	preferSharper = api->GetBool(self, "AdvancedSharperMotion", Plugin::options.sharpBlend);
 	const bool tweaks = api->GetBool(self, "Tweaks", true);
 	const bool quality = api->GetBool(self, "QualityTweaks", tweaks);
 	// Leave developer overrides for Sharper motion and Direct output intact on first launch.
 	if (!quality || api->GetBool(self, "QualityTweaks", false))
 		SetQualityTweaks(quality);
+	else
+	{
+		Plugin::options.sharpBlend = preferSharper;
+		Plugin::options.cleanUi = preferCleaner && Plugin::options.fastWarp && Plugin::options.opticalCompose;
+	}
 	Plugin::options.halfInputs = api->GetBool(self, "PerformanceTweaks", tweaks && Plugin::options.halfInputs);
 	return api->RegisterTab(self, "dlssg-to-xefg (Valarck)", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
 }

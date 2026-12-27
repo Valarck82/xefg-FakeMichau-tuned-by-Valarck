@@ -87,7 +87,7 @@ private:
 class GpuProgress : public std::enable_shared_from_this<GpuProgress>
 {
 public:
-	// At the end of an evaluation's list. Records nothing where the list can't do the write (D3D12OnVk)
+	// At the end of an evaluation's list. Records nothing where the list can't do the write
 	void Record(ID3D12Device* device, ID3D12GraphicsCommandList* list);
 
 	// Says whether the GPU is through all evaluations so far, or through the one being recorded too (current). Also true

@@ -22,6 +22,7 @@
 #include "shaders/PortDot.h"
 #include "shaders/tuned/AcoRdna2.h"
 #include "shaders/tuned/AcoUNet.h"
+#include "shaders/tuned/AcoUp.h"
 #include "shaders/PortDotDxil.h"
 #include "shaders/PortRefine.h"
 #include "shaders/PortRefineDot.h"
@@ -67,6 +68,8 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
+#include <span>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -817,6 +820,8 @@ namespace
 
 	struct Port
 	{
+		std::function<bool()> lastUse;
+		uint64_t lastRecording = 0;
 		ID3D12Device* device = nullptr;
 		UINT increment = 0;
 		std::map<const uint8_t*, Kernel> kernels; // the created ones, by blob
@@ -832,7 +837,8 @@ namespace
 		std::shared_ptr<Aco22::Direct> aco[6];
 		Aco22::Target acoTarget{};
 		int acoState = 0;
-		bool acoFailed = false, acoUNetFailed = false;
+		bool acoFailed = false, acoUNetFailed = false, acoUpFailed = false;
+		bool acoDeepReady[3]{};
 		bool fastFailed = false;                  // one of TunedNetworks.h's couldn't be created, the usual ones run
 		bool dxilDots = false;                    // the dot product kernels are DXIL (PortDotDxil.h), not SPIR-V
 		bool wave32 = false;                      // This fork's own DXIL passes in waves of 32 where they have them (TunedNative.inl)
@@ -856,6 +862,15 @@ namespace
 
 	// Never destroyed: at process exit the device may be gone before static destructors run
 	Port& port = *new Port;
+	uint64_t recordingNumber = 0; // under lock
+
+	// Keep a failed self-test on the Vulkan device when vkd3d-proton falls
+	// back to D3D12. Release() drops the record with the wrapper, even if
+	// the port moved to another device. All access is under lock.
+	struct VulkanFailures { bool matrices = false, cuda = false; };
+	std::map<ID3D12Device*, VulkanFailures> vulkanFailures;
+
+	bool CudaUnavailable() { return port.cudaFailed || port.cudaTest == CudaTest::Failed; }
 
 	uint64_t Fnv(const void* data, size_t size)
 	{
@@ -998,6 +1013,8 @@ namespace
 		find(TunedNetworkKernels);
 		find(AcoKernels);
 		find(AcoDeepKernels);
+		if (data == AcoUp)
+			rootSignature = { PortCoopRootSignature5, sizeof(PortCoopRootSignature5) };
 #ifdef WMMA_EMULATION
 		find(PortCoopRdna3EmuKernels);
 #endif
@@ -1086,7 +1103,7 @@ namespace
 			// Not a kernel that can't be created: the port has to wait for another device, and nothing is left off on that one
 			const bool removed = !ok && !stale && !D3D12OnVk::IsDevice(job.device.Get()) && FAILED(job.device->GetDeviceRemovedReason());
 
-			bool aco = false, acoUNet = false;
+			bool aco = false, acoUNet = false, acoUp = false, matrixTestFailed = false;
 			bool faster = false, sharp = false, scale = false; // one of TunedNetworks.h's failed, SharpBlend.hlsl's, or a reduced U-Net's
 			const char* native = nullptr; // or one of TunedNative.inl's
 			{
@@ -1100,6 +1117,13 @@ namespace
 						port.cudaFailed = true;
 					else if (removed)
 						port.failed = true;
+					else if (job.blob.data == B(PortMatrixSelfTest).data)
+					{
+						port.matrixTest = MatrixTest::Failed;
+						matrixTestFailed = true;
+					}
+					else if (job.blob.data == AcoUp)
+						acoUp = port.acoUpFailed = true;
 					else if (ScaleKernelFailed(job.blob.data))
 						scale = true;
 					else if (job.acoProduct || std::ranges::any_of(AcoDeepKernels, [&](const auto& k) { return k.blob == job.blob.data; }))
@@ -1129,6 +1153,10 @@ namespace
 				Log::Error("Network port: creating a CUDA kernel failed, the CUDA kernels stay off");
 			else if (scale)
 				Log::Error("Network port: creating a kernel of the U-Net at a reduced resolution failed, it runs at XeFG's");
+			else if (acoUp)
+				Log::Warn("ACO RDNA2: packed upsample unavailable, keeping the original upsample");
+			else if (matrixTestFailed)
+				Log::Warn("Network port: matrix self-test kernel unavailable, keeping the other variants");
 			else if (acoUNet)
 				Log::Warn("ACO RDNA2: U-Net kernel failed, using standard U-Net kernels");
 			else if (!ok && !stale && job.owner)
@@ -1198,7 +1226,7 @@ namespace
 	}
 
 	// The kernels are all created. The ones that aren't are queued, with lock held
-	bool Ready(ID3D12Device* device, const std::vector<Blob>& blobs)
+	bool Ready(ID3D12Device* device, std::span<const Blob> blobs)
 	{
 		std::vector<Job> missing;
 		for (const auto& blob : blobs)
@@ -1214,6 +1242,11 @@ namespace
 			port.failed = true;
 		}
 		return false;
+	}
+
+	bool Ready(ID3D12Device* device, std::initializer_list<Blob> blobs)
+	{
+		return Ready(device, std::span<const Blob>(blobs.begin(), blobs.size()));
 	}
 
 	const Kernel& K(const uint8_t* blob) { return port.kernels.at(blob); }
@@ -1542,10 +1575,33 @@ namespace
 	bool Prepare(ID3D12Device* device)
 	{
 		if (port.device == device)
+		{
+			if (port.lastRecording != recordingNumber && DeferredDestroy::currentDone)
+			{
+				port.lastRecording = recordingNumber;
+				port.lastUse = DeferredDestroy::currentDone;
+			}
 			return !port.failed;
+		}
 
+		if (port.device)
+		{
+			if (!port.dxilDots)
+				vulkanFailures[port.device] = { port.matrixTest == MatrixTest::Failed, CudaUnavailable() };
+			// Descriptor tables, ACO PSOs and tensors can still belong to recorded lists.
+			auto done = std::move(port.lastUse);
+			DeferredDestroy::Add(std::make_shared<Port>(std::move(port)), std::move(done));
+		}
 		port = Port{};
 		port.device = device;
+		port.lastUse = DeferredDestroy::currentDone;
+		port.lastRecording = recordingNumber;
+		if (auto it = vulkanFailures.find(device); it != vulkanFailures.end())
+		{
+			if (it->second.matrices)
+				port.matrixTest = MatrixTest::Failed;
+			port.cudaFailed = it->second.cuda;
+		}
 		Plugin::acoStatus = 0;
 		Plugin::acoUNet = 0;
 		Plugin::acoUNetFailed = false;
@@ -1773,11 +1829,17 @@ namespace
 
 	// Called with the recording lock. A different tensor address, extent or scale
 	// needs another immutable table. Leave the old one alive for queued frames.
-	bool PrepareDirect(uint32_t slot, const Aco22::Args& args)
+	bool PrepareDirect(uint32_t slot, const UINT (&words)[12], UINT groups, const Aco22::Buffers& buffers)
 	{
 		auto& entry = port.aco[slot];
-		if (entry && !std::memcmp(entry->args.words, args.words, sizeof(args.words)))
+		if (entry && entry->Matches(words, groups, buffers))
 			return true;
+
+		Aco22::Args args{};
+		args.words[12] = groups;
+		if (!groups || groups > 65535 || !args.Set(words, buffers[0], buffers[1], buffers[2], buffers[3]) ||
+			((args.words[25] | args.words[29]) & 0x4000u))
+			return false;
 
 		auto next = std::make_shared<Aco22::Direct>();
 		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
@@ -1789,6 +1851,7 @@ namespace
 			Log::Warn("ACO direct {}: layer {} failed {:08X}, keeping DXIL", port.acoTarget.name, slot + 2, unsigned(hr));
 			return false;
 		}
+		next->Retain(buffers);
 		if (entry)
 			DeferredDestroy::Add(std::move(entry));
 		entry = std::move(next);
@@ -2577,11 +2640,8 @@ namespace
 			{
 				const UINT words[12] = { w1, h1, t[i].padded, (*k[i])[9], (*k[i])[10], 0,
 					t[i - 1].height, t[i - 1].padded, c[i].shader->clamp, 0x58544632, 0xBA75C819, 0x079EFACE };
-				Aco22::Args args{};
-				args.words[12] = gx;
-				if (!gx || gx > 65535 || !args.Set(words, t[i - 1].buffer.Get(), part.weights[i].Get(),
-					part.params[i].Get(), t[i].buffer.Get()) || ((args.words[25] | args.words[29]) & 0x4000u) ||
-					!PrepareDirect(i - 2, args))
+				const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get() };
+				if (!PrepareDirect(i - 2, words, gx, buffers))
 				{
 					native = false;
 					Log::Warn("ACO direct {}: layer {} unavailable, keeping all six on DXIL", port.acoTarget.name, i);
@@ -2875,13 +2935,18 @@ namespace
 
 	bool ReadyAcoDeep(ID3D12Device* device, int sizeClass)
 	{
-		std::vector<Blob> wanted;
-		for (const auto& l : AcoDeepLayers)
+		// Port::kernels lives until the device changes. No allocations or
+		// repeated lookups once this size has all five shaders.
+		if (port.acoDeepReady[sizeClass])
+			return true;
+		std::array<Blob, std::size(AcoDeepLayers)> wanted{};
+		for (size_t i = 0; i < wanted.size(); i++)
 		{
-			const auto& v = l.sizes[sizeClass];
-			wanted.push_back({ v.blob, v.size });
+			const auto& v = AcoDeepLayers[i].sizes[sizeClass];
+			wanted[i] = { v.blob, v.size };
 		}
-		return Ready(device, wanted);
+		port.acoDeepReady[sizeClass] = Ready(device, wanted);
+		return port.acoDeepReady[sizeClass];
 	}
 
 	// A generated frame further from its pair's middle than the middle one (4X: the 1st and 3rd of 3) or two
@@ -3110,10 +3175,11 @@ namespace
 		// changes, not W, H, the weights or the skip. Keep the user's scaled variants intact.
 		const bool optical = vulkan && D3D12OnVk::OpticalUNet(r.list);
 		const auto& last = PortUNetDotLayers[0][0][UNetLayers - 1];
-		const bool fuseLast = optical && dot && !port.dotTable && XW == 1280 && XH == 720 && !scaled && last.fused &&
+		const bool fuseLast = !fewer && optical && dot && !port.dotTable && XW == 1280 && XH == 720 && !scaled && last.fused &&
 			Ready(device.Get(), { { last.blob, last.size } });
 		// The layers with a faster kernel that writes the same bytes, once they're all compiled
-		bool fast = dot && !scaled && FastNetworks();
+		// The product kernels already supply all four tuned layers (0, 7, 9, 11).
+		bool fast = !fewer && dot && !scaled && FastNetworks();
 		if (fast)
 		{
 			std::vector<Blob> blobs;
@@ -3158,18 +3224,31 @@ namespace
 		if (port.quadUps < 0)
 			port.quadUps = ForRdna4(device.Get(), "DLSSG_TO_XEFG_QUAD_UPS");
 		const bool quads = port.quadUps != 0;
-		const Blob upKernel = vulkan ? quads ? B(PortUNetUpQuadCoop) : B(PortUNetUpCoop)
+		// On a full ACO U-Net, layers 7, 9 and 11 fuse their upsample.
+		// The only separate one is the buffer-to-buffer pass before layer 5.
+		// Restrict it to a working int16 product path and preserve explicit QUAD.
+		const bool packedUp = acoProducts && !scaled && !quads && !port.acoUpFailed &&
+			Ready(device.Get(), { B(AcoUp) });
+		const Blob upKernel = packedUp ? B(AcoUp) : vulkan ? quads ? B(PortUNetUpQuadCoop) : B(PortUNetUpCoop)
 			: quads ? B(PortUNetUpQuad) : B(PortUNetUp);
 		const Blob upTexKernel = vulkan ? quads ? B(PortUNetUpTexQuadCoop) : B(PortUNetUpTexCoop)
 			: quads ? B(PortUNetUpTexQuad) : B(PortUNetUpTex);
 		const bool k32 = K32(r.path);
-		std::vector<Blob> wanted = { k32 ? B(PortRepackUNetK32) : B(PortRepackUNet), B(PortRepackUNetParams), upKernel,
-			upTexKernel };
+		std::array<Blob, 6 + UNetLayers> wanted{};
+		size_t count = 0;
+		wanted[count++] = k32 ? B(PortRepackUNetK32) : B(PortRepackUNet);
+		wanted[count++] = B(PortRepackUNetParams);
+		wanted[count++] = upKernel;
+		if (!packedUp)
+			wanted[count++] = upTexKernel;
 		for (uint32_t i = 0; i < UNetLayers; i++)
-			wanted.push_back(blobOf(i));
+			wanted[count++] = blobOf(i);
 		if (scaled)
-			wanted.insert(wanted.end(), { down, upscale });
-		if (!Ready(device.Get(), wanted))
+		{
+			wanted[count++] = down;
+			wanted[count++] = upscale;
+		}
+		if (!Ready(device.Get(), std::span<const Blob>(wanted.data(), count)))
 			return Result::NotReady;
 
 		for (uint32_t i = 0; i < UNetLayers; i++)
@@ -3455,6 +3534,10 @@ namespace
 	void Apply(ID3D12GraphicsCommandList* list, ID3D12RootSignature* rootSignature, ID3D12PipelineState* pso,
 		const std::map<UINT, Arg>& args)
 	{
+		// Build 30: Intel's igd12umt64 expects a CM pipeline to be bound
+		// when its root signature is restored after one of our passes.
+		if (pso)
+			setPipelineState(list, pso);
 		if (rootSignature)
 			setRootSignature(list, rootSignature);
 		for (const auto& [i, a] : args)
@@ -3470,8 +3553,6 @@ namespace
 			case D3D12_ROOT_PARAMETER_TYPE_UAV: setUav(list, i, a.value); break;
 			}
 		}
-		if (pso)
-			setPipelineState(list, pso);
 	}
 
 	// XeFG's own dispatches as captured, when the port can't take them
@@ -4455,6 +4536,7 @@ void NetworkPort::Release(ID3D12Device* device)
 
 	{
 		std::scoped_lock guard(lock);
+		vulkanFailures.erase(device);
 		// The same goes for XeFG's pipelines, which are kept for whatever records them next
 		std::erase_if(shaders, [device](const auto& s)
 			{
@@ -4512,6 +4594,14 @@ void NetworkPort::Trim()
 		if (!port.dxilDots) // no device yet, or it's D3D12OnVk's
 			return;
 		parts[0] = std::exchange(port.coarse, {}), parts[1] = std::exchange(port.refine, {}), parts[2] = std::exchange(port.unet, {});
+		for (auto& entry : port.aco)
+			if (entry)
+				DeferredDestroy::Add(std::move(entry), port.lastUse);
+		if (port.acoState == 1)
+		{
+			port.acoState = 0;
+			Plugin::options.acoDxStatus = 0;
+		}
 		retired = std::exchange(port.retired, {});
 		images = std::exchange(natives, {});
 	}
@@ -4532,7 +4622,7 @@ NetworkPort::OwnFailures NetworkPort::OwnPassesFailed()
 bool NetworkPort::AcoKernel(const void* blob)
 {
 	const auto matches = [blob](const auto& k) { return k.blob == blob; };
-	return std::ranges::any_of(AcoKernels, matches) || std::ranges::any_of(AcoDeepKernels, matches);
+	return blob == AcoUp || std::ranges::any_of(AcoKernels, matches) || std::ranges::any_of(AcoDeepKernels, matches);
 }
 
 uint32_t NetworkPort::SubgroupSize(const void* blob)
@@ -4562,16 +4652,22 @@ uint32_t NetworkPort::SubgroupSize(const void* blob)
 	return 32;
 }
 
-bool NetworkPort::MatricesFailed()
+bool NetworkPort::MatricesFailed(ID3D12Device* device)
 {
 	std::scoped_lock guard(lock);
-	return port.matrixTest == MatrixTest::Failed;
+	if (port.device == device)
+		return port.matrixTest == MatrixTest::Failed;
+	const auto it = vulkanFailures.find(device);
+	return it != vulkanFailures.end() && it->second.matrices;
 }
 
 bool NetworkPort::CudaFailed(ID3D12Device* device)
 {
 	std::scoped_lock guard(lock);
-	return port.device == device && (port.cudaFailed || port.cudaTest == CudaTest::Failed);
+	if (port.device == device)
+		return CudaUnavailable();
+	const auto it = vulkanFailures.find(device);
+	return it != vulkanFailures.end() && it->second.cuda;
 }
 
 uint32_t NetworkPort::PortedParts()
@@ -4669,6 +4765,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	{
 		// Whatever this evaluation turns out to record, a pair's first one ends the flows of the pair before
 		std::scoped_lock guard(lock);
+		++recordingNumber;
 		// What failed on another device may work on this one, also a part or an option that wouldn't ask for its kernels again
 		if (ComPtr<ID3D12Device> device; (port.nativeFailed || std::ranges::any_of(partOff, [](const auto& off) { return off.load(); })) && list &&
 			port.device && SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && port.device != device.Get())
@@ -4757,6 +4854,7 @@ float NetworkPort::BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pai
 	const auto scales = [](const Splat& s) { return s.scale != nullptr; };
 	{
 		std::scoped_lock guard(lock, splatLock);
+		++recordingNumber;
 		DropShaders();
 		if (pair.first || !pair.key)
 			cmPairFlows = {};

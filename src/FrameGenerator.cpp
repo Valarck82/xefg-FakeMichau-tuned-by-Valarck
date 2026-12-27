@@ -621,17 +621,37 @@ bool FrameGenerator::CaptureColor(ID3D12GraphicsCommandList* cmdList, ID3D12Reso
 	return true;
 }
 
-// A generated frame of XeFG's into the game's output, false when a texture it takes can't be created
-bool FrameGenerator::WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated)
+// A generated frame of XeFG's into the game's output, false when a texture it takes can't be created. real: the real frame,
+// for a letterboxed game: XeFG writes nothing outside of the back buffer's region, there its texture has whatever it had
+bool FrameGenerator::WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated,
+	ID3D12Resource* real, D3D12_RESOURCE_STATES realState)
 {
+	auto desc = output->GetDesc();
+
+	const auto& region = context->frames[context->current].data.backBuffer;
+	const bool whole = (!region.base.x && !region.base.y && region.size.x >= desc.Width && region.size.y >= desc.Height);
+
+	// XeFG's region, or all of it
+	const auto write = [&](ID3D12Resource* source)
+		{
+			if (whole || !real || real == output || real->GetDesc().Width != desc.Width || real->GetDesc().Height != desc.Height)
+				return Copy(cmdList, output, OutputState, source, OutputState);
+
+			Copy(cmdList, output, OutputState, real, realState);
+			if (region.base.x >= desc.Width || region.base.y >= desc.Height || !region.size.x || !region.size.y)
+				return;
+			CopyRegion(cmdList, output, OutputState, source, OutputState, { region.base.x, region.base.y, 0,
+				region.base.x + (std::min)(region.size.x, uint32_t(desc.Width) - region.base.x),
+				region.base.y + (std::min)(region.size.y, desc.Height - region.base.y), 1 });
+		};
+
 	if (!Hdr16())
 	{
-		Copy(cmdList, output, OutputState, generated, OutputState);
+		write(generated);
 		return true;
 	}
 
-	auto desc = output->GetDesc();
-	if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+	if (whole && (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
 	{
 		ConvertHdr(cmdList, output, OutputState, generated, OutputState, {}, false);
 		return true;
@@ -645,7 +665,7 @@ bool FrameGenerator::WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 		return false;
 
 	ConvertHdr(cmdList, context->converted.Get(), OutputState, generated, OutputState, {}, false);
-	Copy(cmdList, output, OutputState, context->converted.Get(), OutputState);
+	write(context->converted.Get());
 	return true;
 }
 
@@ -1155,7 +1175,8 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 		{
 		case Plugin::WaveMatrices::Auto:
 			return dot == D3D12OnVk::DotProducts::Preferred ? DotProduct : cuda && !NetworkPort::CudaFailed(device) ? Cuda
-				: cooperative && !nvidia ? CooperativeMatrix : None;
+				: cooperative && !nvidia && !NetworkPort::MatricesFailed(device) ? CooperativeMatrix
+				: dot == D3D12OnVk::DotProducts::Fallback ? DotProduct : None;
 		case Plugin::WaveMatrices::Cuda:
 			return cuda ? Cuda : None;
 		case Plugin::WaveMatrices::CooperativeMatrix:
@@ -1181,7 +1202,8 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model)
 		// The dot products are only preferred on RDNA2, unless DLSSG_TO_XEFG_DOT=1 says so, and the intrinsics are
 		// AMD's: an NVIDIA GPU gets its CUDA kernels, then LinAlg
 		return dots == D3D12OnVk::DotProducts::Preferred ? DotProduct : support.cuda && !NetworkPort::CudaFailed(device) ? Cuda
-			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg : None;
+			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg
+			: dots == D3D12OnVk::DotProducts::Fallback ? DotProduct : None;
 	case Plugin::WaveMatrices::Cuda:
 		return support.cuda ? Cuda : None;
 	case Plugin::WaveMatrices::AmdIntrinsics:
@@ -1747,6 +1769,12 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	data.outputResolution[1] = (float)settings.height;
 	data.jitterOffset[0] = params.GetOr("DLSSG.JitterOffsetX", 0.0f);
 	data.jitterOffset[1] = params.GetOr("DLSSG.JitterOffsetY", 0.0f);
+	// Build 30: XeFG measures jitter in cells of the resized depth grid.
+	if (frame.halved && sourceDepth.x && sourceDepth.y)
+	{
+		data.jitterOffset[0] *= float(data.depth.size.x) / float(sourceDepth.x);
+		data.jitterOffset[1] *= float(data.depth.size.y) / float(sourceDepth.y);
+	}
 
 	// A cut told with a real frame that wasn't captured, while interpolation was off, would be lost. And without one the motion vectors go back
 	// to a real frame that isn't here
@@ -2246,11 +2274,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		barrier.UAV.pResource = output;
 		cmdList->ResourceBarrier(1, &barrier);
 	}
-	else if (result != InterpolateResult::Interpolated ||
-		!WriteOutput(cmdList, output, context->outputs[frameIndex - 1].Get()))
+	else
 	{
 		const auto [source, sourceState] = realSource();
-		Copy(cmdList, output, OutputState, source, sourceState);
+		if (result != InterpolateResult::Interpolated ||
+			!WriteOutput(cmdList, output, context->outputs[frameIndex - 1].Get(), source, sourceState))
+			Copy(cmdList, output, OutputState, source, sourceState);
 	}
 	Spans::Mark(direct && frameIndex > 1 && result == InterpolateResult::Interpolated ?
 		"MFG later output (direct, UAV barrier)" : "copy of the generated frame to the output");
