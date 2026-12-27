@@ -92,7 +92,8 @@ keeps loading the old one. With the game closed:
 
 The tab shows whether XeFG is running and how much GPU time it takes. Settings are saved in `OptiScaler.ini`.
 
-- **Model** defaults to Auto. Changing it recreates XeFG. Unavailable models are grayed out.
+- **Model** appears on Intel GPUs and on other GPUs when model `16` is available. It defaults to Auto.
+  Changing it recreates XeFG. Unavailable models are grayed out.
   - `18`: the default network, for every GPU, and the one that this fork's speed-ups are for.
   - `17`: the same network on XMX, or on Intel's own kernels on Intel GPUs without it. Intel and DX12 only.
   - `15`: made for several fake frames per real one. Intel and DX12 only.

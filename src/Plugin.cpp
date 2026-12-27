@@ -306,8 +306,8 @@ namespace
 		const std::string notForModel = std::format("Not for model {}", ModelName(model.id));
 
 		// OptiScaler's Disabled is one switch, not a stack: every block that sets it ends it before the next one
+		if (Plugin::intel || Plugin::model16)
 		{
-			// Keep Model above Variant even if 18 is the only available network.
 			// Only Intel devices can select a CM network.
 			static constexpr int32_t Intels[] = { 0, XeFGModels::Cm, XeFGModels::CmMultiFrame, XeFGModels::Hlsl,
 				XeFGModels::HlslMultiFrame };

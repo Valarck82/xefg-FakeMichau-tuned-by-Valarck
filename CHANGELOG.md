@@ -3,6 +3,12 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 29+vlck v19.1 (build 103)
+
+- Restored FakeMichau's Build 29 behavior for **Model**. Intel GPUs always show the selector, including the multi-frame
+  model 15 where supported. Other GPUs show it only when model 16 is available.
+- **Variant**, automatic model selection and frame generation are unchanged from v19.
+
 ## Build 29+vlck v19 (build 102)
 
 Based on FakeMichau's Build 26, with changes from Builds 28 and 29.
