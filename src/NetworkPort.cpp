@@ -829,19 +829,33 @@ namespace
 	// asynchronously. Time only work that would be recorded anyway, never a reused pass.
 	struct AcoTest
 	{
+		using Clock = std::chrono::steady_clock;
+		// The game's first seconds have kernels and shaders still being made and the GPU's clock on its way up
+		static constexpr std::chrono::seconds Settle{ 5 }, Pause{ 10 };
+
 		Aco22::Trial trial;
 		GpuTimer timer;
+		Clock::time_point notBefore{};
 
-		unsigned Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list, unsigned w, unsigned h,
+		// Measures again, as if it had never
+		void Restart()
+		{
+			trial.Restart();
+			notBefore = Clock::now() + Settle;
+		}
+
+		// place: the generated frame's in its pair
+		unsigned Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list, unsigned w, unsigned h, unsigned place,
 			const char* net, const char* regular, const char* preferred, const char* alternate = nullptr,
 			uint64_t radvKey = 0, bool reuse = false)
 		{
-			trial.Configure(w, h, alternate ? 3u : 2u, radvKey);
-			if (trial.done || reuse || Plugin::options.profile || Timing::MeasureState().running)
+			if (trial.Configure(w, h, alternate ? 3u : 2u, radvKey))
+				notBefore = Clock::now() + Settle;
+			if (trial.done || reuse || Plugin::options.profile || Timing::MeasureState().running || Clock::now() < notBefore)
 				return trial.selected;
 
 			uint64_t tag;
-			const unsigned pick = trial.Next(tag);
+			const unsigned pick = trial.Next(tag, place);
 			GpuTimer::Sample sample;
 			if (!timer.BeginInterval(device, list, tag, sample))
 			{
@@ -850,16 +864,23 @@ namespace
 					Log::Info("ACO {} {}x{}: timestamps unavailable, keeping {}", net, w, h, regular);
 				return trial.selected;
 			}
+			const unsigned series = trial.series;
 			trial.Read(sample.tag, sample.ms);
-			if (trial.done)
+			const bool again = trial.series != series;
+			if (trial.done || again)
 			{
 				const char* choices[] = { regular, preferred, alternate };
+				if (again)
+					notBefore = Clock::now() + Pause;
 				if (trial.pairs < Aco22::Trial::Minimum)
 					Log::Info("ACO {} {}x{}: incomplete timestamps, keeping {}", net, w, h, choices[trial.selected]);
 				else
-					Log::Info("ACO {} {}x{}: {} matched runs, median us per pass: {} {:.2f}, {} {:.2f}{}; selected {}",
+					Log::Info("ACO {} {}x{}: {} matched runs, median us per pass: {} {:.2f}, {} {:.2f}{}; {} {}{}",
 						net, w, h, trial.pairs, regular, trial.median[0] * 1000, preferred, trial.median[1] * 1000,
-						alternate ? std::format(", {} {:.2f}", alternate, trial.median[2] * 1000) : std::string(), choices[trial.selected]);
+						alternate ? std::format(", {} {:.2f}", alternate, trial.median[2] * 1000) : std::string(),
+						again ? "for now" : "selected", choices[trial.selected],
+						again ? std::format(", the times contradict each other, measuring again ({} of {})", trial.series,
+							Aco22::Trial::Series) : std::string());
 				Timing::ResetWindow();
 				return trial.selected;
 			}
@@ -888,6 +909,7 @@ namespace
 		std::shared_ptr<Aco22::Direct> acoUNet[2][DeepSlots + 1][UNetLayers];
 		Aco22::Target acoTarget{};
 		AcoTest coarseTest, refineTest, unetTest[2]; // independent main and reduced side-frame samples
+		bool acoOn = false; // allowAco of the last recording
 		unsigned acoRejected = 0;
 		bool acoUNetRejected = false; // one of the U-Net's native objects failed, its DXIL kernels run
 		bool acoCoarse = false, newAco = false;
@@ -2550,7 +2572,7 @@ namespace
 		if (radv)
 		{
 			const uint64_t key = 1u | (r.slots << 1) | (r.pair ? 16u : 0u) | (port.fastCoarse ? 32u : 0u);
-			if (!port.coarseTest.Begin(port.device, list, w1, h1, "RADV coarse", "regular", "dedicated", nullptr, key))
+			if (!port.coarseTest.Begin(port.device, list, w1, h1, r.slot, "RADV coarse", "regular", "dedicated", nullptr, key))
 				aco = nullptr;
 		}
 
@@ -2579,7 +2601,7 @@ namespace
 		for (uint32_t i = 1; i < 8 && !cuda; i++)
 		{
 			if (native && i == 2)
-				pick = port.coarseTest.Begin(port.device, list, w1, h1, "coarse", "DXIL", "ACO");
+				pick = port.coarseTest.Begin(port.device, list, w1, h1, r.slot, "coarse", "DXIL", "ACO");
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : aco ? aco->conv.blob : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In112 : ConvKind::In224, sizeClass), t[i - 1], t[i],
 				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp,
@@ -2725,7 +2747,7 @@ namespace
 		if (radv)
 		{
 			const uint64_t key = 1u | (r.slots << 1) | (r.pair ? 16u : 0u) | (port.fastRefine ? 32u : 0u);
-			if (!port.refineTest.Begin(port.device, list, w1, h1, "RADV refinement", "regular", "dedicated", nullptr, key))
+			if (!port.refineTest.Begin(port.device, list, w1, h1, r.slot, "RADV refinement", "regular", "dedicated", nullptr, key))
 				aco = nullptr;
 		}
 
@@ -2766,7 +2788,7 @@ namespace
 		for (uint32_t i = 1; i < (reuse ? 2u : 8u) && !cuda; i++)
 		{
 			if (i == 2 && (tuned || wide))
-				pick = !tuned ? 2 : settled ? 1 : port.refineTest.Begin(port.device, list, w1, h1, "refinement", "DXIL",
+				pick = !tuned ? 2 : settled ? 1 : port.refineTest.Begin(port.device, list, w1, h1, r.slot, "refinement", "DXIL",
 					"ACO64", wide ? "ACO256" : nullptr);
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : aco ? aco->conv.blob : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
@@ -3515,7 +3537,7 @@ namespace
 		{
 			const uint64_t key = (uint64_t(XW) << 32) | (uint64_t(XH) << 8) | (r.slots << 4) |
 				(packedUp ? 8u : 0u) | (quads ? 4u : 0u) | (scaled ? 2u : 0u) | 1u;
-			route = test.Begin(port.device, list, W, H, side ? "RADV side U-Net" : "RADV U-Net", "regular",
+			route = test.Begin(port.device, list, W, H, r.slot, side ? "RADV side U-Net" : "RADV U-Net", "regular",
 				loopRows ? "dedicated rows" : "dedicated", loopRows ? "dedicated 2D" : nullptr, key, reuse);
 		}
 		useDeep = route != 0;
@@ -3575,7 +3597,7 @@ namespace
 				RetireNativeUNet(true);
 			}
 		}
-		const uint32_t nativeRoute = native ? test.Begin(port.device, list, W, H, side ? "side U-Net" : "U-Net", "DXIL", "ACO",
+		const uint32_t nativeRoute = native ? test.Begin(port.device, list, W, H, r.slot, side ? "side U-Net" : "U-Net", "DXIL", "ACO",
 			"ACO deep layers", nativeKey, reuse) : 0;
 		const auto nativeOf = [&](uint32_t i) -> const Aco22::Direct*
 			{ return nativeRoute == 1 || (nativeRoute == 2 && i >= 3 && i <= 8) ? directOf(i).get() : nullptr; };
@@ -5121,6 +5143,11 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	Profile::Begin(list);
 
 	std::scoped_lock guard(lock);
+	// Turned on again in the menu: what was measured before may have been in another moment of the game. Not while Measure
+	// turns the options on and off, whose times are to be those of the choice made
+	if (!Timing::MeasureState().running && !std::exchange(port.acoOn, r.allowAco) && r.allowAco)
+		for (auto* test : { &port.coarseTest, &port.refineTest, &port.unetTest[0], &port.unetTest[1] })
+			test->Restart();
 	if (time > 0.0f && !shareOff)
 	{
 		r.pair = pair.key;

@@ -41,7 +41,8 @@ check_unet.cpp runs every object from its first instruction on an emulator of th
 argument table as in the plugin, and compares every output byte with the layer in plain C++. It also covers the guards
 for groups and tables that aren't the object's. What it can't check is the import by AMD's driver, the waits between
 instructions and the speed. In the game the plugin times DXIL, all the objects, and only those of layers 3 to 8, and
-stays on DXIL unless another is faster. A failed import turns the U-Net's objects off.
+stays on DXIL unless another is faster. It starts 5 seconds in, holds times only against those of the same generated frame of a
+pair, and measures again when they contradict each other or ACO is turned on in the menu. A failed import turns the U-Net's objects off.
 
 At XeFG's resolution layers 0 and 11 stay on DXIL, since they use XeFG's textures. At 3/4 and 1/2 all twelve have one.
 

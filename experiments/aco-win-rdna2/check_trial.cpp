@@ -44,8 +44,59 @@ unsigned Simulate(unsigned count, std::array<float, 3> times, bool missing = fal
     return 99;
 }
 
+// Three generated frames per pair, each with its own time: what an RX 6700M's U-Net measured at 4X, where the choice stayed
+// on DXIL. from, to: calls whose times are turned around, as when something else takes the GPU
+unsigned Places(std::array<float, 3> times, std::array<float, 3> places, unsigned& series, unsigned from = 0, unsigned to = 0)
+{
+    Trial trial;
+    trial.Configure(1280, 720, 3, 5);
+    Pending ring[32]{};
+    for (unsigned i = 0; i < 1000 && !trial.done; ++i)
+    {
+        uint64_t tag;
+        const unsigned v = trial.Next(tag, i % 3);
+        auto& prev = ring[i % 32];
+        trial.Read(prev.tag, prev.ms);
+        prev = { tag, times[i >= from && i < to ? 2 - v : v] * places[i % 3] };
+    }
+    assert(trial.done);
+    series = trial.series;
+    return trial.selected;
+}
+
 int main()
 {
+    unsigned series;
+    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 1.0f, 1.0f}, series) == 1 && series == 1);
+    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 1.5f, 1.2f}, series) == 1 && series == 1);
+    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 2.0f, 3.0f}, series) == 1 && series == 1);
+    assert(Places({1.0f, 1.05f, 1.04f}, {1.0f, 2.0f, 3.0f}, series) == 0);
+    // Half of a series says the opposite: it isn't settled with that one
+    assert(Places({1.0f, 0.8f, 1.2f}, {1.0f, 1.0f, 1.0f}, series, 12, 52) == 1);
+    {
+        Trial again;
+        again.Configure(1280, 720, 2, 5);
+        uint64_t tag = 0, first = 0;
+        // Lower in the middle, but only every other time
+        for (unsigned i = 0; i < 58; ++i)
+        {
+            const auto v = again.Next(tag);
+            if (!i)
+                first = tag;
+            again.Read(tag, v ? (i / 2 % 2 ? 1.2f : 0.9f) : (i / 2 % 2 ? 0.95f : 1.2f));
+        }
+        assert(!again.done && again.series == 2 && again.selected == 0);
+        assert(!again.Settled(1280, 720, 5));
+        again.Read(first, 0.1f); // of the series before
+        for (unsigned i = 0; i < 58; ++i)
+        {
+            const auto v = again.Next(tag);
+            again.Read(tag, v ? 0.8f : 1.0f);
+        }
+        assert(again.done && again.selected == 1);
+        again.Restart();
+        assert(!again.done && again.selected == 0 && again.series == 1 && !again.Configure(1280, 720, 2, 5));
+    }
     assert(Simulate(2, {0.7f, 0.9f, 0.0f}) == 0);
     assert(Simulate(2, {0.9f, 0.7f, 0.0f}) == 1);
     assert(Simulate(3, {0.5f, 0.8f, 0.6f}) == 0);
