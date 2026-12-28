@@ -70,6 +70,7 @@
 #include <dxgi1_4.h>
 #include "aco/Direct22.h"
 #include "aco/Trial.h"
+#include "ReuseAge.h"
 #include "Timing.h"
 #include <wrl/client.h>
 
@@ -2395,6 +2396,29 @@ namespace
 	// valarck: counts the pairs of real frames XeFG evaluated, one per Begin of a pair's first generated
 	// frame (every Begin at 2X). Staggered reuses (Plugin::Options::reuseStagger) place their full runs by it
 	std::atomic_uint64_t pairTick = 0;
+	// By the same pairs, how often the U-Net's deep layers may be reused (Plugin::Options::reuseAge)
+	ReuseAge reuseAge;
+	std::atomic<uint32_t> deepMost = ReuseAge::Most;
+
+	// A pair's first evaluation. shown: it's also the first by its place, and not just one that shares nothing with the others
+	void CountPair(bool shown)
+	{
+		pairTick++;
+		if (!shown)
+			return;
+		using Ms = std::chrono::duration<double, std::milli>;
+		reuseAge.Frame(Ms(std::chrono::steady_clock::now().time_since_epoch()).count(), Plugin::options.reuseAge);
+		deepMost = reuseAge.steps;
+		const int32_t deep = Plugin::options.deepReuse, now = (std::min)(deep, int32_t(reuseAge.steps));
+		const int32_t rate = reuseAge.interval > 0.0 ? int32_t(1000.0 / reuseAge.interval + 0.5) : 0;
+		Plugin::deepReuseNow = now;
+		Plugin::deepReuseRate = rate;
+		static int32_t logged = 0; // the last N that was less than the setting, 0: it isn't
+		static uint32_t lines = 0;
+		const int32_t less = now < deep ? now : 0;
+		if (std::exchange(logged, less) != less && deep > 1 && lines < 20 && ++lines)
+			Log::Info("Reuse: the U-Net's deep layers run in full on 1 of every {} (set to {}) at {} real frames a second", now, deep, rate);
+	}
 
 	struct Reuse
 	{
@@ -2403,6 +2427,7 @@ namespace
 		// Staggered, this reuse runs in full on the pairs whose pairTick + phase is a
 		// multiple of N, so that the reuses' full runs fall on different real frames instead of all on the same one
 		uint32_t phase = 0;
+		const std::atomic<uint32_t>* most = nullptr; // the largest N at this frame rate, null: any
 		bool read = false, staggered = false;
 		uint32_t every = 1, calls = 0, changes = 0;
 		uint64_t key = 0, lastFull = 0;
@@ -2472,6 +2497,8 @@ namespace
 				return false;
 			}
 
+			// It may change from one pair to the next, what's kept stays good
+			const uint32_t within = most ? (std::min)(every, most->load()) : every;
 			const uint64_t tick = pairTick;
 			// XeFG's own shaders ran it in some pair since, while kernels were created: what's kept is older than N says
 			if (tick - std::exchange(seen, tick) > 1)
@@ -2491,12 +2518,12 @@ namespace
 				const uint64_t since = tick - lastFull;
 				if (since == 0)
 					return true;
-				bool run = (tick + phase) % every == 0;
+				bool run = (tick + phase) % within == 0;
 				if (!run)
 				{
 					// Sooner for the camera's turns, as below
-					const uint32_t steps = since < every ? TurnSteps() : 0;
-					const uint32_t allowed = every > steps ? every - steps : 1;
+					const uint32_t steps = since < within ? TurnSteps() : 0;
+					const uint32_t allowed = within > steps ? within - steps : 1;
 					run = since >= allowed;
 					if (run && steps)
 						forced++;
@@ -2508,11 +2535,11 @@ namespace
 				return false;
 			}
 			// Every N evaluations a full run; sooner, down to every one, the more the camera's turn changed
-			const uint32_t steps = ++calls < every ? TurnSteps() : 0;
-			const uint32_t allowed = every > steps ? every - steps : 1;
+			const uint32_t steps = ++calls < within ? TurnSteps() : 0;
+			const uint32_t allowed = within > steps ? within - steps : 1;
 			if (calls >= allowed)
 			{
-				if (calls < every)
+				if (calls < within)
 					forced++;
 				calls = 0;
 				FullRun();
@@ -2524,11 +2551,11 @@ namespace
 	// DLSSG_TO_XEFG_DEEP_REUSE: keep the output of layer 6 between full runs.
 	// One per generated frame position of a pair (DeepSlots)
 	// Staggered: the coarse net's full runs on phase 0, the refinement net's on 1, these on 2 onward
-	Reuse deepReuse[] = { { "the fusion U-Net's deep layers", &Plugin::options.deepReuse, 2 },
-		{ "the fusion U-Net's deep layers (2nd frame of a pair)", &Plugin::options.deepReuse, 3 },
-		{ "the fusion U-Net's deep layers (3rd frame of a pair)", &Plugin::options.deepReuse, 4 },
-		{ "the fusion U-Net's deep layers (4th frame of a pair)", &Plugin::options.deepReuse, 5 },
-		{ "the fusion U-Net's deep layers (5th frame of a pair)", &Plugin::options.deepReuse, 6 } };
+	Reuse deepReuse[] = { { "the fusion U-Net's deep layers", &Plugin::options.deepReuse, 2, &deepMost },
+		{ "the fusion U-Net's deep layers (2nd frame of a pair)", &Plugin::options.deepReuse, 3, &deepMost },
+		{ "the fusion U-Net's deep layers (3rd frame of a pair)", &Plugin::options.deepReuse, 4, &deepMost },
+		{ "the fusion U-Net's deep layers (4th frame of a pair)", &Plugin::options.deepReuse, 5, &deepMost },
+		{ "the fusion U-Net's deep layers (5th frame of a pair)", &Plugin::options.deepReuse, 6, &deepMost } };
 	static_assert(std::size(deepReuse) == DeepSlots);
 
 	// What a reused output depends on besides the sizes: the interpolation time the nets get (a chosen one, or with
@@ -5162,6 +5189,7 @@ void NetworkPort::ReplacementFailed(std::span<const uint8_t> replacement, const 
 void NetworkPort::ResetReuse()
 {
 	reuseReset = true;
+	Plugin::deepReuseNow = 0;
 }
 
 NetworkPort::HeapScope::HeapScope(ID3D12Device* device, bool on)
@@ -5195,7 +5223,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 {
 	// A new pair of real frames (every evaluation at 2X), whatever this evaluation records
 	if (pair.first || !pair.key)
-		pairTick++;
+		CountPair(!pair.index);
 
 	for (uint32_t part = 0; part < Parts; part++)
 		if (!Ports(path, part))
