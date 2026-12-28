@@ -47,6 +47,7 @@
 #endif
 #include "shaders/PortUNetUp.h"
 #include "shaders/tuned/TunedSharpBlend.h"
+#include "shaders/michau/Kernels.h"
 #include "shaders/XeFGFlowScale.h"
 #include "shaders/XeFGFlowUp.h"
 #include "shaders/XeFGSplatPadded.h"
@@ -264,6 +265,7 @@ namespace
 		// context)
 		ComPtr<ID3D12PipelineState> pso;
 		const Known* known = nullptr;
+		mutable bool blended = false; // Stem: a sharp blend of the dll's ran after it the last time (MichauVulkan.inl)
 	};
 
 	// A root argument as XeFG set it
@@ -428,6 +430,12 @@ namespace
 		bool sharp = false; // the blend is SharpBlend.hlsl's
 		bool blended = false; // XeFG's blend was one the sharp one can replace
 		Capture stem;       // XeFG's stem, recorded as it is: the sharp blend needs what it was bound to
+
+		// FakeMichau's passes in Vulkan games (MichauVulkan.inl)
+		bool mapped = false;     // the stem went by his motion map and stored no warps
+		bool stillUi = false;    // Cleaner UI is on
+		bool stillFirst = true;  // of the pair's evaluations
+		bool still = false;      // and it's in this one
 
 		// This fork's passes on native D3D12 (TunedNative.inl)
 		bool own = false;         // they can take the warp and the composition
@@ -934,6 +942,13 @@ namespace
 		uint32_t nativeFailed = 0;                // or of TunedNative.inl's: a bit for what goes without them (NativeOption)
 		bool scaleFailed = false;                 // or one that only a U-Net at a reduced resolution has: it runs at XeFG's
 		bool sharpFailed = false;                 // or SharpBlend.hlsl's, for Sharper motion in a pass of its own
+
+		// FakeMichau's motion map and Cleaner UI (MichauVulkan.inl): the pair's, once stillMade, and the middle of its images without interface
+		ComPtr<ID3D12Resource> motionMap, stillUi, centreBare[2];
+		bool stillMade = false, centreMade = false;
+		uint32_t stillTurn = 0; // which of its two states is the last pair's
+		uint32_t centreFormat = 0;
+		bool mapFailed = false, stillFailed = false, centreFailed = false; // a kernel of theirs couldn't be created
 	};
 
 	// Never destroyed: at process exit the device may be gone before static destructors run
@@ -1007,6 +1022,7 @@ namespace
 
 	// valarck: one of TunedNative.inl's kernels couldn't be created, which leaves the port alone. What it leaves off, null: not one of them
 	const char* NativeKernelFailed(const uint8_t* blob);
+	const char* MichauKernelFailed(const uint8_t* blob); // or one of MichauVulkan.inl's
 	bool FastKernelFailed(const uint8_t* blob); // or one of TunedNetworks.h's
 	bool ScaleKernelFailed(const uint8_t* blob); // or one of the U-Net's at a reduced resolution
 	std::vector<Blob> NativeVersions(const Job& job); // of one of them, in the order they're tried
@@ -1218,7 +1234,7 @@ namespace
 						faster = true;
 					else if (job.blob.data == B(SharpBlend).data || job.blob.data == B(SharpBlendHalf).data)
 						sharp = port.sharpFailed = true;
-					else if (!(native = NativeKernelFailed(job.blob.data)))
+					else if (!(native = MichauKernelFailed(job.blob.data)) && !(native = NativeKernelFailed(job.blob.data)))
 						port.networkFailed = true;
 				}
 			}
@@ -4023,6 +4039,8 @@ namespace
 			options.Native16BitShaderOpsSupported;
 	}
 
+#include "MichauVulkan.inl"
+
 	// XeFG's blend as the dll's sharp one (shaders/SharpBlend.hlsl), which warps with the motion vectors again. Failed:
 	// XeFG's has to run
 	Result RecordBlend(Recording& r, const Capture& blend)
@@ -4578,13 +4596,22 @@ namespace
 		{
 			const Layer layer = r->shader->layer;
 			if (layer == Layer::Stem || layer == Layer::StemLow)
+			{
 				r->stem = { r->shader, r->rootSignature, r->pso, r->args, { x, y, z } };
+				{
+					std::scoped_lock guard(lock);
+					r->mapped = RecordMichauStem(*r);
+				}
+				// XeFG's state as it left it
+				if (r->mapped)
+					return Apply(list, r->rootSignature, r->pso, r->args);
+			}
 			else if (layer == Layer::Blend)
 			{
 				// valarck: in the dll's own composition where that one runs, so that the warp keeps storing nothing
 				const Capture blend{ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } };
 				const auto* b = Constants(blend);
-				if (ComPtr<ID3D12Device> device; r->stem.shader && b && b->size() >= 16 &&
+				if (ComPtr<ID3D12Device> device; !r->mapped && r->stem.shader && b && b->size() >= 16 &&
 					SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && D3D12OnVk::IsDevice(device.Get()) &&
 					D3D12OnVk::SharpComposition(list, r->pso, (*b)[14], (*b)[15] != 0))
 				{
@@ -4595,8 +4622,15 @@ namespace
 				Result result;
 				{
 					std::scoped_lock guard(lock);
-					result = port.failed ? Result::Failed : RecordBlend(*r, blend);
+					result = r->mapped ? RecordMichauBlend(*r, blend) : port.failed ? Result::Failed : RecordBlend(*r, blend);
+					// XeFG's debug lines are only in its own blend
+					if (r->stem.shader)
+						r->stem.shader->blended = result == Result::Done && b && b->size() > 15 && !(*b)[15];
 				}
+				if (r->still)
+					Plugin::CleanUiRuns(5);
+				else if (r->mapped)
+					Plugin::CleanUiRuns(0);
 				if (result == Result::Failed)
 				{
 					static bool logged = false;
@@ -5139,6 +5173,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	r.sharp = sharp;
 	r.own = own.on, r.uiPair = own.on ? own.uiPair : 0;
 	r.uiBare[0] = own.uiBare[0], r.uiBare[1] = own.uiBare[1];
+	r.stillUi = own.stillUi, r.stillFirst = pair.first;
 	recording = &r;
 	Profile::Begin(list);
 
@@ -5280,6 +5315,8 @@ void NetworkPort::End()
 	// An evaluation XeFG records nothing in, after a cut for one, has no stem either
 	if (recording && recording->sharp && recording->stem.shader)
 	{
+		if (!recording->blended)
+			recording->stem.shader->blended = false;
 		// Not for an evaluation or two that XeFG skips
 		static uint32_t without = 0; // in a row
 		without = recording->blended ? 0 : without + 1;

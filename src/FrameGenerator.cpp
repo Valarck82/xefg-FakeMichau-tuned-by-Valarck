@@ -1963,7 +1963,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			scaleFlows ? flowTime : 0.0f, { scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1, frameIndex - 1, frameCount },
 			context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !Timing::CurrentShot().number,
 			{ settings.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp && !Timing::CurrentShot().number,
-				cleanPair, { bare[0], bare[1] } },
+				cleanPair, { bare[0], bare[1] }, Plugin::options.cleanUi && Plugin::options.uiInterpolation },
 			settings.model == XeFGModels::Hlsl);
 	}
 

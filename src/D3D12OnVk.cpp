@@ -3990,6 +3990,8 @@ void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Re
 	device.uiBare[1] = older && newer ? As<Resource>(newer) : nullptr;
 }
 
+bool D3D12OnVk::SharpAlone(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->sharpAlone; }
+
 bool D3D12OnVk::SharpComposition(ID3D12GraphicsCommandList* list, ID3D12PipelineState* composition, uint32_t uiMode, bool debug)
 {
 	if (!list || !composition || *reinterpret_cast<void***>(list) != CommandList::VTable())
