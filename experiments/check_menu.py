@@ -132,13 +132,14 @@ int main(){
     assert(shows("Cleaner UI")&&shows("Sharper motion")&&shows("Lossy options")&&!shows("Maximum savings"));
     assert(std::ranges::find(mock.labels,"Sharper motion")<std::ranges::find(mock.labels,"Lossy options"));
     assert(!shows("ACO") && o.acoEnabled);
-    // RADV shows the same switch and remembers it.
+    // RADV shows the same switch, off by default whatever DX12's is, and remembers it.
     mock.saved["AdvancedACO"]=true;o.acoRadvAvailable=true;
-    startup();draw();assert(shows("ACO")&&o.UseDedicatedAco());
+    startup();draw();assert(shows("ACO")&&!o.UseDedicatedAco());
+    draw("ACO");assert(o.UseDedicatedAco());startup();assert(o.UseDedicatedAco());
     acoStatus=3;acoUNet=3;
-    draw("ACO");assert(!o.UseDedicatedAco()&&!mock.saved.at("AdvancedACO")&&!acoStatus&&!acoUNet);
+    draw("ACO");assert(!o.UseDedicatedAco()&&!mock.saved.at("AdvancedACORadv")&&mock.saved.at("AdvancedACO")&&!acoStatus&&!acoUNet);
     startup();assert(!o.UseDedicatedAco());
-    draw("ACO");assert(o.UseDedicatedAco()&&mock.saved.at("AdvancedACO"));
+    draw("ACO");assert(o.UseDedicatedAco()&&mock.saved.at("AdvancedACORadv"));
     draw("Quality tweaks");assert(!o.UseDedicatedAco());draw("Quality tweaks");assert(o.UseDedicatedAco());
     quality(true);
     o.acoRadvAvailable=false;Timing::resets=0;draw();assert(!shows("ACO")&&!o.UseDedicatedAco());

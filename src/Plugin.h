@@ -123,8 +123,10 @@ namespace Plugin
 		std::atomic_bool acoDxAvailable = false;
 		// The SPIR-V kernels for RADV. Each network keeps its regular kernels unless these measure faster (Aco22::Trial).
 		std::atomic_bool acoRadvAvailable = false;
+		// Apart from acoEnabled and off by default: RADV compiles with ACO anyway, and these gain some 0.5 %
+		std::atomic_bool acoRadvEnabled = false;
 		bool AcoAvailable() const { return acoDxAvailable || acoRadvAvailable; }
-		bool UseDedicatedAco() const { return AcoAvailable() && acoEnabled && fastNetworks; }
+		bool UseDedicatedAco() const { return fastNetworks && ((acoDxAvailable && acoEnabled) || (acoRadvAvailable && acoRadvEnabled)); }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;
