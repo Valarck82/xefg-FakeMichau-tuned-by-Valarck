@@ -114,11 +114,10 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Quality tweaks** groups Direct output, optimized MFG copies, both warp optimizations, faster networks,
   fewer waits, Sharper motion and Cleaner UI. Each runs where supported. On Intel the two warp optimizations
   stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
-- **ACO** is available on supported RDNA 2 GPUs with native Windows DX12, and on Linux with RADV. The name appears beside the active variant when the dedicated kernels run.
+- **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
   Use Quality tweaks and DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
-  Native Windows DX12 can accelerate six coarse flow and six refinement passes.
-  On Linux RADV already compiles with ACO: **Advanced → ACO** starts off there. When on, the plugin times its
-  RDNA 2 kernels against the usual ones and keeps the faster. The gain measured on an RX 6700M was about 0.5 %.
+  It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
+  the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
 - **Performance tweaks** reduces the resolution of motion vectors and depth where possible.
   Flow networks are shared at 3x and above on compatible models regardless of this setting.

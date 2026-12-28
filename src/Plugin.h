@@ -121,12 +121,8 @@ namespace Plugin
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
-		// The SPIR-V kernels for RADV. Each network keeps its regular kernels unless these measure faster (Aco22::Trial).
-		std::atomic_bool acoRadvAvailable = false;
-		// Apart from acoEnabled and off by default: RADV compiles with ACO anyway, and these gain some 0.5 %
-		std::atomic_bool acoRadvEnabled = false;
-		bool AcoAvailable() const { return acoDxAvailable || acoRadvAvailable; }
-		bool UseDedicatedAco() const { return fastNetworks && ((acoDxAvailable && acoEnabled) || (acoRadvAvailable && acoRadvEnabled)); }
+		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
+		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;
@@ -225,7 +221,6 @@ namespace Plugin
 		// The first two in one of their modes: with Sharper motion on or off, and UI interpolation on or, the Hudless ones, off
 		std::atomic_bool sharperFailed = false, sharperHudlessFailed = false, plainFailed = false, plainHudlessFailed = false;
 		std::atomic_bool fastNetworks = true;
-		std::atomic_bool acoRdna2 = false;
 		std::atomic_bool skipWaits = true;
 		std::atomic_bool reuse = true;          // the network port runs, or XeFG's own default network
 		std::atomic_bool unetScale = true;      // on int8 dot products, or on XeFG's own default network

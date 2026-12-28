@@ -604,21 +604,20 @@ namespace
 		api->ItemTooltip("Keeps moving textures detailed. Requires Quality tweaks and model 18.");
 		api->Disabled(false);
 
-		if (o.AcoAvailable())
+		if (o.acoDxAvailable)
 		{
 			const bool canAco = quality && o.fastNetworks && offers.fastNetworks;
 			api->Disabled(!canAco);
-			auto& enabled = o.acoRadvAvailable ? o.acoRadvEnabled : o.acoEnabled;
-			bool aco = canAco && enabled;
+			bool aco = canAco && o.acoEnabled;
 			if (api->Checkbox("ACO", &aco))
 			{
-				enabled = aco;
+				o.acoEnabled = aco;
 				o.acoDxStatus = 0;
 				Plugin::acoStatus = 0;
 				Plugin::acoUNet = 0;
 				NetworkPort::ResetReuse();
 				Timing::ResetWindow();
-				api->SetBool(self, o.acoRadvAvailable ? "AdvancedACORadv" : "AdvancedACO", aco);
+				api->SetBool(self, "AdvancedACO", aco);
 			}
 			api->ItemTooltip("Measure dedicated RDNA 2 kernels with DP4a and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
 			api->Disabled(false);
@@ -761,7 +760,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
 		{ "quality tweaks", o.qualityTweaks }, { "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
-		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO on DX12", o.acoEnabled }, { "ACO on RADV", o.acoRadvEnabled }, { "skip waits", o.skipWaits },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
 		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines } };
@@ -1030,7 +1029,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// New keys avoid inheriting obsolete, pre-v19 individual overrides.
 	preferCleaner = api->GetBool(self, "AdvancedCleanerUI", true);
 	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);
-	Plugin::options.acoRadvEnabled = api->GetBool(self, "AdvancedACORadv", false);
 	preferSharper = api->GetBool(self, "AdvancedSharperMotion", Plugin::options.sharpBlend);
 	const bool tweaks = api->GetBool(self, "Tweaks", true);
 	const bool quality = api->GetBool(self, "QualityTweaks", tweaks);
