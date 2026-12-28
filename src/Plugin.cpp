@@ -712,14 +712,13 @@ namespace
 				SaveLossy();
 			}
 			api->ItemTooltip("XeFG's blending network (its biggest cost) at 3/4 or 1/2 size per axis: faster, softer edges on\n"
-							 "moving things, UI text can flicker without HUDless. Only with the DP4a, CUDA and Stock variants, 3/4 only\n"
-							 "with DP4a.");
+							 "moving things, UI text can flicker without HUDless. With all variants but LinAlg, 3/4 only with DP4a.");
 
 			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &lossy.sides))
 				SaveLossy();
 			api->ItemTooltip("3X: the 2nd generated frame, 4X and up: the frames away from the middle run the U-Net at 1/2,\n"
-							 "the rest at the resolution above. UI text can flicker on them without HUDless. Only\n"
-							 "with the DP4a, CUDA and Stock variants.");
+							 "the rest at the resolution above. UI text can flicker on them without HUDless. With\n"
+							 "all variants but LinAlg.");
 		}
 
 		if (offers.columnSplat)

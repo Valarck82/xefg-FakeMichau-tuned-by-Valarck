@@ -109,6 +109,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   - `Stock`: XeFG's own shaders.
   - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
+    **Advanced → Lossy options → U-Net resolution → 1/2** and the half-size side frames work here too.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
     **Advanced → Lossy options → U-Net resolution → 1/2** halves both network dimensions.
     At 3× and above you can instead halve only the side frames. Moving edges may soften.

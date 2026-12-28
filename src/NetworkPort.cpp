@@ -61,6 +61,7 @@
 #include "TunedProducts.h"
 #include "shaders/tuned/TunedUNetProducts.h"
 #include "shaders/tuned/TunedUNetScaleDxil.h"
+#include "shaders/tuned/TunedUNetWmma.h"
 #include "shaders/XeFGSplatPaddedCm.h"
 #include "shaders/XeFGSplatPaddedInverted.h"
 #include "shaders/XeFGStem.h"
@@ -1105,6 +1106,7 @@ namespace
 		find(PortCoopRdna3Kernels);
 		find(PortDotKernels);
 		find(TunedUNetScaleKernels);
+		find(TunedUNetWmmaKernels);
 		find(TunedUNetFastKernels);
 		find(TunedNetworkKernels);
 		find(AcoKernels);
@@ -1453,7 +1455,8 @@ namespace
 	bool ScaleKernelFailed(const uint8_t* blob)
 	{
 		bool scale = blob == PortCudaHalfIn || blob == PortCudaHalfOut;
-		for (const Blob& own : { B(TunedUNetDownDxil), B(TunedUNetUpscaleDxil), B(TunedUNetDown), B(TunedUNetUpscale), B(TunedDownSingle), B(TunedLastSingle) })
+		for (const Blob& own : { B(TunedUNetDownDxil), B(TunedUNetUpscaleDxil), B(TunedUNetDown), B(TunedUNetUpscale), B(TunedDownSingle), B(TunedLastSingle),
+			B(TunedUNetFirstAgs), B(TunedUNetFirstRdna3), B(TunedUNetFirstCoop), B(TunedUNetFirstCoopRdna3) })
 			scale |= own.data == blob;
 		for (const auto* tables : { &TunedUNetScaleLayers, &TunedUNetScaleDxilLayers })
 			for (const auto& table : *tables)
@@ -1663,6 +1666,21 @@ namespace
 		default:
 			return early ? PortUNetAgsEarlyLayers : PortUNetAgsLayers;
 		}
+	}
+
+	// The U-Net's first layer on the port's tensor, for one at 1/2 on wave matrices. No blob: this path or layout has none, it stays at
+	// XeFG's size
+	PortUNetVariant UNetFirst(Path path)
+	{
+		// The tiles that build_unet_wmma.py compiles
+		const auto variant = [](const Blob& blob) { return PortUNetVariant{ blob.data, blob.size, 2, 1, 2, false }; };
+		if (path == Path::CooperativeMatrix)
+			return port.matrixLayout == MatrixLayout::Rdna4 ? variant(B(TunedUNetFirstCoop)) :
+				port.matrixLayout == MatrixLayout::Rdna3 ? variant(B(TunedUNetFirstCoopRdna3)) : PortUNetVariant{};
+		if (path == Path::AmdIntrinsics)
+			return WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4 ? variant(B(TunedUNetFirstAgs)) :
+				WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna3 ? variant(B(TunedUNetFirstRdna3)) : PortUNetVariant{};
+		return {};
 	}
 
 	// Whether the AMD intrinsics' kernels are FakeMichau's second set for RDNA4 (his build 33), which waits less for memory: 2.5 and 2.8% less
@@ -3381,11 +3399,13 @@ namespace
 		// input texture resampled into the port's tensors, the last layer's output interpolated into XeFG's output
 		// texture. Every layer at the smaller size, the size class of that size
 		const bool dot = r.path == Path::DotProduct;
-		// CUDA resamples in the existing texture copies. Ignore a saved DP4a-only 3/4 setting.
+		// CUDA resamples in the existing texture copies. Wave matrices (RDNA 3 and 4) have a first layer of their own for it, and
+		// layer 9's kernel for the last one: the same convolution, writing a tensor. Ignore a saved DP4a-only 3/4 setting.
 		const bool cuda = r.path == Path::Cuda;
 		const int32_t requested = std::clamp(Plugin::options.unetScale.load(), 0, 2);
-		const int32_t menuScale = cuda && requested == 1 ? 0 : requested;
-		const bool scalable = (dot || cuda) && !port.scaleFailed;
+		const PortUNetVariant first = UNetFirst(r.path);
+		const int32_t menuScale = !dot && requested == 1 ? 0 : requested;
+		const bool scalable = (dot || cuda || first.blob) && !port.scaleFailed;
 		// "Side frames' U-Net at 1/2": at 4X and up the frames away from the pair's middle at 1/2, the
 		// middle one(s) at the menu's resolution; at 3X the 2nd generated frame. Each kind keeps its own
 		// tensors (Part::side*) and each frame position its own deep output, so no size changes from one frame to the next
@@ -3416,12 +3436,19 @@ namespace
 			UNetSizes(W, H, widths, heights);
 
 		const int sizeClass = UNetSizeClass(W, H);
-		const auto& variants = UNetVariants(r.path, Early(r.path))[sizeClass];
+		const auto* const variantSizes = UNetVariants(r.path, Early(r.path));
+		// At 1/2 the last layer has the size that layer 9 has in the full network, so layer 9's tiles are those of the full size
+		const auto variantOf = [&](uint32_t i) -> const PortUNetVariant&
+			{
+				return scaled && i == 0 ? first : scaled && i == UNetLayers - 1 ? variantSizes[UNetSizeClass(XW, XH)][9] :
+					variantSizes[sizeClass][i];
+			};
 		const auto& dots = (port.dxilDots ? PortUNetDotDxilLayers : PortUNetDotLayers)[port.dotTable][sizeClass];
 		const auto& scaledLayers = (port.dxilDots ? TunedUNetScaleDxilLayers : TunedUNetScaleLayers)[port.dotTable][sizeClass];
 		// The exact same reduced input serves the first conv and the last skip. Pair producer
 		// and consumer only for the measured fused variant. All other variants keep both tensors.
-		const bool single = scaled && !port.dxilDots && scaledLayers.last.blob == TunedUNetScale1 && scaledLayers.last.fused;
+		const bool single = dot && scaled && !port.dxilDots && scaledLayers.last.blob == TunedUNetScale1 && scaledLayers.last.fused;
+		// dxilDots: native D3D12, whichever the path
 		const Blob down = port.dxilDots ? B(TunedUNetDownDxil) : single ? B(TunedDownSingle) : B(TunedUNetDown);
 		const Blob upscale = port.dxilDots ? B(TunedUNetUpscaleDxil) : B(TunedUNetUpscale);
 		// The SPIR-V paths, whose passes D3D12OnVk can hold a warp for
@@ -3487,10 +3514,10 @@ namespace
 					return code(l->kernels[0]);
 				if (single && i == UNetLayers - 1)
 					return B(TunedLastSingle);
-				return dot ? Blob{ dotOf(i).blob, dotOf(i).size } : Blob{ variants[i].blob, variants[i].size };
+				return dot ? Blob{ dotOf(i).blob, dotOf(i).size } : Blob{ variantOf(i).blob, variantOf(i).size };
 			};
 		const auto fused = [&](uint32_t i)
-			{ return productsOf(i) ? UNetDefs[i].kind == UNetKind::Up : dot ? dotOf(i).fused : variants[i].fused; };
+			{ return productsOf(i) ? UNetDefs[i].kind == UNetKind::Up : dot ? dotOf(i).fused : variantOf(i).fused; };
 		auto& part = port.unet;
 		auto& t = side ? part.sideTensors : part.tensors;
 		auto& ups = side ? part.sideUps : part.ups;
@@ -3686,7 +3713,7 @@ namespace
 			if (reuse && i >= DeepFirst && i <= DeepLast)
 				continue;
 			const auto& d = UNetDefs[i];
-			const auto& v = variants[i];
+			const auto& v = variantOf(i);
 			const Tensor* in = inputOf(i);
 			const Tensor* skip = skipOf(i);
 			const auto* direct = nativeOf(i);
