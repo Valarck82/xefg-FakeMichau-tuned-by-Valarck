@@ -2,7 +2,7 @@
 // doesn't is interface, so there's nothing to guess: the scene of the generated frame is put together from the images without it, with
 // XeFG's own weights, and the interface that is the same in both real frames goes over it, in its place. The one that changes is left to
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
-// frames. The includer declares what TunedCompositionQuads.comp does
+// frames. NEXT: there's none here in either frame, only where the warps read from. The includer declares what TunedCompositionQuads.comp does
 // MADE: by the images that TunedHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
@@ -14,7 +14,12 @@ float least(vec3 v) { return min(min(v.x, v.y), v.z); }
 float behindHas = 1.0; // of the pixel, the least of both frames
 #endif
 // The most of the scene that can show through the interface: what it adds is neither less than nothing nor more than what it hides
-bool blurs = false; // the tile's interface lets through nothing of the scene, or only a blurred one, that can't be put together: it goes as it is
+#ifdef NEXT
+const bool blurs = false;
+#else
+bool blurs = false;
+#endif
+// the tile's interface lets through nothing of the scene, or only a blurred one, that can't be put together: it goes as it is
 float through(vec3 shown, vec3 bare) { return blurs ? 0.0 : min(least(shown / max(bare, 0.002)), least((1.0 - shown) / max(1.0 - bare, 0.002))); }
 // How much alike the interface of the two frames is, by how much it differs and how much the scene behind does, which is what the share of it
 // that shows through can be off by. Over a scene that hasn't changed, the same interface is the very same
@@ -164,7 +169,11 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
 #endif
+#ifdef NEXT
+    const bool hasA = false, hasB = false;
+#else
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
+#endif
     if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
     const float unmoved = (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));

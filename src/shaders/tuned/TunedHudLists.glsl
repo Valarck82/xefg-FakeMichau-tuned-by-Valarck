@@ -1,6 +1,6 @@
 // "Cleaner UI": the tiles of 16 x 16 pixels that each pass goes through, so that none does anything where there's nothing for it. A list
-// for each: the compositions of a generated frame, without interface, by the mask and by the layer (TunedHudTiles.comp), and
-// TunedHudLayer.comp, once per pair (TunedHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
+// for each: the compositions of a generated frame, without interface, by the mask, by the layer and next to interface
+// (TunedHudTiles.comp), and TunedHudLayer.comp, once per pair (TunedHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
 // uints with, for each list, what an indirect dispatch takes, as rows of groups since there can be more than 65535 tiles, and how many
 // tiles it has. The dll leaves them at Row, 0, 1, 0 before they are written. Then the tiles of each list in turn, x | y << 16, and last a
 // uint for every tile: the stamp of the last pair whose mask (TunedHud.comp) had anything in it, and two rows more that nobody writes. Then
@@ -13,8 +13,8 @@
 // be in between of them (TunedHudTiles.comp). Then how much of the scene shows through, three uints for each tile,
 // twice. And last the stamp of the last pair that had something that only an interface can be (TunedHud.comp), or 0: anywhere, and near each
 // square of 4 x 4 tiles
-const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u;
-const uint Row = 64u, Header = 16u;
+const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, NextTiles = 4u, ListsAll = 5u;
+const uint Row = 64u, Header = 4u * ListsAll;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
 // With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
 // itself moves there, as a map that scrolls. In the composition with BARE, Hold: that only one of the two frames has interface
@@ -25,9 +25,9 @@ const uint Hold = 0x80000000u, Moves = 0x8000u, Blurs = 0x4000u;
 #define BareSways ((pc.unused[0].y & 1u) != 0u) // whether TunedHudSway.comp goes after TunedHudBare.comp: TrialTiles are for it
 #define BareCounts ((pc.unused[0].y & 2u) != 0u) // the first generated frame of the pair: TunedHudTiles.comp counts what goes with the scene
 #define BareKnown ((pc.unused[0].y & 4u) != 0u) // the image is known to be of use (TunedMap::BareWatch)
-#define SwayingAt (tileAt(5u, 2u * tilesOf().x) + 8u + BarePair / 2u)
-#define BareWasOff (tileAt(5u, 2u * tilesOf().x) + 12u)
-#define BareTurn (tileAt(5u, 2u * tilesOf().x) + 13u)
+#define SwayingAt (tileAt(ListsAll + 1u, 2u * tilesOf().x) + 8u + BarePair / 2u)
+#define BareWasOff (tileAt(ListsAll + 1u, 2u * tilesOf().x) + 12u)
+#define BareTurn (tileAt(ListsAll + 1u, 2u * tilesOf().x) + 13u)
 #define BareFits(pair) (lists[pair] * 10u <= lists[(pair) + 1u] * 6u) // most of what moved in a pair is as in its image, by its two counts
 uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
@@ -55,7 +55,7 @@ vec3 meanOf(uint mean) { return vec3(mean & 0x3FFu, mean >> 10u & 0x3FFu, mean >
     const uint a = lists[meanAt(which, tile)], b = lists[meanAt(which, tile + ivec2(1, 0))], c = lists[meanAt(which, tile + ivec2(0, 1))], d = lists[meanAt(which, tile + 1)]; \
     return mix(mix(meanOf(a), meanOf(b), f.x), mix(meanOf(c), meanOf(d), f.x), f.y); \
 }
-uint stampAt(ivec2 tile) { return uint(int(tileAt(4u, 0u)) + tile.y * int(tilesOf().x) + tile.x); }
+uint stampAt(ivec2 tile) { return uint(int(tileAt(ListsAll, 0u)) + tile.y * int(tilesOf().x) + tile.x); }
 #ifdef WRITES
 void addTile(uint list, uvec2 tile, uint flags)
 {

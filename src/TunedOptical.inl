@@ -16,7 +16,7 @@ constexpr uint32_t OpticalWords = 40, MapWords = TunedMap::CompositionWords; // 
 constexpr VkFormat OpticalFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, how each starts and where its
 // groups are in the buffer
-enum HudList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, HudLists };
+enum HudList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, NextTiles, HudLists };
 constexpr uint32_t HudListStart[4] = { 64, 0, 1, 0 };
 constexpr UINT HudListAt(HudList list) { return list * sizeof(HudListStart); }
 
@@ -224,7 +224,8 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 		if (pso.sharpFull[1] && (!createSharp(SharpHudless, pso.sharpHudless[0]) || !createSharp(SharpColumnsHudless, pso.sharpHudless[1]) ||
 			!createSharp(SharpFullHudless, pso.sharpFullHudless[0], { 0 }) || !createSharp(SharpFullHudless, pso.sharpFullHudless[1], { 1 })))
 			Log::Warn("Sharper motion: no composition by quads with the game's interface added");
-		if (pso.quadComposition && (!createSharp(QuadCompositionMade, pso.quadMade) || !create(QuadCompositionList, pso.quadList) ||
+		if (pso.quadComposition && (!createSharp(QuadCompositionMade, pso.quadMade) ||
+			!createSharp(QuadCompositionMadeNext, pso.quadMadeNext) || !create(QuadCompositionList, pso.quadList) ||
 			!createSharp(SharpCompositionList, pso.sharpList) || !createSharp(SharpColumnsList, pso.sharpColumnsList) ||
 			!createSharp(SharpFullList, pso.sharpFullList[0], { 0 }) || !createSharp(SharpFullList, pso.sharpFullList[1], { 1 }) ||
 			!CreateVariant(pso, layout, HudTilesBare, pso.hudTilesBare) || !CreateVariant(pso, layout, HudGrow, pso.hudGrow) ||
@@ -234,7 +235,8 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			!(device->wideSubgroups ? CreateVariant(pso, layout, HudMask, pso.hudMask)
 				: CreateVariant(pso, layout, HudMaskSmall, pso.hudMask))))
 			Log::Warn("Cleaner UI: not available");
-		if (pso.hudMask && (!createSharp(QuadCompositionBare, pso.quadBare) || !createSharp(QuadCompositionSway, pso.quadSway) ||
+		if (pso.hudMask && (!createSharp(QuadCompositionBare, pso.quadBare) ||
+			!createSharp(QuadCompositionNext, pso.quadNext) || !createSharp(QuadCompositionSway, pso.quadSway) ||
 			!CreateVariant(pso, layout, SwayCoarse, pso.swayCoarse) || !CreateVariant(pso, layout, SwayFine, pso.swayFine) ||
 			!CreateVariant(pso, layout, SwaySpread, pso.swaySpread) || !CreateVariant(pso, layout, HudBare, pso.hudBare)))
 			Log::Warn("Cleaner UI: not by the game's HUDless image");
@@ -1009,11 +1011,12 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	FlushOptical(true, map, hud ? &passes : nullptr); // which forgets them
 	if (hud)
 	{
-		// A tile is of one of the three: at the same time
+		// A tile is of one of them: at the same time
 		const auto tiles = [&](VkPipeline kernel, HudList list)
 			{ Emit({ kernel, pipeline->opticalLayout, set, HudListAt(list), 0, 0, images.lists.buffer }, pc, MapWords); };
 		tiles(plain, PlainTiles);
 		tiles(images.byBare ? pipeline->quadBare : pipeline->quadMade, LayerTiles);
+		tiles(images.byBare ? pipeline->quadNext : pipeline->quadMadeNext, NextTiles);
 		if (images.byBare)
 			tiles(pipeline->quadSway, MaskTiles);
 	}

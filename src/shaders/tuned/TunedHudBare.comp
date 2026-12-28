@@ -98,18 +98,21 @@ void main()
     vec3 a[4], b[4], c[4];
     [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
     [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
     const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
     atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
     // What isn't in the image, what isn't as it was in the older frame, and what is both
     uint here = 0u;
-    [[unroll]] for (uint i = 0u; i < 4u; i++)
-    {
-        const bool other = apart(a[i], b[i]), changed = apart(a[i], c[i]);
-        here |= (other ? 1u : 0u) | (changed ? 2u : 0u) | (other && changed ? 4u : 0u);
-    }
+    [[unroll]] for (uint i = 0u; i < 4u; i++) here |= apart(a[i], b[i]) ? 1u : 0u;
     // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
     const bool follows = pc.flowLast.w > 255u, last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
+    // Where there's no interface in either, whether the scene changes is all that the older frame is read for: a quarter of the tile, one of
+    // every four squares of 4 x 4 pixels, tells
+    const uvec2 square = gl_LocalInvocationID.xy >> 1u;
+    [[branch]] if (last || here != 0u || (square.x + 2u * square.y & 3u) == 0u)
+    {
+        [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+        [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], c[i])) here |= apart(a[i], b[i]) ? 6u : 2u;
+    }
     // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (TunedHudSway.comp)
     float sum = 0.0;
     [[branch]] if (last || (here & 1u) != 0u)
@@ -162,7 +165,7 @@ void main()
     // Whether the image is of any use: another frame's differs wherever anything moves, and so does one from before the last effects. While
     // nothing moves, any image looks right, so only the tiles that change count, and of them the ones that differ where they do. For this
     // pair, which TunedHudTiles.comp goes by, and since ever, for the dll (TunedMap::BareWatch), with the pairs
-    const uint seen = tileAt(5u, 2u * tilesOf().x), pair = seen + 4u + BarePair;
+    const uint seen = tileAt(ListsAll + 1u, 2u * tilesOf().x), pair = seen + 4u + BarePair;
     if ((found & 2u) != 0u) { atomicAdd(lists[seen + 2u], 1u); atomicAdd(lists[pair + 1u], 1u); }
     if ((found & 4u) != 0u) { atomicAdd(lists[seen], 1u); atomicAdd(lists[pair], 1u); }
     if ((found & 48u) == 16u) atomicAdd(lists[seen + 10u], 1u);

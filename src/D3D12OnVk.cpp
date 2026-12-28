@@ -1205,8 +1205,10 @@ namespace
 		Resource* hudTileMap = nullptr;
 		// The real frames without the interface that those tell apart, made here as the game gives none (shaders/tuned/TunedHudMade.comp): the one that
 		// copies a frame, the ones that take the interface off the newer one and off the older one, the one that finds the tiles where they
-		// differ from the shown ones, and the composition that takes the scene from them. The last pass's images, and the lists of them all
-		VkPipeline hudRaw = VK_NULL_HANDLE, hudMade[2]{}, hudBareMade = VK_NULL_HANDLE, quadMade = VK_NULL_HANDLE;
+		// differ from the shown ones, and the composition that takes the scene from them, with a shorter one for the tiles that only read from
+		// ones with interface. The last pass's images, and the lists of them all
+		VkPipeline hudRaw = VK_NULL_HANDLE, hudMade[2]{}, hudBareMade = VK_NULL_HANDLE, quadMade = VK_NULL_HANDLE,
+			quadMadeNext = VK_NULL_HANDLE;
 		Resource* hudMades[2]{};
 		Resource* hudMadeTiles[2]{};
 		Resource* hudMadeSmalls[2]{};
@@ -1219,7 +1221,7 @@ namespace
 		// interface, these go in place of all of the others: the pass that finds the tiles where it differs from the shown one, and the
 		// composition that takes the scene from it. The lists, the tiles of this pair and of the one before, what the first counts, where the
 		// CPU reads it, and whether the image is of any use
-		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE;
+		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE, quadNext = VK_NULL_HANDLE;
 		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the
@@ -1262,7 +1264,7 @@ namespace
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
 				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
 				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
-				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, swayCoarse, swayFine, swaySpread, quadSway })
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, quadMadeNext, hudBare, hudTilesBare, quadBare, quadNext, swayCoarse, swayFine, swaySpread, quadSway })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
