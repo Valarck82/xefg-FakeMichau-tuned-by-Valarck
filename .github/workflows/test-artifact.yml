@@ -3,7 +3,7 @@ name: Build test draft
 
 on:
   push:
-    branches: [claude/project-thread-qjyqfb]
+    branches: [claude/project-thread-ulel95]
     paths: [src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
