@@ -3,8 +3,8 @@
 #pragma once
 
 #define VLCK_BASE "Build 33"
-#define VLCK_VERSION "vlck v22.1"
-#define VLCK_BUILD 118
+#define VLCK_VERSION "vlck v22.1 test"
+#define VLCK_BUILD 119
 
 // The commit and the day: written by the workflow that compiles it, never committed
 #if __has_include("BuildCommit.h")
