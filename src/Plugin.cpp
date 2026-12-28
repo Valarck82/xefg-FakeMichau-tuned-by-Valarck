@@ -205,8 +205,7 @@ namespace
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
 				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.UseDedicatedAco() &&
-					(Plugin::options.acoDxStatus == 1 || (Plugin::options.acoRadvAvailable &&
-						((Plugin::acoStatus | Plugin::acoUNet) & 3u))))
+					(Plugin::options.acoDxStatus == 1 || ((Plugin::acoStatus | Plugin::acoUNet) & 3u)))
 					line += " ACO";
 				// XeFG's own shaders run the other parts, all of them until the kernels are compiled
 				if (const uint32_t ported = NetworkPort::PortedParts();

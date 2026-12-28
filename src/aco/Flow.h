@@ -12,6 +12,7 @@ namespace Aco22
     {
         Flow kind = Flow::Legacy;
         unsigned threads = 0, spatial = 0, x = 0, y = 0;
+        const FlowImage* image = nullptr; // the U-Net's kernels (UNet.h), kind isn't used then
     };
 
     constexpr Grid DispatchGrid(Flow kind, unsigned width, unsigned height)
@@ -28,9 +29,28 @@ namespace Aco22
         return { kind, threads, spatial, medium ? channels : spatial, medium ? spatial : channels };
     }
 
+    // The PAL network root spills 48 DWORDs. The first 16 are constants,
+    // followed by the eight storage descriptors of the port's SPIR-V layout.
+    struct Table
+    {
+        uint32_t words[48]{};
+        bool Add(unsigned slot, uint64_t va, uint64_t bytes)
+        {
+            if (!va || (va >> 48) || (va & 3) || !bytes || bytes > UINT32_MAX || slot >= 8)
+                return false;
+            const auto p = words + 16 + slot * 4;
+            p[0] = uint32_t(va);
+            p[1] = uint32_t(va >> 32);
+            p[2] = uint32_t(bytes);
+            // GFX10.3 raw buffer: XYZW, 32_FLOAT, RESOURCE_LEVEL, OOB_SELECT_RAW.
+            p[3] = 0x31016FACu;
+            return true;
+        }
+    };
+
     struct Binary
     {
-        alignas(256) unsigned char bytes[sizeof(FlowAcoRefine)];
+        alignas(256) unsigned char bytes[24 * 1024];
         unsigned size = 0, hash = 0;
 
         // Reconstruct one of the seven verified objects before binding its table.
@@ -46,13 +66,17 @@ namespace Aco22
                 std::memcpy(bytes, legacy, size);
                 return true;
             }
-            const FlowImage& image = FlowImages[unsigned(kind) - 1];
+            return Load(FlowImages[unsigned(kind) - 1], legacy[48]);
+        }
+
+        bool Load(const FlowImage& image, unsigned char machine)
+        {
             if (image.bytes > sizeof(bytes) || image.bytes < Hi + 4 ||
                 image.api + 17 > image.bytes || image.hash + 17 > image.bytes)
                 return false;
             for (const auto& target : image.targets)
             {
-                if (target.machine != legacy[48])
+                if (target.machine != machine)
                     continue;
                 size = image.bytes;
                 hash = image.hash;

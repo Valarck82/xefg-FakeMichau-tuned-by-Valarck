@@ -882,9 +882,12 @@ namespace
 		// Whether the coarse and the refinement net being recorded take FlowConvs' kernels
 		bool fastCoarse = false, fastRefine = false;
 		std::shared_ptr<Aco22::Direct> aco[18]; // refinement 64, coarse, refinement 256
+		// The U-Net's layers: the side frames' apart, and by the deep output they touch, the network's own or a slot's
+		std::shared_ptr<Aco22::Direct> acoUNet[2][DeepSlots + 1][UNetLayers];
 		Aco22::Target acoTarget{};
 		AcoTest coarseTest, refineTest, unetTest[2]; // independent main and reduced side-frame samples
 		unsigned acoRejected = 0;
+		bool acoUNetRejected = false; // one of the U-Net's native objects failed, its DXIL kernels run
 		bool acoCoarse = false, newAco = false;
 		bool acoFailed = false, acoUNetFailed = false, acoUpFailed = false;
 		bool acoDeepReady[3]{};
@@ -1933,7 +1936,7 @@ namespace
 		{
 			const UINT words[12] = { t[i].width, t[i].height, t[i].padded, (*k[i])[9], (*k[i])[10], 0,
 				t[i - 1].height, t[i - 1].padded, c[i].shader->clamp, 0x58544632, 0xBA75C819, 0x079EFACE };
-			const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get() };
+			const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get(), nullptr };
 			if (!PrepareDirect(base + i - 2, words, grid, buffers))
 			{
 				port.acoRejected |= bit;
@@ -3219,6 +3222,55 @@ namespace
 		return Result::Done;
 	}
 
+	// One of the U-Net's layers as PrepareDirect does the flow nets'. buffers: input, weights, params, output, skip (or
+	// null). Making an object takes the driver a moment: Later once budget of them are made in this recording
+	enum class NativeState { Ready, Later, Failed };
+	NativeState PrepareUNetLayer(std::shared_ptr<Aco22::Direct>& entry, uint32_t layer, const UINT (&constants)[12],
+		Aco22::Grid grid, const Aco22::Buffers& buffers, uint32_t& budget)
+	{
+		if (entry && entry->grid.image == grid.image && entry->Matches(constants, grid.spatial, buffers))
+			return NativeState::Ready;
+		if (!grid.image)
+			return NativeState::Failed;
+		if (!budget)
+			return NativeState::Later;
+		budget--;
+
+		// The biases follow the scales
+		Aco22::Args args{};
+		Aco22::UNetWords(args, constants, grid.spatial);
+		if (!args.Add(1, buffers[0]) || !args.Add(2, buffers[1]) || !args.Add(3, buffers[2]) ||
+			!args.Add(4, buffers[2], UNetDefs[layer].cout * 4) || !args.Add(5, buffers[3]) ||
+			(buffers[4] && !args.Add(6, buffers[4])) ||
+			((args.words[25] | args.words[29] | args.words[33]) & 0x4000u)) // PrepareDirect's check, of what scalar loads read
+			return NativeState::Failed;
+
+		auto next = std::make_shared<Aco22::Direct>();
+		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
+		creatingKernel = true;
+		const HRESULT hr = next->Init(port.device, port.acoTarget, args, table, grid);
+		creatingKernel = false;
+		if (FAILED(hr))
+		{
+			Log::Warn("ACO direct {}: U-Net layer {} failed {:08X}, keeping DXIL", port.acoTarget.name, layer, unsigned(hr));
+			return NativeState::Failed;
+		}
+		next->Retain(buffers);
+		if (entry)
+			DeferredDestroy::Add(std::move(entry));
+		entry = std::move(next);
+		return NativeState::Ready;
+	}
+
+	// The main or the side frames' native U-Net, whose commands may still be queued
+	void RetireNativeUNet(bool side)
+	{
+		for (auto& set : port.acoUNet[side])
+			for (auto& entry : set)
+				if (entry)
+					DeferredDestroy::Add(std::move(entry));
+	}
+
 	// The captured U-Net, the port's way: XeFG's input texture (R81, half resolution, 16 channels) -> its output
 	// texture, the 11 textures between them (read by nothing else) stay unwritten. Failed: nothing recorded
 	Result RecordUNet(Recording& r)
@@ -3462,6 +3514,66 @@ namespace
 				loopRows ? "dedicated rows" : "dedicated", loopRows ? "dedicated 2D" : nullptr, key, reuse);
 		}
 		useDeep = route != 0;
+
+		const auto constantsOf = [&](uint32_t i, const Tensor* in, const Tensor* out, const Tensor* skip, uint32_t unitsX,
+			uint32_t unitsY) -> std::array<UINT, 12>
+			{
+				const uint32_t outW = widths[i], outH = heights[i], pooled = UNetDefs[i].kind == UNetKind::Pool ? 2 : 1;
+				return { pooled * outW, pooled * outH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
+					outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
+			};
+		// Reduced: the first layer's input, the last up layer's skip and the last layer's output are the port's
+		const auto inputOf = [&](uint32_t i) { return i > 0 ? tensorAt(i - 1) : scaled ? &reduced[0] : nullptr; };
+		const auto skipOf = [&](uint32_t i) -> const Tensor*
+			{
+				return UNetDefs[i].kind != UNetKind::Up ? nullptr : UNetDefs[i].skip >= 0 ? tensorAt(UNetDefs[i].skip) :
+					scaled ? &skipInput : nullptr;
+			};
+		const auto outputOf = [&](uint32_t i) { return i < UNetLayers - 1 ? tensorAt(i) : scaled ? &reduced[2] : nullptr; };
+
+		// RDNA 2 on D3D12: the layers on ACO's machine code (aco/UNet.h), timed against the DXIL ones, which run until it
+		// has measured faster. All that has an object, or only the deep layers, whose kernels were made for RDNA 2.
+		// The layers that write or read the deep output have an object for each of its slots
+		auto& directs = port.acoUNet[side];
+		const auto directOf = [&](uint32_t i) -> std::shared_ptr<Aco22::Direct>&
+			{ return directs[slots > 1 && (i == DeepLast || i == DeepLast + 1) ? slot + 1 : 0][i]; };
+		const uint64_t nativeKey = 1u | (fast ? 2u : 0u) | (scaled ? 4u : 0u);
+		bool native = r.allowAco && dot && port.dxilDots && !port.dotTable && port.newAco && port.acoTarget.object &&
+			Plugin::options.fastNetworks && !port.acoUNetRejected;
+		if (!native)
+			RetireNativeUNet(side);
+		native = native && (!test.trial.Settled(W, H, nativeKey) || test.trial.selected);
+		uint32_t budget = 3;
+		for (uint32_t i = 0; i < UNetLayers && native; i++)
+		{
+			const auto* v = Aco22::UNetVariant(i, sizeClass, scaled);
+			if (!v)
+				continue;
+			const bool separate = UNetDefs[i].kind == UNetKind::Up && !v->fused;
+			const Tensor *in = separate ? &ups[i] : inputOf(i), *out = outputOf(i), *skip = separate ? nullptr : skipOf(i);
+			auto state = NativeState::Failed;
+			// The up pass only has its output where the DXIL kernels need it
+			if (in && out && in->buffer && !(separate && fused(i)))
+			{
+				UINT words[12];
+				std::ranges::copy(constantsOf(i, in, out, skip, 0, 0), words);
+				const Aco22::Buffers buffers{ in->buffer.Get(), part.weights[i].Get(), part.params[i].Get(), out->buffer.Get(),
+					skip ? skip->buffer.Get() : nullptr };
+				state = PrepareUNetLayer(directOf(i), i, words, Aco22::UNetGrid(*v, UNetDotGroups(*v, widths[i], heights[i])),
+					buffers, budget);
+			}
+			native = state == NativeState::Ready;
+			if (state == NativeState::Failed)
+			{
+				port.acoUNetRejected = true;
+				RetireNativeUNet(false);
+				RetireNativeUNet(true);
+			}
+		}
+		const uint32_t nativeRoute = native ? test.Begin(port.device, list, W, H, side ? "side U-Net" : "U-Net", "DXIL", "ACO",
+			"ACO deep layers", nativeKey, reuse) : 0;
+		const auto nativeOf = [&](uint32_t i) -> const Aco22::Direct*
+			{ return nativeRoute == 1 || (nativeRoute == 2 && i >= 3 && i <= 8) ? directOf(i).get() : nullptr; };
 		if (useDeep)
 			productLayers = port.products.acoLayers;
 		const auto* productDefs = useDeep ? AcoProductLayers : TunedProductsLayers;
@@ -3489,12 +3601,11 @@ namespace
 				continue;
 			const auto& d = UNetDefs[i];
 			const auto& v = variants[i];
-			// Reduced: the first layer's input, the last up layer's skip and the last layer's output are the port's
-			const Tensor* in = i > 0 ? tensorAt(i - 1) : scaled ? &reduced[0] : nullptr;
-			const Tensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? tensorAt(d.skip) :
-				scaled ? &skipInput : nullptr;
+			const Tensor* in = inputOf(i);
+			const Tensor* skip = skipOf(i);
+			const auto* direct = nativeOf(i);
 
-			if (d.kind == UNetKind::Up && !fused(i))
+			if (d.kind == UNetKind::Up && !(direct ? Aco22::UNetVariant(i, sizeClass, scaled)->fused : fused(i)))
 			{
 				// skip + upsampled previous output -> the conv's input
 				const Tensor& up = ups[i];
@@ -3514,6 +3625,16 @@ namespace
 				in = &up;
 			}
 
+			if (direct)
+			{
+				setRootSignature(list, direct->pipeline.root.Get());
+				setPipelineState(list, direct->pipeline.pso.Get());
+				setConstants(list, 0, 48, direct->args.words, 0);
+				dispatch(list, direct->grid.x, direct->grid.y, 1);
+				UavBarrier(list);
+				continue;
+			}
+
 			// Conv positions in units of MT x 16 pixels of a row, or (pooling, fused up) 16 pixels x MT rows; the dot
 			// product kernels have no units
 			const bool pool = d.kind == UNetKind::Pool, vertical = pool || fused(i);
@@ -3522,16 +3643,15 @@ namespace
 			const uint32_t tilesX = (convW + 15) / 16;
 			const uint32_t unitsX = dot ? 0 : vertical ? tilesX : (tilesX + v.MT - 1) / v.MT;
 			const uint32_t unitsY = dot ? 0 : pool ? outH : vertical ? (convH + v.MT - 1) / v.MT : convH;
-			const Tensor* out = i < UNetLayers - 1 ? tensorAt(i) : scaled ? &reduced[2] : nullptr;
-			const uint32_t kc[12] = { convW, convH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
-				outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
+			const Tensor* out = outputOf(i);
+			const auto kc = constantsOf(i, in, out, skip, unitsX, unitsY);
 			const auto* products = productsOf(i);
 			const auto params = products ? port.products.params->GetGPUVirtualAddress() + products->params :
 				part.params[i]->GetGPUVirtualAddress();
 			const auto run = [&](const uint8_t* blob, UINT x, UINT y)
 				{
 					Use(list, K(blob));
-					setConstants(list, 0, 12, kc, 0);
+					setConstants(list, 0, 12, kc.data(), 0);
 					setUav(list, 1, (in ? in->buffer : port.magic)->GetGPUVirtualAddress());
 					setSrv(list, 2, part.weights[i]->GetGPUVirtualAddress());
 					setSrv(list, 3, params);
@@ -3585,8 +3705,10 @@ namespace
 			dispatch(list, (XW + 7) / 8, (XH + 7) / 8, 1);
 			UavBarrier(list);
 		}
-		if (compare && !reuse)
+		if ((compare || native) && !reuse)
 			test.timer.End(list);
+		if (port.dxilDots && !reuse && !side)
+			Plugin::acoUNet = native && test.trial.selected ? 3u : 0u;
 		if (dedicated && !reuse && !side)
 			Plugin::acoUNet = (compare && test.trial.selected ? 3u : 0u) | (scaled ? 4u : 0u);
 		return Result::Done;

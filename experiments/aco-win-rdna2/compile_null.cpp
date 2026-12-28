@@ -1,0 +1,30 @@
+// Compile one SPIR-V kernel with the patched RADV of patch_mesa.py on its null device: body.bin and config.json in the
+// current directory. usage: compile_null <file.spv>. Nothing is dispatched and no GPU is needed.
+#include <vulkan/vulkan.h>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <vector>
+using namespace std;
+#define CK(x) if(auto e=(x);e){fprintf(stderr,"err %d line %d\n",e,__LINE__);return 1;}
+int main(int c,char**v){
+ VkApplicationInfo a{VK_STRUCTURE_TYPE_APPLICATION_INFO};a.apiVersion=VK_API_VERSION_1_3;
+ VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ic.pApplicationInfo=&a;VkInstance I;CK(vkCreateInstance(&ic,0,&I));
+ uint32_t n=1;VkPhysicalDevice g;vkEnumeratePhysicalDevices(I,&n,&g);
+ VkPhysicalDeviceProperties pr;vkGetPhysicalDeviceProperties(g,&pr);printf("%s %x\n",pr.deviceName,pr.deviceID);
+ VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};f13.shaderIntegerDotProduct=f13.subgroupSizeControl=f13.computeFullSubgroups=f13.maintenance4=1;
+ float p=1;VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,0,1,&p};
+ VkPhysicalDeviceFeatures f0{};f0.shaderInt16=1;
+ VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&f13,0,1,&q,0,0,0,0,&f0};VkDevice D;CK(vkCreateDevice(g,&dc,0,&D));
+ vector<VkDescriptorSetLayoutBinding> b;for(uint32_t i=0;i<8;i++)b.push_back({i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0});
+ VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,8,b.data()};VkDescriptorSetLayout L;CK(vkCreateDescriptorSetLayout(D,&lc,0,&L));
+ VkPushConstantRange r{VK_SHADER_STAGE_COMPUTE_BIT,0,48};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,0,0,1,&L,1,&r};VkPipelineLayout PL;CK(vkCreatePipelineLayout(D,&pl,0,&PL));
+ ifstream f(v[1],ios::binary);vector<char> s((istreambuf_iterator<char>(f)),{});
+ VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,0,0,s.size(),(uint32_t*)s.data()};VkShaderModule M;CK(vkCreateShaderModule(D,&m,0,&M));
+ VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sg{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,0,32};
+ VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+ ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,&sg,VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT,VK_SHADER_STAGE_COMPUTE_BIT,M,"main"};ci.layout=PL;
+ setenv("XEFG_EXPORT","1",1);
+ VkPipeline P;CK(vkCreateComputePipelines(D,0,1,&ci,0,&P));
+}
