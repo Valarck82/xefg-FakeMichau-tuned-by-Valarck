@@ -3,6 +3,16 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 33+vlck v22.1 (build 118)
+
+- **RDNA 3 and RDNA 4**: **U-Net resolution** in Lossy options now offers 1/2 with the WMMA and Coop matrix variants, also for the
+  side frames only. It lowers the cost of the U-Net, XeFG's heaviest network, for softer edges on moving things. It's off by default.
+  **It has not been tested on any RDNA 3 or RDNA 4 GPU**: its kernels were only checked in an emulation on a CPU.
+  If the image looks wrong, set it back to Full.
+- Still to be confirmed from v22: changing the resolution during play in a Vulkan game, the GPU time on NVIDIA RTX cards,
+  the eye icon in Control Resonant, and in Indiana Jones and DOOM: The Dark Ages the columns of black pixels that FakeMichau's
+  Sharper motion and Cleaner UI passes are there against.
+
 ## Build 33+vlck v22 (build 117)
 
 - **Vulkan games**, except on RADV, now use FakeMichau's Sharper motion and Cleaner UI passes instead of Valarck's, against the

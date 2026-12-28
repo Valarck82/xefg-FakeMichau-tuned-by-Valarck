@@ -1258,7 +1258,8 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.skipWaits = vulkan;
 	offers.reuse = port || model == XeFGModels::Hlsl; // with Stock on XeFG's own networks
 	offers.unetThreeQuarters = dots;
-	offers.unetScale = (dots || (port && waveMatrix == WaveMatrix::Path::Cuda) || (!port && model == XeFGModels::Hlsl)) && !failed.scale;
+	// LinAlg's kernels are the only ones without a U-Net at 1/2
+	offers.unetScale = (port ? waveMatrix != WaveMatrix::Path::LinAlg : model == XeFGModels::Hlsl) && !failed.scale;
 }
 
 // NVIDIA's driver watches shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has no
