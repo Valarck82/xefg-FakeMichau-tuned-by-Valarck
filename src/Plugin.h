@@ -121,8 +121,10 @@ namespace Plugin
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
-		// A shared INI may carry an enabled Windows preference into Proton.
-		bool UseDedicatedAco() const { return acoDxAvailable && acoEnabled && fastNetworks; }
+		// The SPIR-V kernels for RADV. Each network keeps its regular kernels unless these measure faster (Aco22::Trial).
+		std::atomic_bool acoRadvAvailable = false;
+		bool AcoAvailable() const { return acoDxAvailable || acoRadvAvailable; }
+		bool UseDedicatedAco() const { return AcoAvailable() && acoEnabled && fastNetworks; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;

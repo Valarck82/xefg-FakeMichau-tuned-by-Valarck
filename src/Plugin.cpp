@@ -205,7 +205,8 @@ namespace
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
 				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.UseDedicatedAco() &&
-					Plugin::options.acoDxStatus == 1)
+					(Plugin::options.acoDxStatus == 1 || (Plugin::options.acoRadvAvailable &&
+						((Plugin::acoStatus | Plugin::acoUNet) & 3u))))
 					line += " ACO";
 				// XeFG's own shaders run the other parts, all of them until the kernels are compiled
 				if (const uint32_t ported = NetworkPort::PortedParts();
@@ -604,7 +605,7 @@ namespace
 		api->ItemTooltip("Keeps moving textures detailed. Requires Quality tweaks and model 18.");
 		api->Disabled(false);
 
-		if (o.acoDxAvailable)
+		if (o.AcoAvailable())
 		{
 			const bool canAco = quality && o.fastNetworks && offers.fastNetworks;
 			api->Disabled(!canAco);
@@ -619,7 +620,7 @@ namespace
 				Timing::ResetWindow();
 				api->SetBool(self, "AdvancedACO", aco);
 			}
-			api->ItemTooltip("Use dedicated RDNA 2 kernels with DP4a. Off uses the regular kernels and keeps the other quality settings.");
+			api->ItemTooltip("Measure dedicated RDNA 2 kernels with DP4a and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
 			api->Disabled(false);
 		}
 

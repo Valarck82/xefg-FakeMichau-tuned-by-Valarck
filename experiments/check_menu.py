@@ -128,13 +128,17 @@ int main(){
     assert(shows("Cleaner UI")&&shows("Sharper motion")&&shows("Lossy options")&&!shows("Maximum savings"));
     assert(std::ranges::find(mock.labels,"Sharper motion")<std::ranges::find(mock.labels,"Lossy options"));
     assert(!shows("ACO") && o.acoEnabled);
-    // Even an old saved ON setting must neither enable nor expose ACO on RADV.
-    offers.acoRdna2=true;
-    mock.saved["AdvancedACO"]=true;
-    startup();draw("ACO");
-    assert(!shows("ACO")&&!o.UseDedicatedAco()&&Timing::resets==0&&mock.saved.at("AdvancedACO"));
+    // RADV shows the same switch and remembers it.
+    mock.saved["AdvancedACO"]=true;o.acoRadvAvailable=true;
+    startup();draw();assert(shows("ACO")&&o.UseDedicatedAco());
+    acoStatus=3;acoUNet=3;
+    draw("ACO");assert(!o.UseDedicatedAco()&&!mock.saved.at("AdvancedACO")&&!acoStatus&&!acoUNet);
+    startup();assert(!o.UseDedicatedAco());
+    draw("ACO");assert(o.UseDedicatedAco()&&mock.saved.at("AdvancedACO"));
+    draw("Quality tweaks");assert(!o.UseDedicatedAco());draw("Quality tweaks");assert(o.UseDedicatedAco());
     quality(true);
-    offers.acoRdna2=false;o.acoDxAvailable=true;
+    o.acoRadvAvailable=false;Timing::resets=0;draw();assert(!shows("ACO")&&!o.UseDedicatedAco());
+    o.acoDxAvailable=true;
     draw();assert(shows("ACO")&&o.UseDedicatedAco());
     acoStatus=3;acoUNet=3;
     draw("ACO");assert(Timing::resets==1&&shows("ACO")&&!o.acoEnabled&&!acoStatus&&!acoUNet);quality(true);
@@ -146,7 +150,7 @@ int main(){
     draw("ACO");assert(Timing::resets==2&&shows("ACO")&&o.acoEnabled&&!o.acoDxStatus);
     Timing::state.running=true;draw("ACO");assert(o.acoEnabled);Timing::state.running=false;
     o.acoDxAvailable=false;draw();assert(!shows("ACO")&&!o.UseDedicatedAco());
-    std::cout<<"PASS ACO native DX12 only, RADV ignores saved ON, Windows toggle and persistence."<<std::endl;
+    std::cout<<"PASS ACO on RADV and native DX12, toggle and persistence, hidden elsewhere."<<std::endl;
     draw("Cleaner UI");assert(!o.cleanUi&&o.sharpBlend);
     draw("Quality tweaks");assert(!o.sharpBlend&&!o.cleanUi);
     draw("Quality tweaks");assert(!o.cleanUi&&o.sharpBlend);

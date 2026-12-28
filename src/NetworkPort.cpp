@@ -1679,6 +1679,10 @@ namespace
 				port.acoTarget.object ? port.acoTarget.name : "no matching object, keeping DXIL");
 		}
 		Plugin::options.acoDxAvailable = port.acoTarget.object != nullptr;
+		const bool radv = !port.dxilDots && D3D12OnVk::Rdna2Aco(device);
+		Plugin::options.acoRadvAvailable = radv;
+		if (radv)
+			Log::Info("ACO auto RADV: RDNA 2 kernels available for both flow nets and the U-Net, used where they measure faster");
 		Plugin::options.acoDxStatus = 0;
 		if (port.dxilDots)
 			Log::Info("Compositions: Sharper motion's and Cleaner UI's by the layer in {}", port.wave32 ? "waves of 32" :
@@ -4724,6 +4728,7 @@ void NetworkPort::Release(ID3D12Device* device)
 		{
 			port = Port{};
 			Plugin::options.acoDxAvailable = false;
+			Plugin::options.acoRadvAvailable = false;
 			Plugin::options.acoDxStatus = 0;
 			Plugin::acoStatus = 0;
 			Plugin::acoUNet = 0;
