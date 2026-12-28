@@ -205,7 +205,7 @@ namespace
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
 				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.UseDedicatedAco() &&
-					Plugin::options.acoDxStatus == 1)
+					(Plugin::options.acoDxStatus == 1 || ((Plugin::acoStatus | Plugin::acoUNet) & 3u)))
 					line += " ACO";
 				// XeFG's own shaders run the other parts, all of them until the kernels are compiled
 				if (const uint32_t ported = NetworkPort::PortedParts();
@@ -218,10 +218,11 @@ namespace
 		api->ItemTooltip(std::format("{}\n{}", library.path.string(),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
 
-		if (const auto time = Timing::Get(); active && !current.failed && time.generated)
+		if (const auto time = Timing::Get(); active && !current.failed)
 		{
-			api->Text(std::format("GPU time: {:.3f} ms per fake frame, {:.3f} ms per real frame", time.perGenerated,
-				time.perReal).c_str());
+			// Always there, or everything below would move when the first times come
+			api->Text(time.generated ? std::format("GPU time: {:.3f} ms per fake frame, {:.3f} ms per real frame", time.perGenerated,
+				time.perReal).c_str() : "GPU time: ...");
 			api->ItemTooltip("What frame generation takes on the GPU, the average of the last 60 real frames.\n"
 							 "Measured while this menu is open. Compare settings with this, not with the frame rate.");
 		}
@@ -275,6 +276,8 @@ namespace
 			return !Plugin::hudlessProvided ? "Waiting for " + name : matched || Plugin::hudlessShare < 0 ? "Checking " + name :
 				name + (Plugin::hudlessLacks ? " lacks a part of the scene" : Plugin::hudlessOther ? " is another frame's" : " looks wrong") +
 				", nothing is cleaned";
+		if (active == 5)
+			return "Using FakeMichau's Cleaner UI, for UI that stands still";
 		if (!Plugin::hudlessProvided)
 			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
 		if (matched)
@@ -581,7 +584,7 @@ namespace
 
 		const bool quality = o.qualityTweaks;
 		const bool ui = !Plugin::hudlessProvided || o.uiInterpolation;
-		const bool canClean = quality && offers.cleanUi && o.fastWarp && o.opticalCompose && ui;
+		const bool canClean = quality && offers.cleanUi && (offers.sharpAlone ? o.sharpBlend.load() : o.fastWarp && o.opticalCompose) && ui;
 		api->Disabled(!canClean);
 		bool cleaner = o.cleanUi;
 		if (api->Checkbox("Cleaner UI", &cleaner))
@@ -590,8 +593,21 @@ namespace
 			o.cleanUiActive = 0;
 			api->SetBool(self, "AdvancedCleanerUI", cleaner);
 		}
-		api->ItemTooltip("Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
+		api->ItemTooltip(offers.sharpAlone ? "Reduces HUD trails. Requires Quality tweaks, UI interpolation and Sharper motion."
+			: "Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
 		api->Disabled(false);
+
+		// Only where FakeMichau's Cleaner UI runs. Beside the other one, so that nothing moves under the mouse when it comes and goes
+		bool overlay = o.cleanUiOverlay;
+		if (o.cleanUiActive == 5 || overlay)
+		{
+			api->SameLine();
+			if (api->Checkbox("Show", &overlay))
+				o.cleanUiOverlay = overlay;
+			api->ItemTooltip("Colors what Cleaner UI found, only in fake frames, so it flickers. By FakeMichau. Not saved.\n"
+							 "Green: UI that is held. Yellow: marked too, but it changes or is next to UI, XeFG interpolates it.\n"
+							 "Purple: a see-through panel. Blue: scene that a copy of the UI is kept out of.");
+		}
 
 		api->Disabled(!quality || !offers.defaultNetwork);
 		bool sharper = o.sharpBlend;
@@ -619,7 +635,7 @@ namespace
 				Timing::ResetWindow();
 				api->SetBool(self, "AdvancedACO", aco);
 			}
-			api->ItemTooltip("Use dedicated RDNA 2 kernels with DP4a. Off uses the regular kernels and keeps the other quality settings.");
+			api->ItemTooltip("Measure dedicated RDNA 2 kernels with DP4a and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
 			api->Disabled(false);
 		}
 
@@ -697,14 +713,14 @@ namespace
 				SaveLossy();
 			}
 			api->ItemTooltip("XeFG's blending network (its biggest cost) at 3/4 or 1/2 size per axis: faster, softer edges on\n"
-							 "moving things, UI text can flicker without HUDless. Only with the DP4a and Stock variants, 3/4 only\n"
+							 "moving things, UI text can flicker without HUDless. Only with the DP4a, CUDA and Stock variants, 3/4 only\n"
 							 "with DP4a.");
 
 			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &lossy.sides))
 				SaveLossy();
 			api->ItemTooltip("3X: the 2nd generated frame, 4X and up: the frames away from the middle run the U-Net at 1/2,\n"
 							 "the rest at the resolution above. UI text can flicker on them without HUDless. Only\n"
-							 "with the DP4a and Stock variants.");
+							 "with the DP4a, CUDA and Stock variants.");
 		}
 
 		if (offers.columnSplat)
@@ -760,10 +776,10 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
 		{ "quality tweaks", o.qualityTweaks }, { "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
-		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO requested", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
-		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines } };
+		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines }, { "show cleaner UI", o.cleanUiOverlay } };
 	static int32_t logged[std::size(now)];
 	static uint64_t at = 0;
 	// Not every time where they change all the time: by a game that picks the frames as it goes, or by Measure
@@ -865,7 +881,8 @@ void Plugin::LeaveWarpsOff()
 {
 	// Without a value in the ini, it's the one that it's asked with
 	const auto saved = [](const char* key) { return api && api->GetBool(self, key, true) == api->GetBool(self, key, false); };
-	if (saved("QualityTweaks") || saved("OpticalCompose") || saved("Rdna2Warp"))
+	// The older keys only count where they turned something on: one saved as off isn't a choice for the warps
+	if (saved("QualityTweaks") || (api && (api->GetBool(self, "OpticalCompose", false) || api->GetBool(self, "Rdna2Warp", false))))
 		return;
 	options.cleanUi = options.opticalCompose = options.fastWarp = false;
 	Log::Info("Optical warp in composition and Rewritten warp: off on Intel until Quality tweaks is selected explicitly");
@@ -918,6 +935,8 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 	using Colors = HudlessColors;
 	static uint32_t refusals = 0, times = 0; // in a row, and lines
 	refusals = watch.refused ? refusals + 1 : 0;
+	if (watch.again) // says nothing of the image
+		return;
 	// With colors that aren't the frame's, they may be learnt. With them and no UI to be seen for a while, the image may have it in it
 	if (watch.refused && (watch.matched ? watch.share || refusals >= 8 : watch.differs))
 		hudlessColors = watch.matched ? Colors::Refused : Colors::Asked;
@@ -951,6 +970,22 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 			"as in the frame before and {} % as in the one after{}. {}, and it's checked again in a while", HudlessName(),
 			watch.matched ? " with its colors adapted" : "", watch.share, watch.late, watch.early,
 			watch.with ? std::format(". {} % goes along with the camera", watch.with) : "", then);
+}
+
+// Whether Cleaner UI comes and goes for single pairs, which neither CleanUiImage nor CleanUiRuns see: only the shaders know
+void Plugin::CleanUiPairs(TunedMap::BareWatch& watch)
+{
+	constexpr uint32_t Every = 300, Many = 40; // pairs, and lines
+	static uint32_t times = 0;
+	static bool told = false; // that there were none
+	if (watch.pairsSeen < Every)
+		return;
+	const uint32_t seen = std::exchange(watch.pairsSeen, 0), off = std::exchange(watch.pairsOff, 0), turns = std::exchange(watch.timesOff, 0);
+	if ((!off && told) || times >= Many)
+		return;
+	told = !off, ++times;
+	Log::Info("Cleaner UI: of the last {} real frames, {} came with another frame's image from {}, {} times apart, and nothing was cleaned there",
+		seen, off, HudlessName(), turns);
 }
 
 std::string Plugin::HudlessMods()

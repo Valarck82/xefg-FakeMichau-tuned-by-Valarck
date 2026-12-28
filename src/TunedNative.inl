@@ -192,7 +192,7 @@ std::vector<Blob> NativeVersions(const Job& job)
 			const bool other = FAILED(job.device->QueryInterface(IID_PPV_ARGS(&vkd3d))) && !WaveMatrix::HasAmdExtension(job.device.Get());
 			versions.insert(other ? versions.begin() : versions.end(), direct->blob);
 			// Same descriptors and dispatch as the original. Keep both retries if creation fails.
-			if (WaveMatrix::GroupedPasses(RealVendor::PciIds(job.device.Get())))
+			if (WaveMatrix::GroupedMotionMap(RealVendor::PciIds(job.device.Get())))
 			{
 				const auto& grouped = kernel == &NativeMotionMap ? NativeMotionMapGrouped :
 					kernel == &NativeMotionMapNormal ? NativeMotionMapNormalGrouped : NativeMotionMapColumnsGrouped;
@@ -717,6 +717,7 @@ bool RecordNativeStem(Recording& r)
 			if (native->barePair != r.uiPair && watch.Pair(native->bareCounted, native->tilesX * native->tilesY,
 				Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, r.uiPair))
 				Plugin::CleanUiImage(watch);
+			Plugin::CleanUiPairs(watch);
 			bare = watch.use || (only && watch.look), look = watch.look;
 		}
 	}

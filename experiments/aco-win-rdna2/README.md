@@ -24,6 +24,28 @@ dispatch axes and packages only identical instruction streams with per-target me
 reconstructs all 35 objects and compares them byte for byte against the compiler output.
 These checks do not predict game performance or driver compatibility.
 
+## The fusion U-Net
+
+`src/aco/UNetObjects.h` has the U-Net's kernels, 26 of them for the three size classes, from the SPIR-V that the port runs
+on Vulkan (`src/aco/UNet.h` says which). They are built with Mesa 25.2.8 on RADV's null device, which needs no GPU:
+
+```bash
+python3 patch_mesa.py /path/to/mesa-25.2.8   # its header has the build's commands
+python3 unet_objects.py /path/to/mesa-25.2.8
+g++ -O2 -std=c++20 check_unet.cpp -o ../../obj/aco/check_unet
+../../obj/aco/check_unet
+```
+
+unet_objects.py requires the same instructions and registers for all seven targets, and no scratch memory or spills.
+check_unet.cpp runs every object from its first instruction on an emulator of the instructions it uses, bound to its
+argument table as in the plugin, and compares every output byte with the layer in plain C++. It also covers the guards
+for groups and tables that aren't the object's. What it can't check is the import by AMD's driver, the waits between
+instructions and the speed. In the game the plugin times DXIL, all the objects, and only those of layers 3 to 8, and
+stays on DXIL unless another is faster. It starts 5 seconds in, holds times only against those of the same generated frame of a
+pair, and measures again when they contradict each other or ACO is turned on in the menu. A failed import turns the U-Net's objects off.
+
+At XeFG's resolution layers 0 and 11 stay on DXIL, since they use XeFG's textures. At 3/4 and 1/2 all twelve have one.
+
 The PAL argument layout and network root signature come from
 [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) under GPLv3.
 The AMD extension headers come from the

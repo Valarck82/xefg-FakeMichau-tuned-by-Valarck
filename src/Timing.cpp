@@ -39,7 +39,6 @@ namespace
 	};
 
 	std::deque<Real> window;
-	bool logRadvWindow = true;
 
 	Timing::Times Average()
 	{
@@ -105,7 +104,6 @@ void Timing::ResetWindow()
 {
 	std::scoped_lock lock(mutex);
 	window.clear();
-	logRadvWindow = true;
 	firstFrame = currentFrame + 1;
 	openMs = 0.0f;
 	openEvaluations = 0;
@@ -123,17 +121,6 @@ void Timing::Add(uint64_t frame, float ms)
 		window.push_back({ openMs, openEvaluations });
 		if (window.size() > Window)
 			window.pop_front();
-		// A single tab average after a switch or choice, even for small differences.
-		// This reuses the menu's samples and adds no timestamp queries.
-		if (logRadvWindow && window.size() == Window && Plugin::offers.acoRdna2 && !measure.running &&
-			!Plugin::options.profile && std::all_of(window.begin(), window.end(),
-				[](const Real& r) { return r.evaluations == window.back().evaluations; }))
-		{
-			logRadvWindow = false;
-			const auto t = Average();
-			Log::Info("RADV timing: {}x, {} real frames, {:.4f} ms per real frame, {:.4f} ms per fake frame",
-				t.generated + 1, Window, t.perReal, t.perGenerated);
-		}
 		LogChange();
 		openMs = 0.0f;
 		openEvaluations = 0;
@@ -146,8 +133,12 @@ void Timing::Add(uint64_t frame, float ms)
 
 Timing::Times Timing::Get()
 {
+	// After ResetWindow the last ones, until there are new ones: the menu's line stays, and what is below it stays under the mouse
+	static Times last;
 	std::scoped_lock lock(mutex);
-	return Average();
+	if (!window.empty())
+		last = Average();
+	return last;
 }
 
 void Timing::StartMeasure() { measure.start = true; }

@@ -35,6 +35,7 @@ constexpr uint8_t NativeWrite = 128;
 #include "TunedScaledInputs.h"
 #include "TunedTakeHudless.h"
 #include "TunedUNetScaleDxil.h"
+#include "../PortCudaHalf.h"
 
 int main()
 {
@@ -87,6 +88,8 @@ int main()
 	check("UNetStockDown", "", { TunedUNetStockDownDxil, sizeof(TunedUNetStockDownDxil) });
 	check("UNetStockEdge", "", { TunedUNetStockEdgeDxil, sizeof(TunedUNetStockEdgeDxil) });
 	check("UNetStockUpscale", "", { TunedUNetStockUpscaleDxil, sizeof(TunedUNetStockUpscaleDxil) });
+	check("PortCudaHalfIn", "", { PortCudaHalfIn, sizeof(PortCudaHalfIn) });
+	check("PortCudaHalfOut", "", { PortCudaHalfOut, sizeof(PortCudaHalfOut) });
 	check("SharpBlend", "", { SharpBlend, sizeof(SharpBlend) });
 	if (D3D12_FEATURE_DATA_D3D12_OPTIONS4 types{}; SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &types, sizeof(types))) &&
 		types.Native16BitShaderOpsSupported)

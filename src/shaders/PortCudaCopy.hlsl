@@ -16,6 +16,26 @@
 // W x H: the image; WP: the tensor's pixels per row
 cbuffer Constants : register(b0) { uint W, H, WP, pad0; };
 
+#if HALF_RES
+uint2 FullSize() { return uint2(pad0 & 65535u, pad0 >> 16); }
+
+float4 Bytes(uint v) { return (v >> uint4(0, 8, 16, 24)) & 255u; }
+
+// Filter each channel separately, before the input bias or output permutation.
+uint4 Filter4(uint4 a, uint4 b, uint4 c, uint4 d, float2 t)
+{
+	uint4 result;
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
+		float4 top = lerp(Bytes(a[i]), Bytes(b[i]), t.x);
+		float4 bottom = lerp(Bytes(c[i]), Bytes(d[i]), t.x);
+		uint4 v = uint4(round(lerp(top, bottom, t.y)));
+		result[i] = v.x | (v.y << 8) | (v.z << 16) | (v.w << 24);
+	}
+	return result;
+}
+#endif
+
 #if KIND == 0
 
 #define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0)), UAV(u0)"
@@ -28,7 +48,20 @@ void main(uint3 id : SV_DispatchThreadID)
 {
 	if (id.x >= W + 3 || id.y >= H + 4)
 		return;
+#if HALF_RES
+	uint4 value = 0;
+	if (all(id.xy >= 1) && all(id.xy <= uint2(W, H)))
+	{
+		// A 2x2 box for exact halves. Keep centers aligned for rounded sizes.
+		float2 p = (float2(id.xy) - 0.5) * FullSize() / float2(W, H) - 0.5;
+		int2 a = int2(floor(p)), b = min(a + 1, int2(FullSize()) - 1);
+		value = Filter4(InTex.Load(int3(a, 0)), InTex.Load(int3(b.x, a.y, 0)),
+			InTex.Load(int3(a.x, b.y, 0)), InTex.Load(int3(b, 0)), frac(p));
+	}
+	Out.Store4((id.y * WP + id.x) * 16, value + 0x80808080u);
+#else
 	Out.Store4((id.y * WP + id.x) * 16, InTex.Load(int3(int2(id.xy) - 1, 0)) + 0x80808080u);
+#endif
 }
 
 #else
@@ -41,9 +74,18 @@ RWTexture2D<uint4> OutTex : register(u0);
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#if HALF_RES
+	if (any(id.xy >= FullSize()))
+		return;
+	float2 p = max(0.0, (float2(id.xy) + 0.5) * float2(W, H) / FullSize() - 0.5);
+	uint2 a = uint2(p) + 1, b = min(a + 1, uint2(W, H));
+	uint4 stored = Filter4(In.Load4((a.y * WP + a.x) * 16), In.Load4((a.y * WP + b.x) * 16),
+		In.Load4((b.y * WP + a.x) * 16), In.Load4((b.y * WP + b.x) * 16), frac(p));
+#else
 	if (id.x >= W || id.y >= H)
 		return;
 	const uint4 stored = In.Load4(((id.y + 1) * WP + id.x + 1) * 16);
+#endif
 	uint4 texel = 0;
 	[unroll] for (uint c = 0; c < 16; c++)
 	{

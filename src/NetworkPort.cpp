@@ -13,11 +13,13 @@
 #include "shaders/PortCoop.h"
 #include "shaders/PortCoopRdna3.h"
 #include "shaders/PortConvAgs.h"
+#include "shaders/PortConvAgsEarly.h"
 #include "shaders/PortConvLinAlg.h"
 #include "shaders/PortConvLinAlgK32.h"
 #include "shaders/PortConvLinAlgK32Rtx50.h"
 #include "shaders/PortConvRdna3.h"
 #include "shaders/PortCudaCopy.h"
+#include "shaders/PortCudaHalf.h"
 #include "shaders/PortCudaLayout.h"
 #include "shaders/PortDot.h"
 #include "shaders/tuned/AcoRdna2.h"
@@ -29,6 +31,7 @@
 #include "shaders/PortRefineLinAlg.h"
 #include "shaders/PortRefineRdna3.h"
 #include "shaders/PortUNetAgs.h"
+#include "shaders/PortUNetAgsEarly.h"
 #include "shaders/PortUNetLinAlg.h"
 #include "shaders/PortUNetLinAlgK32.h"
 #include "shaders/PortUNetLinAlgK32Rtx50.h"
@@ -46,6 +49,7 @@
 #endif
 #include "shaders/PortUNetUp.h"
 #include "shaders/tuned/TunedSharpBlend.h"
+#include "shaders/michau/Kernels.h"
 #include "shaders/XeFGFlowScale.h"
 #include "shaders/XeFGFlowUp.h"
 #include "shaders/XeFGSplatPadded.h"
@@ -263,6 +267,7 @@ namespace
 		// context)
 		ComPtr<ID3D12PipelineState> pso;
 		const Known* known = nullptr;
+		mutable bool blended = false; // Stem: a sharp blend of the dll's ran after it the last time (MichauVulkan.inl)
 	};
 
 	// A root argument as XeFG set it
@@ -427,6 +432,12 @@ namespace
 		bool sharp = false; // the blend is SharpBlend.hlsl's
 		bool blended = false; // XeFG's blend was one the sharp one can replace
 		Capture stem;       // XeFG's stem, recorded as it is: the sharp blend needs what it was bound to
+
+		// FakeMichau's passes in Vulkan games (MichauVulkan.inl)
+		bool mapped = false;     // the stem went by his motion map and stored no warps
+		bool stillUi = false;    // Cleaner UI is on
+		bool stillFirst = true;  // of the pair's evaluations
+		bool still = false;      // and it's in this one
 
 		// This fork's passes on native D3D12 (TunedNative.inl)
 		bool own = false;         // they can take the warp and the composition
@@ -728,6 +739,7 @@ namespace
 		// which have another layout (shaders/PortCudaLayout.h). pm: the convs' outputs by layer, and after them a
 		// flow net's first tensor or the copy of the U-Net's input texture; pmUps: the up layers' inputs
 		ComPtr<ID3D12Resource> cudaWeights[UNetLayers], cudaParams[UNetLayers];
+		Tensor pmSide[UNetLayers + 1], pmSideUps[UNetLayers];
 		Tensor pm[UNetLayers + 1], pmUps[UNetLayers], pmDeep[DeepSlots]; // pmDeep: as deepSlots
 		bool cudaRepacked = false;
 		uint32_t cudaWaited = 0; // recordings since the port's own repack, which the CUDA kernels' reads the output of
@@ -827,19 +839,33 @@ namespace
 	// asynchronously. Time only work that would be recorded anyway, never a reused pass.
 	struct AcoTest
 	{
+		using Clock = std::chrono::steady_clock;
+		// The game's first seconds have kernels and shaders still being made and the GPU's clock on its way up
+		static constexpr std::chrono::seconds Settle{ 5 }, Pause{ 10 };
+
 		Aco22::Trial trial;
 		GpuTimer timer;
+		Clock::time_point notBefore{};
 
-		unsigned Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list, unsigned w, unsigned h,
+		// Measures again, as if it had never
+		void Restart()
+		{
+			trial.Restart();
+			notBefore = Clock::now() + Settle;
+		}
+
+		// place: the generated frame's in its pair
+		unsigned Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list, unsigned w, unsigned h, unsigned place,
 			const char* net, const char* regular, const char* preferred, const char* alternate = nullptr,
 			uint64_t radvKey = 0, bool reuse = false)
 		{
-			trial.Configure(w, h, alternate ? 3u : 2u, radvKey);
-			if (trial.done || reuse || Plugin::options.profile || Timing::MeasureState().running)
+			if (trial.Configure(w, h, alternate ? 3u : 2u, radvKey))
+				notBefore = Clock::now() + Settle;
+			if (trial.done || reuse || Plugin::options.profile || Timing::MeasureState().running || Clock::now() < notBefore)
 				return trial.selected;
 
 			uint64_t tag;
-			const unsigned pick = trial.Next(tag);
+			const unsigned pick = trial.Next(tag, place);
 			GpuTimer::Sample sample;
 			if (!timer.BeginInterval(device, list, tag, sample))
 			{
@@ -848,16 +874,23 @@ namespace
 					Log::Info("ACO {} {}x{}: timestamps unavailable, keeping {}", net, w, h, regular);
 				return trial.selected;
 			}
+			const unsigned series = trial.series;
 			trial.Read(sample.tag, sample.ms);
-			if (trial.done)
+			const bool again = trial.series != series;
+			if (trial.done || again)
 			{
 				const char* choices[] = { regular, preferred, alternate };
+				if (again)
+					notBefore = Clock::now() + Pause;
 				if (trial.pairs < Aco22::Trial::Minimum)
 					Log::Info("ACO {} {}x{}: incomplete timestamps, keeping {}", net, w, h, choices[trial.selected]);
 				else
-					Log::Info("ACO {} {}x{}: {} matched runs, median us per pass: {} {:.2f}, {} {:.2f}{}; selected {}",
+					Log::Info("ACO {} {}x{}: {} matched runs, median us per pass: {} {:.2f}, {} {:.2f}{}; {} {}{}",
 						net, w, h, trial.pairs, regular, trial.median[0] * 1000, preferred, trial.median[1] * 1000,
-						alternate ? std::format(", {} {:.2f}", alternate, trial.median[2] * 1000) : std::string(), choices[trial.selected]);
+						alternate ? std::format(", {} {:.2f}", alternate, trial.median[2] * 1000) : std::string(),
+						again ? "for now" : "selected", choices[trial.selected],
+						again ? std::format(", the times contradict each other, measuring again ({} of {})", trial.series,
+							Aco22::Trial::Series) : std::string());
 				Timing::ResetWindow();
 				return trial.selected;
 			}
@@ -882,9 +915,13 @@ namespace
 		// Whether the coarse and the refinement net being recorded take FlowConvs' kernels
 		bool fastCoarse = false, fastRefine = false;
 		std::shared_ptr<Aco22::Direct> aco[18]; // refinement 64, coarse, refinement 256
+		// The U-Net's layers: the side frames' apart, and by the deep output they touch, the network's own or a slot's
+		std::shared_ptr<Aco22::Direct> acoUNet[2][DeepSlots + 1][UNetLayers];
 		Aco22::Target acoTarget{};
 		AcoTest coarseTest, refineTest, unetTest[2]; // independent main and reduced side-frame samples
+		bool acoOn = false; // allowAco of the last recording
 		unsigned acoRejected = 0;
+		uint64_t acoUNetRejected[2]{}; // the workload that one of the U-Net's native objects failed for: its DXIL kernels run it
 		bool acoCoarse = false, newAco = false;
 		bool acoFailed = false, acoUNetFailed = false, acoUpFailed = false;
 		bool acoDeepReady[3]{};
@@ -895,6 +932,7 @@ namespace
 		ComPtr<ID3D12Resource> cudaTestData, cudaTestOut, cudaTestReadback;
 		uint32_t cudaTestFrames = 0;              // recordings since the test's last step
 		uint32_t cudaSm = 0;                      // what the CUDA kernels the driver picked are built for: 75, 86, 89, 120
+		bool earlyFailed = false;                 // a kernel that only RDNA4's second set of the AMD intrinsics has (Early)
 		bool cudaFailed = false;                  // something of theirs failed: no CUDA kernels on this device anymore
 		// The last launches' arguments: NVAPI is said to copy them when a launch is recorded, these outlive the command
 		// list in case it doesn't
@@ -907,6 +945,14 @@ namespace
 		uint32_t nativeFailed = 0;                // or of TunedNative.inl's: a bit for what goes without them (NativeOption)
 		bool scaleFailed = false;                 // or one that only a U-Net at a reduced resolution has: it runs at XeFG's
 		bool sharpFailed = false;                 // or SharpBlend.hlsl's, for Sharper motion in a pass of its own
+
+		// FakeMichau's motion map and Cleaner UI (MichauVulkan.inl): the pair's, once stillMade, and the middle of its images without interface
+		ComPtr<ID3D12Resource> motionMap, stillUi, centreBare[2];
+		uint32_t stillSize[2]{}; // the output's that stillUi is laid out for
+		bool stillMade = false, centreMade = false;
+		uint32_t stillTurn = 0; // which of its two states is the last pair's
+		uint32_t centreFormat = 0;
+		bool mapFailed = false, stillFailed = false, centreFailed = false; // a kernel of theirs couldn't be created
 	};
 
 	// Never destroyed: at process exit the device may be gone before static destructors run
@@ -977,10 +1023,11 @@ namespace
 
 	// Set while this thread creates one of the port's own pipelines, which OnPipeline then leaves alone
 	thread_local bool creatingKernel = false;
-	std::atomic<uint32_t> kernelsCreated = 0;
 
 	// valarck: one of TunedNative.inl's kernels couldn't be created, which leaves the port alone. What it leaves off, null: not one of them
 	const char* NativeKernelFailed(const uint8_t* blob);
+	const char* MichauKernelFailed(const uint8_t* blob); // or one of MichauVulkan.inl's
+	bool EarlyKernelFailed(const uint8_t* blob); // or one of the AMD intrinsics' second set's
 	bool FastKernelFailed(const uint8_t* blob); // or one of TunedNetworks.h's
 	bool ScaleKernelFailed(const uint8_t* blob); // or one of the U-Net's at a reduced resolution
 	std::vector<Blob> NativeVersions(const Job& job); // of one of them, in the order they're tried
@@ -1077,7 +1124,6 @@ namespace
 		creatingKernel = true;
 		const HRESULT result = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
 		creatingKernel = false;
-		kernelsCreated++;
 		return result;
 	}
 
@@ -1153,6 +1199,7 @@ namespace
 			const bool removed = !ok && !stale && !D3D12OnVk::IsDevice(job.device.Get()) && FAILED(job.device->GetDeviceRemovedReason());
 
 			bool aco = false, acoUNet = false, acoUp = false, acoRows = false, matrixTestFailed = false;
+			bool early = false; // one of the AMD intrinsics' second set failed
 			bool faster = false, sharp = false, scale = false; // one of TunedNetworks.h's failed, SharpBlend.hlsl's, or a reduced U-Net's
 			const char* native = nullptr; // or one of TunedNative.inl's
 			{
@@ -1191,9 +1238,11 @@ namespace
 					}
 					else if (FastKernelFailed(job.blob.data))
 						faster = true;
+					else if (EarlyKernelFailed(job.blob.data))
+						early = true;
 					else if (job.blob.data == B(SharpBlend).data || job.blob.data == B(SharpBlendHalf).data)
 						sharp = port.sharpFailed = true;
-					else if (!(native = NativeKernelFailed(job.blob.data)))
+					else if (!(native = MichauKernelFailed(job.blob.data)) && !(native = NativeKernelFailed(job.blob.data)))
 						port.networkFailed = true;
 				}
 			}
@@ -1218,6 +1267,8 @@ namespace
 				Log::Warn("ACO RDNA2: kernel creation failed, using the normal flow kernels");
 			else if (faster)
 				Log::Warn("Network port: creating one of the faster networks' kernels failed, the usual ones run");
+			else if (early)
+				Log::Warn("Network port: creating one of RDNA4's kernels with early loads failed, the first set runs");
 			else if (sharp)
 				Log::Error("Sharp blend: its shader can't be created here, XeFG's own blend runs where it isn't in the dll's composition");
 			else if (native)
@@ -1401,7 +1452,7 @@ namespace
 
 	bool ScaleKernelFailed(const uint8_t* blob)
 	{
-		bool scale = false;
+		bool scale = blob == PortCudaHalfIn || blob == PortCudaHalfOut;
 		for (const Blob& own : { B(TunedUNetDownDxil), B(TunedUNetUpscaleDxil), B(TunedUNetDown), B(TunedUNetUpscale), B(TunedDownSingle), B(TunedLastSingle) })
 			scale |= own.data == blob;
 		for (const auto* tables : { &TunedUNetScaleLayers, &TunedUNetScaleDxilLayers })
@@ -1474,13 +1525,16 @@ namespace
 		return (kind == ConvKind::In64 ? in64 : stride2In32)[linAlg][sizeClass];
 	}
 
-	Blob ConvBlob(Path path, ConvKind kind, int sizeClass)
+	// early: see Early
+	Blob ConvBlob(Path path, ConvKind kind, int sizeClass, bool early)
 	{
 #define PORT_CONV(prefix, layer) \
 	{ { prefix##layer##Small, sizeof(prefix##layer##Small) }, { prefix##layer##Medium, sizeof(prefix##layer##Medium) }, \
 	  { prefix##layer##Large, sizeof(prefix##layer##Large) } }
 		static constexpr Blob ags[4][3] = { PORT_CONV(PortConvAgs, In224), PORT_CONV(PortConvAgs, Stride2In112),
 			PORT_CONV(PortConvAgs, In64), PORT_CONV(PortConvAgs, Stride2In32) };
+		static constexpr Blob agsEarly[4][3] = { PORT_CONV(PortConvAgsEarly, In224), PORT_CONV(PortConvAgsEarly, Stride2In112),
+			PORT_CONV(PortConvAgsEarly, In64), PORT_CONV(PortConvAgsEarly, Stride2In32) };
 		static constexpr Blob linAlg[4][3] = { PORT_CONV(PortConvLinAlg, In224), PORT_CONV(PortConvLinAlg, Stride2In112),
 			PORT_CONV(PortConvLinAlg, In64), PORT_CONV(PortConvLinAlg, Stride2In32) };
 		static constexpr Blob linAlgK32[2][4][3] = { { PORT_CONV(PortConvLinAlgK32, In224),
@@ -1565,7 +1619,7 @@ namespace
 	}
 
 	// The U-Net's kernels per size class and layer
-	const PortUNetVariant (*UNetVariants(Path path))[12]
+	const PortUNetVariant (*UNetVariants(Path path, bool early))[12]
 	{
 		if (path == Path::LinAlg)
 		{
@@ -1607,8 +1661,34 @@ namespace
 			return PortUNetRdna3EmuLayers;
 #endif
 		default:
-			return PortUNetAgsLayers;
+			return early ? PortUNetAgsEarlyLayers : PortUNetAgsLayers;
 		}
+	}
+
+	// Whether the AMD intrinsics' kernels are FakeMichau's second set for RDNA4 (his build 33), which waits less for memory: 2.5 and 2.8% less
+	// GPU time in two tests on an RX 9070 XT with Windows at 4K 2X. The other layouts have one set. DLSSG_TO_XEFG_EARLY_LOADS=0 brings the
+	// first back, and so does a kernel of the second that couldn't be created. With lock held
+	bool Early(Path path)
+	{
+		static const bool wanted = []
+			{
+				char setting[8]{};
+				return !GetEnvironmentVariableA("DLSSG_TO_XEFG_EARLY_LOADS", setting, sizeof(setting)) || setting[0] != '0';
+			}();
+		return wanted && path == Path::AmdIntrinsics && !port.earlyFailed && WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4;
+	}
+
+	// One that only the second set has couldn't be created
+	bool EarlyKernelFailed(const uint8_t* blob)
+	{
+		bool early = blob == PortConvAgsEarlyStride2In112Small || blob == PortConvAgsEarlyStride2In112Medium ||
+			blob == PortConvAgsEarlyStride2In32Large;
+		for (int size = 0; size < 3 && !early; size++)
+			for (int layer = 0; layer < 12 && !early; layer++)
+				early = blob == PortUNetAgsEarlyLayers[size][layer].blob && blob != PortUNetAgsLayers[size][layer].blob;
+		if (early)
+			port.earlyFailed = true;
+		return early;
 	}
 
 	// PortUNetConvDot.comp's (and .hlsl's) groups along x for outW x outH output pixels (its header comment)
@@ -1929,7 +2009,7 @@ namespace
 		{
 			const UINT words[12] = { t[i].width, t[i].height, t[i].padded, (*k[i])[9], (*k[i])[10], 0,
 				t[i - 1].height, t[i - 1].padded, c[i].shader->clamp, 0x58544632, 0xBA75C819, 0x079EFACE };
-			const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get() };
+			const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get(), nullptr };
 			if (!PrepareDirect(base + i - 2, words, grid, buffers))
 			{
 				port.acoRejected |= bit;
@@ -2500,11 +2580,12 @@ namespace
 		if (r.path == Path::DotProduct && !port.dxilDots && FastNetworks())
 			PrepareProducts(r.list, device.Get());
 		const bool cuda = r.path == Path::Cuda;
+		const bool early = Early(r.path);
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::CoarseDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::CoarseConv, sizeClass) : nullptr;
-		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass);
+		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass, early);
 		const auto* aco = r.allowAco ? PickAco(device.Get(), r.path, sizeClass) : nullptr;
-		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass);
+		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass, early);
 		const bool k32 = K32(r.path);
 		std::vector<Blob> wanted = { B(PortCoarseIn), B(PortCoarseHead), B(PortRepack6468),
 			k32 ? B(PortRepackConvK32) : B(PortRepackConv), B(PortRepackParams), B(PortRepackHead),
@@ -2547,7 +2628,7 @@ namespace
 		if (radv)
 		{
 			const uint64_t key = 1u | (r.slots << 1) | (r.pair ? 16u : 0u) | (port.fastCoarse ? 32u : 0u);
-			if (!port.coarseTest.Begin(port.device, list, w1, h1, "RADV coarse", "regular", "dedicated", nullptr, key))
+			if (!port.coarseTest.Begin(port.device, list, w1, h1, r.slot, "RADV coarse", "regular", "dedicated", nullptr, key))
 				aco = nullptr;
 		}
 
@@ -2576,7 +2657,7 @@ namespace
 		for (uint32_t i = 1; i < 8 && !cuda; i++)
 		{
 			if (native && i == 2)
-				pick = port.coarseTest.Begin(port.device, list, w1, h1, "coarse", "DXIL", "ACO");
+				pick = port.coarseTest.Begin(port.device, list, w1, h1, r.slot, "coarse", "DXIL", "ACO");
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : aco ? aco->conv.blob : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In112 : ConvKind::In224, sizeClass), t[i - 1], t[i],
 				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp,
@@ -2671,11 +2752,12 @@ namespace
 		const bool cuda = r.path == Path::Cuda, dotIn = r.path == Path::DotProduct || cuda;
 		const Blob in = r.path == Path::LinAlg ? LinAlgRefineIn() : r.path == Path::CooperativeMatrix ? CoopRefineIn()
 			: dotIn ? B(PortRefineInDot) : RefineInBlob();
+		const bool early = Early(r.path);
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::RefineDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::RefineConv, sizeClass) : nullptr;
-		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass);
+		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass, early);
 		const auto* aco = r.allowAco ? PickAco(device.Get(), r.path, 3) : nullptr;
-		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass);
+		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass, early);
 		std::vector<Blob> wanted = { B(PortRefineHead), B(PortRepack16432), k32 ? B(PortRepackConvK32) : B(PortRepackConv),
 			B(PortRepackParams), in, convDown, conv };
 		if (cuda)
@@ -2722,7 +2804,7 @@ namespace
 		if (radv)
 		{
 			const uint64_t key = 1u | (r.slots << 1) | (r.pair ? 16u : 0u) | (port.fastRefine ? 32u : 0u);
-			if (!port.refineTest.Begin(port.device, list, w1, h1, "RADV refinement", "regular", "dedicated", nullptr, key))
+			if (!port.refineTest.Begin(port.device, list, w1, h1, r.slot, "RADV refinement", "regular", "dedicated", nullptr, key))
 				aco = nullptr;
 		}
 
@@ -2763,7 +2845,7 @@ namespace
 		for (uint32_t i = 1; i < (reuse ? 2u : 8u) && !cuda; i++)
 		{
 			if (i == 2 && (tuned || wide))
-				pick = !tuned ? 2 : settled ? 1 : port.refineTest.Begin(port.device, list, w1, h1, "refinement", "DXIL",
+				pick = !tuned ? 2 : settled ? 1 : port.refineTest.Begin(port.device, list, w1, h1, r.slot, "refinement", "DXIL",
 					"ACO64", wide ? "ACO256" : nullptr);
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : aco ? aco->conv.blob : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
@@ -2969,7 +3051,7 @@ namespace
 					jobs.push_back({ generation, device, { reinterpret_cast<const uint8_t*>(kept->data()), kept->size() * 4 }, false,
 						{ l.rootSignature.data(), l.rootSignature.size() }, kept });
 				}
-				if (D3D12OnVk::Rdna2Aco(device))
+				if (Plugin::options.UseDedicatedAco() && D3D12OnVk::Rdna2Aco(device))
 					products.acoWeights[n] = std::move(lists.products);
 			}
 			products.weights.Reset();
@@ -3112,10 +3194,15 @@ namespace
 	// XeFG's output texture
 	Result RecordCudaUNet(Recording& r, ID3D12Device* device, const std::vector<Capture>& c, D3D12_GPU_DESCRIPTOR_HANDLE input,
 		D3D12_GPU_DESCRIPTOR_HANDLE output, uint32_t W, uint32_t H, const uint32_t (&widths)[UNetLayers],
-		const uint32_t (&heights)[UNetLayers], int sizeClass)
+		const uint32_t (&heights)[UNetLayers], int sizeClass, uint32_t XW, uint32_t XH, bool side)
 	{
+		const bool scaled = W != XW || H != XH;
+		const Blob inCopy = scaled ? B(PortCudaHalfIn) : B(PortCudaIn);
+		const Blob outCopy = scaled ? B(PortCudaHalfOut) : B(PortCudaOut);
+		// Two 16-bit texture dimensions fit in the unused fourth root constant.
+		const uint32_t extent = scaled ? XW | (XH << 16) : 0;
 		const CudaPick* picks[UNetLayers];
-		std::vector<Blob> wanted = { B(PortRepackUNet), B(PortRepackUNetParams), B(PortCudaIn), B(PortCudaOut), C(CudaUp),
+		std::vector<Blob> wanted = { B(PortRepackUNet), B(PortRepackUNetParams), inCopy, outCopy, C(CudaUp),
 			C(CudaRepackW), C(CudaRepackP) };
 		for (uint32_t i = 0; i < UNetLayers; i++)
 		{
@@ -3126,14 +3213,15 @@ namespace
 			return Result::NotReady;
 
 		auto& part = port.unet;
-		auto& pm = part.pm;
+		auto& pm = side ? part.pmSide : part.pm;
+		auto& pmUps = side ? part.pmSideUps : part.pmUps;
 		Tensor& copy = pm[UNetLayers];
 		bool tensors = EnsurePm(copy, W, H, 16);
 		for (uint32_t i = 0; i < UNetLayers && tensors; i++)
 		{
 			const auto& d = UNetDefs[i];
 			tensors = EnsurePm(pm[i], widths[i], heights[i], d.cout) &&
-				(d.kind != UNetKind::Up || EnsurePm(part.pmUps[i], widths[i], heights[i], d.cin));
+				(d.kind != UNetKind::Up || EnsurePm(pmUps[i], widths[i], heights[i], d.cin));
 		}
 		// Reused: each frame position its own, as in RecordUNet
 		const uint32_t slots = (std::min)(r.slots, DeepSlots), slot = (std::min)(r.slot, slots - 1);
@@ -3169,8 +3257,8 @@ namespace
 		UavBarrier(list);
 
 		// The texture and the texels around it that the first conv's positions reach
-		Use(list, K(PortCudaIn));
-		const uint32_t ki[4] = { W, H, copy.padded, 0 };
+		Use(list, K(inCopy.data));
+		const uint32_t ki[4] = { W, H, copy.padded, extent };
 		setConstants(list, 0, 4, ki, 0);
 		setTable(list, 1, input);
 		setUav(list, 2, copy.buffer->GetGPUVirtualAddress());
@@ -3188,7 +3276,7 @@ namespace
 			{
 				// The last one's skip is XeFG's input, as its copy holds it (mode 1)
 				const Tensor& skip = d.skip < 0 ? copy : tensorAt(d.skip);
-				const Tensor& up = part.pmUps[i];
+				const Tensor& up = pmUps[i];
 				if (!Launch(list, CudaUp, PortCuda::Up(up.width, up.height, d.cin, d.skip < 0 ? 1 : 0, in->padded, skip.padded,
 					up.padded, Address(*in), Address(skip), Address(up), CudaUp.warps)))
 					return CudaOff("a launch");
@@ -3205,14 +3293,63 @@ namespace
 		}
 
 		const Tensor& last = pm[UNetLayers - 1];
-		Use(list, K(PortCudaOut));
-		const uint32_t ko[4] = { W, H, last.padded, 0 };
+		Use(list, K(outCopy.data));
+		const uint32_t ko[4] = { W, H, last.padded, extent };
 		setConstants(list, 0, 4, ko, 0);
 		setUav(list, 1, last.buffer->GetGPUVirtualAddress());
 		setTable(list, 2, output);
-		dispatch(list, (W + 7) / 8, (H + 7) / 8, 1);
+		dispatch(list, (XW + 7) / 8, (XH + 7) / 8, 1);
 		UavBarrier(list);
 		return Result::Done;
+	}
+
+	// One of the U-Net's layers as PrepareDirect does the flow nets'. buffers: input, weights, params, output, skip (or
+	// null). Making an object takes the driver a moment: Later once budget of them are made in this recording
+	enum class NativeState { Ready, Later, Failed };
+	NativeState PrepareUNetLayer(std::shared_ptr<Aco22::Direct>& entry, uint32_t layer, const UINT (&constants)[12],
+		Aco22::Grid grid, const Aco22::Buffers& buffers, uint32_t& budget)
+	{
+		if (entry && entry->grid.image == grid.image && entry->Matches(constants, grid.spatial, buffers))
+			return NativeState::Ready;
+		if (!grid.image)
+			return NativeState::Failed;
+		if (!budget)
+			return NativeState::Later;
+		budget--;
+
+		// The biases follow the scales
+		Aco22::Args args{};
+		Aco22::UNetWords(args, constants, grid.spatial);
+		if (!args.Add(1, buffers[0]) || !args.Add(2, buffers[1]) || !args.Add(3, buffers[2]) ||
+			!args.Add(4, buffers[2], UNetDefs[layer].cout * 4) || !args.Add(5, buffers[3]) ||
+			(buffers[4] && !args.Add(6, buffers[4])) ||
+			((args.words[25] | args.words[29] | args.words[33]) & 0x4000u)) // PrepareDirect's check, of what scalar loads read
+			return NativeState::Failed;
+
+		auto next = std::make_shared<Aco22::Direct>();
+		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
+		creatingKernel = true;
+		const HRESULT hr = next->Init(port.device, port.acoTarget, args, table, grid);
+		creatingKernel = false;
+		if (FAILED(hr))
+		{
+			Log::Warn("ACO direct {}: U-Net layer {} failed {:08X}, keeping DXIL", port.acoTarget.name, layer, unsigned(hr));
+			return NativeState::Failed;
+		}
+		next->Retain(buffers);
+		if (entry)
+			DeferredDestroy::Add(std::move(entry));
+		entry = std::move(next);
+		return NativeState::Ready;
+	}
+
+	// The main or the side frames' native U-Net, whose commands may still be queued
+	void RetireNativeUNet(bool side)
+	{
+		for (auto& set : port.acoUNet[side])
+			for (auto& entry : set)
+				if (entry)
+					DeferredDestroy::Add(std::move(entry));
 	}
 
 	// The captured U-Net, the port's way: XeFG's input texture (R81, half resolution, 16 channels) -> its output
@@ -3244,8 +3381,11 @@ namespace
 		// input texture resampled into the port's tensors, the last layer's output interpolated into XeFG's output
 		// texture. Every layer at the smaller size, the size class of that size
 		const bool dot = r.path == Path::DotProduct;
-		const int32_t menuScale = std::clamp(Plugin::options.unetScale.load(), 0, 2);
-		const bool scalable = dot && !port.scaleFailed;
+		// CUDA resamples in the existing texture copies. Ignore a saved DP4a-only 3/4 setting.
+		const bool cuda = r.path == Path::Cuda;
+		const int32_t requested = std::clamp(Plugin::options.unetScale.load(), 0, 2);
+		const int32_t menuScale = cuda && requested == 1 ? 0 : requested;
+		const bool scalable = (dot || cuda) && !port.scaleFailed;
 		// "Side frames' U-Net at 1/2": at 4X and up the frames away from the pair's middle at 1/2, the
 		// middle one(s) at the menu's resolution; at 3X the 2nd generated frame. Each kind keeps its own
 		// tensors (Part::side*) and each frame position its own deep output, so no size changes from one frame to the next
@@ -3264,7 +3404,7 @@ namespace
 		{
 			const uint32_t mainW = scalable ? scaledSize(XW, menuScale) : XW, mainH = scalable ? scaledSize(XH, menuScale) : XH;
 			if (menuScale && !scalable)
-				Log::Info("Network port: the U-Net only runs at a reduced resolution on the int8 dot product kernels, "
+				Log::Info("Network port: reduced U-Net resolution unavailable, "
 					"it stays at {}x{}", XW, XH);
 			else if (sides)
 				Log::Info("Network port: fusion U-Net at {}x{} of XeFG's {}x{}, the side frames of a pair at {}x{}", mainW,
@@ -3276,7 +3416,7 @@ namespace
 			UNetSizes(W, H, widths, heights);
 
 		const int sizeClass = UNetSizeClass(W, H);
-		const auto& variants = UNetVariants(r.path)[sizeClass];
+		const auto& variants = UNetVariants(r.path, Early(r.path))[sizeClass];
 		const auto& dots = (port.dxilDots ? PortUNetDotDxilLayers : PortUNetDotLayers)[port.dotTable][sizeClass];
 		const auto& scaledLayers = (port.dxilDots ? TunedUNetScaleDxilLayers : TunedUNetScaleLayers)[port.dotTable][sizeClass];
 		// The exact same reduced input serves the first conv and the last skip. Pair producer
@@ -3358,7 +3498,7 @@ namespace
 		auto& reduced = side ? part.sideReduced : part.reduced;
 
 		if (r.path == Path::Cuda)
-			return RecordCudaUNet(r, device.Get(), c, input, output, W, H, widths, heights, sizeClass);
+			return RecordCudaUNet(r, device.Get(), c, input, output, W, H, widths, heights, sizeClass, XW, XH, side);
 
 		// The SPIR-V paths' up pass is PortUNetUp.comp
 		if (port.quadUps < 0)
@@ -3454,10 +3594,72 @@ namespace
 		{
 			const uint64_t key = (uint64_t(XW) << 32) | (uint64_t(XH) << 8) | (r.slots << 4) |
 				(packedUp ? 8u : 0u) | (quads ? 4u : 0u) | (scaled ? 2u : 0u) | 1u;
-			route = test.Begin(port.device, list, W, H, side ? "RADV side U-Net" : "RADV U-Net", "regular",
+			route = test.Begin(port.device, list, W, H, r.slot, side ? "RADV side U-Net" : "RADV U-Net", "regular",
 				loopRows ? "dedicated rows" : "dedicated", loopRows ? "dedicated 2D" : nullptr, key, reuse);
 		}
 		useDeep = route != 0;
+
+		const auto constantsOf = [&](uint32_t i, const Tensor* in, const Tensor* out, const Tensor* skip, uint32_t unitsX,
+			uint32_t unitsY) -> std::array<UINT, 12>
+			{
+				const uint32_t outW = widths[i], outH = heights[i], pooled = UNetDefs[i].kind == UNetKind::Pool ? 2 : 1;
+				return { pooled * outW, pooled * outH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
+					outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
+			};
+		// Reduced: the first layer's input, the last up layer's skip and the last layer's output are the port's
+		const auto inputOf = [&](uint32_t i) { return i > 0 ? tensorAt(i - 1) : scaled ? &reduced[0] : nullptr; };
+		const auto skipOf = [&](uint32_t i) -> const Tensor*
+			{
+				return UNetDefs[i].kind != UNetKind::Up ? nullptr : UNetDefs[i].skip >= 0 ? tensorAt(UNetDefs[i].skip) :
+					scaled ? &skipInput : nullptr;
+			};
+		const auto outputOf = [&](uint32_t i) { return i < UNetLayers - 1 ? tensorAt(i) : scaled ? &reduced[2] : nullptr; };
+
+		// RDNA 2 on D3D12: the layers on ACO's machine code (aco/UNet.h), timed against the DXIL ones, which run until it
+		// has measured faster. All that has an object, or only the deep layers, whose kernels were made for RDNA 2.
+		// The layers that write or read the deep output have an object for each of its slots
+		auto& directs = port.acoUNet[side];
+		const auto directOf = [&](uint32_t i) -> std::shared_ptr<Aco22::Direct>&
+			{ return directs[slots > 1 && (i == DeepLast || i == DeepLast + 1) ? slot + 1 : 0][i]; };
+		const uint64_t nativeKey = 1u | (fast ? 2u : 0u) | (scaled ? 4u : 0u);
+		const uint64_t workload = uint64_t(W) << 32 | uint64_t(H) << 8 | nativeKey;
+		bool native = r.allowAco && dot && port.dxilDots && !port.dotTable && port.newAco && port.acoTarget.object &&
+			FastNetworks() && port.acoUNetRejected[side] != workload;
+		const bool settled = test.trial.Settled(W, H, nativeKey);
+		if (!native || (settled && !test.trial.selected)) // measured slower: made again if it's measured again
+			RetireNativeUNet(side);
+		native = native && (!settled || test.trial.selected);
+		uint32_t budget = 3;
+		for (uint32_t i = 0; i < UNetLayers && native; i++)
+		{
+			const auto* v = Aco22::UNetVariant(i, sizeClass, scaled);
+			if (!v)
+				continue;
+			const bool separate = UNetDefs[i].kind == UNetKind::Up && !v->fused;
+			const Tensor *in = separate ? &ups[i] : inputOf(i), *out = outputOf(i), *skip = separate ? nullptr : skipOf(i);
+			auto state = NativeState::Failed;
+			// The up pass only has its output where the DXIL kernels need it
+			if (in && out && in->buffer && !(separate && fused(i)))
+			{
+				UINT words[12];
+				std::ranges::copy(constantsOf(i, in, out, skip, 0, 0), words);
+				const Aco22::Buffers buffers{ in->buffer.Get(), part.weights[i].Get(), part.params[i].Get(), out->buffer.Get(),
+					skip ? skip->buffer.Get() : nullptr };
+				state = PrepareUNetLayer(directOf(i), i, words, Aco22::UNetGrid(*v, UNetDotGroups(*v, widths[i], heights[i])),
+					buffers, budget);
+			}
+			native = state == NativeState::Ready;
+			if (state == NativeState::Failed)
+			{
+				Log::Warn("ACO direct {}: U-Net layer {} of {}x{} can't run on it, the U-Net keeps DXIL", port.acoTarget.name, i, W, H);
+				port.acoUNetRejected[side] = workload;
+				RetireNativeUNet(side);
+			}
+		}
+		const uint32_t nativeRoute = native ? test.Begin(port.device, list, W, H, r.slot, side ? "side U-Net" : "U-Net", "DXIL", "ACO",
+			"ACO deep layers", nativeKey, reuse) : 0;
+		const auto nativeOf = [&](uint32_t i) -> const Aco22::Direct*
+			{ return nativeRoute == 1 || (nativeRoute == 2 && i >= 3 && i <= 8) ? directOf(i).get() : nullptr; };
 		if (useDeep)
 			productLayers = port.products.acoLayers;
 		const auto* productDefs = useDeep ? AcoProductLayers : TunedProductsLayers;
@@ -3485,12 +3687,11 @@ namespace
 				continue;
 			const auto& d = UNetDefs[i];
 			const auto& v = variants[i];
-			// Reduced: the first layer's input, the last up layer's skip and the last layer's output are the port's
-			const Tensor* in = i > 0 ? tensorAt(i - 1) : scaled ? &reduced[0] : nullptr;
-			const Tensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? tensorAt(d.skip) :
-				scaled ? &skipInput : nullptr;
+			const Tensor* in = inputOf(i);
+			const Tensor* skip = skipOf(i);
+			const auto* direct = nativeOf(i);
 
-			if (d.kind == UNetKind::Up && !fused(i))
+			if (d.kind == UNetKind::Up && !(direct ? Aco22::UNetVariant(i, sizeClass, scaled)->fused : fused(i)))
 			{
 				// skip + upsampled previous output -> the conv's input
 				const Tensor& up = ups[i];
@@ -3510,6 +3711,16 @@ namespace
 				in = &up;
 			}
 
+			if (direct)
+			{
+				setRootSignature(list, direct->pipeline.root.Get());
+				setPipelineState(list, direct->pipeline.pso.Get());
+				setConstants(list, 0, 48, direct->args.words, 0);
+				dispatch(list, direct->grid.x, direct->grid.y, 1);
+				UavBarrier(list);
+				continue;
+			}
+
 			// Conv positions in units of MT x 16 pixels of a row, or (pooling, fused up) 16 pixels x MT rows; the dot
 			// product kernels have no units
 			const bool pool = d.kind == UNetKind::Pool, vertical = pool || fused(i);
@@ -3518,16 +3729,15 @@ namespace
 			const uint32_t tilesX = (convW + 15) / 16;
 			const uint32_t unitsX = dot ? 0 : vertical ? tilesX : (tilesX + v.MT - 1) / v.MT;
 			const uint32_t unitsY = dot ? 0 : pool ? outH : vertical ? (convH + v.MT - 1) / v.MT : convH;
-			const Tensor* out = i < UNetLayers - 1 ? tensorAt(i) : scaled ? &reduced[2] : nullptr;
-			const uint32_t kc[12] = { convW, convH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
-				outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
+			const Tensor* out = outputOf(i);
+			const auto kc = constantsOf(i, in, out, skip, unitsX, unitsY);
 			const auto* products = productsOf(i);
 			const auto params = products ? port.products.params->GetGPUVirtualAddress() + products->params :
 				part.params[i]->GetGPUVirtualAddress();
 			const auto run = [&](const uint8_t* blob, UINT x, UINT y)
 				{
 					Use(list, K(blob));
-					setConstants(list, 0, 12, kc, 0);
+					setConstants(list, 0, 12, kc.data(), 0);
 					setUav(list, 1, (in ? in->buffer : port.magic)->GetGPUVirtualAddress());
 					setSrv(list, 2, part.weights[i]->GetGPUVirtualAddress());
 					setSrv(list, 3, params);
@@ -3581,8 +3791,10 @@ namespace
 			dispatch(list, (XW + 7) / 8, (XH + 7) / 8, 1);
 			UavBarrier(list);
 		}
-		if (compare && !reuse)
+		if ((compare || native) && !reuse)
 			test.timer.End(list);
+		if (port.dxilDots && !reuse && !side)
+			Plugin::acoUNet = native && test.trial.selected ? 3u : 0u;
 		if (dedicated && !reuse && !side)
 			Plugin::acoUNet = (compare && test.trial.selected ? 3u : 0u) | (scaled ? 4u : 0u);
 		return Result::Done;
@@ -3869,6 +4081,8 @@ namespace
 		return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options, sizeof(options))) &&
 			options.Native16BitShaderOpsSupported;
 	}
+
+#include "MichauVulkan.inl"
 
 	// XeFG's blend as the dll's sharp one (shaders/SharpBlend.hlsl), which warps with the motion vectors again. Failed:
 	// XeFG's has to run
@@ -4425,13 +4639,22 @@ namespace
 		{
 			const Layer layer = r->shader->layer;
 			if (layer == Layer::Stem || layer == Layer::StemLow)
+			{
 				r->stem = { r->shader, r->rootSignature, r->pso, r->args, { x, y, z } };
+				{
+					std::scoped_lock guard(lock);
+					r->mapped = RecordMichauStem(*r);
+				}
+				// XeFG's state as it left it
+				if (r->mapped)
+					return Apply(list, r->rootSignature, r->pso, r->args);
+			}
 			else if (layer == Layer::Blend)
 			{
 				// valarck: in the dll's own composition where that one runs, so that the warp keeps storing nothing
 				const Capture blend{ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } };
 				const auto* b = Constants(blend);
-				if (ComPtr<ID3D12Device> device; r->stem.shader && b && b->size() >= 16 &&
+				if (ComPtr<ID3D12Device> device; !r->mapped && r->stem.shader && b && b->size() >= 16 &&
 					SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && D3D12OnVk::IsDevice(device.Get()) &&
 					D3D12OnVk::SharpComposition(list, r->pso, (*b)[14], (*b)[15] != 0))
 				{
@@ -4442,8 +4665,15 @@ namespace
 				Result result;
 				{
 					std::scoped_lock guard(lock);
-					result = port.failed ? Result::Failed : RecordBlend(*r, blend);
+					result = r->mapped ? RecordMichauBlend(*r, blend) : port.failed ? Result::Failed : RecordBlend(*r, blend);
+					// XeFG's debug lines are only in its own blend
+					if (r->stem.shader)
+						r->stem.shader->blended = result == Result::Done && b && b->size() > 15 && !(*b)[15];
 				}
+				if (r->still)
+					Plugin::CleanUiRuns(5);
+				else if (r->mapped)
+					Plugin::CleanUiRuns(0);
 				if (result == Result::Failed)
 				{
 					static bool logged = false;
@@ -4451,6 +4681,14 @@ namespace
 						Log::Warn("Sharp blend: XeFG's passes weren't as expected, XeFG's own blend runs");
 				}
 				Plugin::options.sharpActive = result == Result::Done ? 1 : 0;
+				// XeFG's blend reads the warps that the stem by the motion map didn't store: XeFG's own stem stores them first
+				if (result != Result::Done && r->mapped)
+				{
+					Apply(list, r->stem.rootSignature, r->stem.pso, r->stem.args);
+					dispatch(list, r->stem.groups[0], r->stem.groups[1], r->stem.groups[2]);
+					UavBarrier(list);
+					Apply(list, r->rootSignature, r->pso, r->args);
+				}
 				if (result != Result::Done)
 					dispatch(list, x, y, z);
 				else
@@ -4774,16 +5012,20 @@ void NetworkPort::Trim()
 		for (auto& entry : port.aco)
 			if (entry)
 				DeferredDestroy::Add(std::move(entry), port.lastUse);
+		for (auto& side : port.acoUNet)
+			for (auto& set : side)
+				for (auto& entry : set)
+					if (entry)
+						DeferredDestroy::Add(std::move(entry), port.lastUse);
 		port.acoCoarse = false;
 		Plugin::options.acoDxStatus = 0;
+		Plugin::acoUNet = 0;
 		retired = std::exchange(port.retired, {});
 		images = std::exchange(natives, {});
 	}
 	ResetReuse();
 	Log::Info("Network port: not in use, its memory is given back");
 }
-
-uint32_t NetworkPort::KernelsCreated() { return kernelsCreated; }
 
 NetworkPort::OwnFailures NetworkPort::OwnPassesFailed()
 {
@@ -4988,10 +5230,16 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	r.sharp = sharp;
 	r.own = own.on, r.uiPair = own.on ? own.uiPair : 0;
 	r.uiBare[0] = own.uiBare[0], r.uiBare[1] = own.uiBare[1];
+	r.stillUi = own.stillUi, r.stillFirst = pair.first;
 	recording = &r;
 	Profile::Begin(list);
 
 	std::scoped_lock guard(lock);
+	// Turned on again in the menu: what was measured before may have been in another moment of the game. Not while Measure
+	// turns the options on and off, whose times are to be those of the choice made
+	if (!Timing::MeasureState().running && !std::exchange(port.acoOn, r.allowAco) && r.allowAco)
+		for (auto* test : { &port.coarseTest, &port.refineTest, &port.unetTest[0], &port.unetTest[1] })
+			test->Restart();
 	if (time > 0.0f && !shareOff)
 	{
 		r.pair = pair.key;
@@ -5124,6 +5372,8 @@ void NetworkPort::End()
 	// An evaluation XeFG records nothing in, after a cut for one, has no stem either
 	if (recording && recording->sharp && recording->stem.shader)
 	{
+		if (!recording->blended)
+			recording->stem.shader->blended = false;
 		// Not for an evaluation or two that XeFG skips
 		static uint32_t without = 0; // in a row
 		without = recording->blended ? 0 : without + 1;

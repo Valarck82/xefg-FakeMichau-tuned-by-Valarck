@@ -98,6 +98,13 @@ int main()
         assert(!s.watch.known);
         s.recover(42);
 
+        // The cut itself is told once, and it isn't taken for a look at the image.
+        s.pair += TunedMap::PairsRemembered + 1;
+        assert(s.watch.Pair(s.gpu.data(), 14400, false, true, s.pair) && s.watch.again && !s.watch.known && !s.watch.refused);
+        s.step(idle);
+        assert(!s.watch.again);
+        s.recover(75);
+
         // A genuinely missing piece of the scene is still a hard veto.
         for (unsigned i = 0; i < 100; i++) s.step(missing);
         assert(s.watch.lacks && !s.watch.known && !s.sample());
@@ -117,6 +124,12 @@ int main()
         assert(!neutral.watch.known);
         neutral.recover(82);
     }
+    // Single pairs with another frame's image, once it's known: it stays, and the log has them
+    Session flips;
+    flips.recover(75);
+    flips.watch.pairsSeen = flips.watch.pairsOff = flips.watch.timesOff = 0;
+    for (int i = 0; i < 120; i++) flips.step(i % 12 == 5 ? late : hud);
+    assert(flips.watch.known && flips.watch.pairsSeen == 120 && flips.watch.pairsOff == 10 && flips.watch.timesOff == 10);
     // HUDFix and Streamline still follow their original cooldown.
     Session other;
     other.nvngx = false;
