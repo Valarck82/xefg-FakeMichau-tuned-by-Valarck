@@ -1264,23 +1264,29 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 // time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's for
 // the whole device, the game's shaders too. It stays asked for as long as the rewritten warp is on: left to the driver again after a while,
 // as v18.1 to v21 did, an RTX card's cost went from 0.66 to 0.95 ms within four seconds (its log), and it never came down
+static struct
+{
+	std::mutex mutex;
+	ID3D12Device* device = nullptr; // only to be compared, it may be gone
+	bool usable = false, on = false;
+	BOOL more = FALSE;
+	ULONGLONG at = 0; // the last time it was asked
+} driver;
+
 static void DriverOptimizes(ID3D12Device* device)
 {
 	constexpr ULONGLONG IntervalMs = 1000, WatchMs = 60000;
 	constexpr uint32_t Lines = 40;
-	static struct
-	{
-		ID3D12Device* device;
-		bool usable, on;
-		BOOL more;
-		ULONGLONG at; // the last time it was asked
-	} state{};
 	static uint32_t lines = 0;
+	auto& state = driver;
+	std::scoped_lock guard(state.mutex);
 
 	const ULONGLONG now = GetTickCount64();
 	if (state.device != device)
 	{
-		state = { device, !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE };
+		state.device = device;
+		state.usable = !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE;
+		state.on = false, state.more = FALSE, state.at = 0;
 	}
 	if (!state.usable)
 		return;
@@ -1311,6 +1317,20 @@ static void DriverOptimizes(ID3D12Device* device)
 	state.at = now;
 	if (state.on)
 		Timing::Watch(WatchMs); // to log what comes of it
+}
+
+void FrameGenerator::LeaveDriver(ID3D12Device* device)
+{
+	std::scoped_lock guard(driver.mutex);
+	if (!device || driver.device != device)
+		return;
+	if (Microsoft::WRL::ComPtr<ID3D12Device6> device6; driver.on && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device6))))
+	{
+		device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
+		Log::Info("Driver optimization: up to the driver again, frame generation is off");
+	}
+	driver.device = nullptr;
+	driver.on = false;
 }
 
 bool FrameGenerator::CreateContext()
