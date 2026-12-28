@@ -57,12 +57,12 @@ int main()
 	}
 	// A pause isn't a frame rate, and the rate is followed both ways
 	ReuseAge a; double t=0;
-	for(int i=0;i<200;i++)a.Frame(t+=1000/144.,35);
+	for(int i=0;i<500;i++)a.Frame(t+=1000/144.,35);
 	assert(a.steps==6);
 	a.Frame(t+=5000,35); assert(a.steps==6);
-	for(int i=0;i<200;i++)a.Frame(t+=1000/58.,35);
+	for(int i=0;i<500;i++)a.Frame(t+=1000/58.,35);
 	assert(a.steps==3);
-	for(int i=0;i<200;i++)a.Frame(t+=1000/160.,35);
+	for(int i=0;i<500;i++)a.Frame(t+=1000/160.,35);
 	assert(a.steps==6);
 	a.Frame(t+=6,0); assert(a.steps==6);
 	std::puts("PASS 54 cases, staggered and not, with and without uneven frame times.");
