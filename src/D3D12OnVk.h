@@ -163,6 +163,14 @@ namespace D3D12OnVk
 	// Whether that's never so on device, but always FakeMichau's own passes (MichauVulkan.inl)
 	bool SharpAlone(ID3D12Device* device);
 
+	// Faster splat with FakeMichau's motion map, on a wrapped list just before the map's dispatch. splat: the view that the map reads, of width x
+	// height cells. True: this fork's splat by columns is there (TunedSplat.inl), and the dispatch has to be the map that knows it. able: that
+	// one can run. False: XeFG's is there, also if it had to be put back, and the next ones can be by columns if able
+	bool ColumnsForMap(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE splat, uint32_t width, uint32_t height, bool able);
+
+	// Whether that map can take the next frame's splat by columns, by the last evaluation
+	bool ColumnsReady(ID3D12Device* device);
+
 	// Around XeFG's evaluation, on a wrapped list: the size of the grid its motion vectors are splatted to, their own, and 0 after it.
 	// columnSplat: the splat with half the writes (TunedSplat.inl). The caller has already checked IsDevice.
 	void MotionGrid(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, bool columnSplat);

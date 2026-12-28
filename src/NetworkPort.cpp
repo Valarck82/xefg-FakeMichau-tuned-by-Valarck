@@ -50,6 +50,7 @@
 #include "shaders/PortUNetUp.h"
 #include "shaders/tuned/TunedSharpBlend.h"
 #include "shaders/michau/Kernels.h"
+#include "shaders/tuned/TunedMichauColumns.h"
 #include "shaders/XeFGFlowScale.h"
 #include "shaders/XeFGFlowUp.h"
 #include "shaders/XeFGSplatPadded.h"
@@ -953,7 +954,7 @@ namespace
 		bool stillMade = false, centreMade = false;
 		uint32_t stillTurn = 0; // which of its two states is the last pair's
 		uint32_t centreFormat = 0;
-		bool mapFailed = false, stillFailed = false, centreFailed = false; // a kernel of theirs couldn't be created
+		bool mapFailed = false, columnMapFailed = false, stillFailed = false, centreFailed = false; // a kernel of theirs couldn't be created
 	};
 
 	// Never destroyed: at process exit the device may be gone before static destructors run

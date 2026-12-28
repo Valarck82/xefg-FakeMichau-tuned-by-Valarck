@@ -412,6 +412,10 @@ namespace
 
 			bool on = false, clear = false;
 			bool mapped = false; // the last warp went by the motion map, up to the composition: the next one should too
+			// The same of FakeMichau's (D3D12OnVk::ColumnsForMap), which the sharp blend in a pass of its own goes by. Also read while the inputs
+			// are captured
+			std::atomic_bool sharpMapped = false;
+			bool reading = false; // the next dispatch is his motion map's, which knows the splat by columns
 			Resource* buffer = nullptr;
 			VkDeviceSize offset = 0, range = 0;
 			Resource* splatted = nullptr;
@@ -2310,6 +2314,7 @@ namespace
 		bool known = self->device->waits.on;
 		const bool full = self->FullComposition(x, y, z);
 		bool redirected = false;
+		const bool reading = std::exchange(self->device->columns.reading, false);
 		bool splatted = false, target = false; // the buffer with a splat by columns is among what it uses, or the one it could go to
 		const auto uses = [&](const Resource* r, bool write)
 			{
@@ -2489,7 +2494,7 @@ namespace
 				word(12), word(13), word(8), word(9), pso->packed ? "8 bits" : "10 bits", word(14), word(15), pso->optical ? "ready" : "missing",
 				Plugin::options.sharpBlend ? "on" : "off");
 		}
-		if (splatted)
+		if (splatted && !reading)
 			self->UndoColumns();
 		if (target)
 			self->device->columns.clear = false;
@@ -3970,10 +3975,13 @@ void D3D12OnVk::MotionGrid(ID3D12GraphicsCommandList* list, uint32_t width, uint
 	// Nothing reads a splat in another evaluation than its own
 	auto& columns = device->columns;
 	columns.on = columnSplat;
-	columns.clear = false;
+	columns.clear = columns.reading = false;
+	// Nothing in the last evaluation took it back
+	if (columns.splatted)
+		columns.undone = 0;
 	columns.splatted = nullptr;
 	if (width && !columnSplat)
-		columns.undone = 0;
+		columns.undone = 0, columns.sharpMapped = false;
 }
 
 void D3D12OnVk::ExpectOutput(ID3D12Device* device, DXGI_FORMAT format)
@@ -3991,6 +3999,39 @@ void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Re
 }
 
 bool D3D12OnVk::SharpAlone(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->sharpAlone; }
+
+bool D3D12OnVk::ColumnsForMap(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE splat, uint32_t width, uint32_t height, bool able)
+{
+	auto self = As<CommandList>(list);
+	auto* device = self->device;
+	auto& columns = device->columns;
+	const Descriptor& d = DescriptorAt(splat.ptr);
+	const bool view = (d.kind == Descriptor::Buffer || d.kind == Descriptor::TexelBuffer) && d.buffer.range != VK_WHOLE_SIZE;
+	if (columns.splatted)
+	{
+		columns.reading = able && view && d.resource == columns.splatted && d.buffer.offset == columns.offset && width == columns.width &&
+			height == columns.height && d.buffer.range >= columns.Bytes(width, height);
+		if (!columns.reading)
+			self->UndoColumns();
+		return columns.reading;
+	}
+
+	// Where the next ones can be
+	const bool usable = able && view && !(d.buffer.offset % device->properties.limits.minStorageBufferOffsetAlignment) &&
+		d.buffer.range >= columns.Bytes(width, height);
+	columns.buffer = usable ? d.resource : nullptr;
+	columns.offset = d.buffer.offset, columns.range = d.buffer.range;
+	columns.mapped = columns.sharpMapped = usable;
+	return false;
+}
+
+bool D3D12OnVk::ColumnsReady(ID3D12Device* device)
+{
+	if (!IsDevice(device))
+		return false;
+	const auto& columns = As<Device>(device)->columns;
+	return columns.sharpMapped && columns.undone < Device::Columns::MostUndone;
+}
 
 bool D3D12OnVk::SharpComposition(ID3D12GraphicsCommandList* list, ID3D12PipelineState* composition, uint32_t uiMode, bool debug)
 {

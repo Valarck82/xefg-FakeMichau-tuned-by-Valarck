@@ -20,6 +20,11 @@ const char* MichauKernelFailed(const uint8_t* blob)
 		port.stillFailed = true;
 		return "Cleaner UI by FakeMichau's passes";
 	}
+	if (blob == XeFGMotionMapColumns)
+	{
+		port.columnMapFailed = true;
+		return "Faster splat with FakeMichau's motion map";
+	}
 	if (among({ XeFGMotionMap, XeFGMotionMapInverted, XeFGStemMap, XeFGStemMapWhole, SharpBlendMap, SharpBlendMapHalf, SharpBlendMapWhole,
 		SharpBlendMapWholeHalf }))
 	{
@@ -255,6 +260,9 @@ bool RecordMichauStem(Recording& r)
 	if (still)
 		constants[49] |= MichauStrength << 8 | (port.stillTurn ^ 1) << 17;
 
+	// Faster splat (TunedSplat.inl), by valarck: his motion map with another way to read the splat
+	const bool able = inverted && Plugin::options.columnSplat && !port.columnMapFailed && Ready(device.Get(), { B(XeFGMotionMapColumns) });
+
 	static bool logged = false;
 	if (!std::exchange(logged, true))
 		Log::Info("Sharper motion: FakeMichau's, by a motion map of {}x{}", width, height);
@@ -262,7 +270,8 @@ bool RecordMichauStem(Recording& r)
 	if (still && !std::exchange(stillLogged, true))
 		Log::Info("Cleaner UI: FakeMichau's, in {}x{}", shownWidth, shownHeight);
 
-	Use(r.list, K(map.data));
+	const bool columns = D3D12OnVk::ColumnsForMap(r.list, mapInputs[2], width, height, able);
+	Use(r.list, K(columns ? XeFGMotionMapColumns : map.data));
 	setConstants(r.list, 0, 51, constants.data(), 0);
 	for (UINT i = 0; i < std::size(mapInputs); i++)
 		setTable(r.list, 1 + i, mapInputs[i]);
