@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace TunedMap
 {
@@ -41,6 +42,10 @@ namespace TunedMap
 
 		bool again = false;            // the scene was cut just now: what was known of the one before is gone, and nothing is of this one yet
 
+		// For the log, while it's known to be of use: the pairs seen, the ones whose image was another frame's all the same, where the shaders
+		// clean nothing (TunedHudTiles.comp), and how many times that started. Whoever logs them sets them back
+		uint32_t pairsSeen = 0, pairsOff = 0, timesOff = 0;
+
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
 		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, and one for each
 		// square of 4 x 4 tiles (shaders/tuned/TunedHudLists.glsl)
@@ -68,6 +73,13 @@ namespace TunedMap
 			const uint32_t tiles = counts[0], pairs = counts[1], moved = counts[2], along = counts[3], lates = counts[10], earlies = counts[11];
 			constexpr uint32_t Enough = 8, Old = 512, Long = 16, First = 32, Most = 1024, MostLooks = 64, Settled = 1024, Restarted = 4096, MostShare = 35, Calm = 4, Along = 9;
 			const bool usedBefore = use, knownBefore = known, sameBefore = same;
+			const uint32_t newer = pairs - rawPairs, off = tiles - rawTiles, movedNow = moved - rawMoved;
+			if (known && newer && newer <= 4) // mostly one, as the GPU gets there
+			{
+				const bool was = std::exchange(wasOff, uint64_t(off) * 10 > uint64_t(movedNow) * 6); // BareFits in TunedHudLists.glsl
+				pairsSeen += newer, pairsOff += wasOff ? newer : 0, timesOff += wasOff && !was;
+			}
+			rawPairs = pairs, rawTiles = tiles, rawMoved = moved;
 			const auto start = [&] { lastPairs = pairs, lastTiles = tiles, lastMoved = moved, lastAlong = along, lastLates = lates, lastEarlies = earlies; };
 			if (cut)
 			{
@@ -162,6 +174,8 @@ namespace TunedMap
 	private:
 		uint64_t watchedPair = 0;
 		uint32_t retry = 0;
+		uint32_t rawPairs = 0, rawTiles = 0, rawMoved = 0; // at the last call
+		bool wasOff = false;
 		uint32_t lastTiles = 0, lastPairs = 0, lastMoved = 0, lastAlong = 0, lastLates = 0, lastEarlies = 0, bad = 0, good = 0, wait = 32, left = 0, calm = 0;
 		int32_t strays = 0;
 		bool settles = false; // the image is another one since a moment ago

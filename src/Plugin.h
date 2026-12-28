@@ -265,6 +265,8 @@ namespace Plugin
 	// Cleaner UI starts to go by the game's HUDless image, or stops because the image can't be one: share is how much of the screen has been
 	// different from the shown one, in %
 	void CleanUiImage(const TunedMap::BareWatch& watch);
+	// And the single pairs that go without while it does, once per pair
+	void CleanUiPairs(TunedMap::BareWatch& watch);
 
 	// What Cleaner UI went by in a composition (Options::cleanUiActive), which the log tells whenever it changes for good
 	void CleanUiRuns(int32_t active);

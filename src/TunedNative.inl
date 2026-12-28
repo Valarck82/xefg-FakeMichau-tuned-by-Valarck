@@ -717,6 +717,7 @@ bool RecordNativeStem(Recording& r)
 			if (native->barePair != r.uiPair && watch.Pair(native->bareCounted, native->tilesX * native->tilesY,
 				Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, r.uiPair))
 				Plugin::CleanUiImage(watch);
+			Plugin::CleanUiPairs(watch);
 			bare = watch.use || (only && watch.look), look = watch.look;
 		}
 	}

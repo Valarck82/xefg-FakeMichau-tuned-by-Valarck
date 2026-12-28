@@ -958,6 +958,22 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 			watch.with ? std::format(". {} % goes along with the camera", watch.with) : "", then);
 }
 
+// Whether Cleaner UI comes and goes for single pairs, which neither CleanUiImage nor CleanUiRuns see: only the shaders know
+void Plugin::CleanUiPairs(TunedMap::BareWatch& watch)
+{
+	constexpr uint32_t Every = 300, Many = 40; // pairs, and lines
+	static uint32_t times = 0;
+	static bool told = false; // that there were none
+	if (watch.pairsSeen < Every)
+		return;
+	const uint32_t seen = std::exchange(watch.pairsSeen, 0), off = std::exchange(watch.pairsOff, 0), turns = std::exchange(watch.timesOff, 0);
+	if ((!off && told) || times >= Many)
+		return;
+	told = !off, ++times;
+	Log::Info("Cleaner UI: of the last {} real frames, {} came with another frame's image from {}, {} times apart, and nothing was cleaned there",
+		seen, off, HudlessName(), turns);
+}
+
 std::string Plugin::HudlessMods()
 {
 	std::scoped_lock lock(mutex);

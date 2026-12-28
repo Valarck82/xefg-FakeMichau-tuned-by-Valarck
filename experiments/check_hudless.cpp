@@ -124,6 +124,12 @@ int main()
         assert(!neutral.watch.known);
         neutral.recover(82);
     }
+    // Single pairs with another frame's image, once it's known: it stays, and the log has them
+    Session flips;
+    flips.recover(75);
+    flips.watch.pairsSeen = flips.watch.pairsOff = flips.watch.timesOff = 0;
+    for (int i = 0; i < 120; i++) flips.step(i % 12 == 5 ? late : hud);
+    assert(flips.watch.known && flips.watch.pairsSeen == 120 && flips.watch.pairsOff == 10 && flips.watch.timesOff == 10);
     // HUDFix and Streamline still follow their original cooldown.
     Session other;
     other.nvngx = false;
