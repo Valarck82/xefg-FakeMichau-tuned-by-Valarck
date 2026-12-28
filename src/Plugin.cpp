@@ -583,7 +583,7 @@ namespace
 
 		const bool quality = o.qualityTweaks;
 		const bool ui = !Plugin::hudlessProvided || o.uiInterpolation;
-		const bool canClean = quality && offers.cleanUi && o.fastWarp && o.opticalCompose && ui;
+		const bool canClean = quality && offers.cleanUi && (offers.sharpAlone ? o.sharpBlend.load() : o.fastWarp && o.opticalCompose) && ui;
 		api->Disabled(!canClean);
 		bool cleaner = o.cleanUi;
 		if (api->Checkbox("Cleaner UI", &cleaner))
@@ -592,7 +592,8 @@ namespace
 			o.cleanUiActive = 0;
 			api->SetBool(self, "AdvancedCleanerUI", cleaner);
 		}
-		api->ItemTooltip("Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
+		api->ItemTooltip(offers.sharpAlone ? "Reduces HUD trails. Requires Quality tweaks, UI interpolation and Sharper motion."
+			: "Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
 		api->Disabled(false);
 
 		// Only where FakeMichau's Cleaner UI runs. Beside the other one, so that nothing moves under the mouse when it comes and goes

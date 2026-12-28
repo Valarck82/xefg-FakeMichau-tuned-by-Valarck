@@ -1241,7 +1241,8 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 		failed = { .networks = failed.networks, .port = failed.port, .sharpPass = failed.sharpPass, .scale = failed.scale };
 	offers.ownPasses = own && !failed.warps;
 	offers.columnSplat = own && !failed.warps && !failed.splat;
-	offers.cleanUi = own && !failed.warps && !failed.cleanUi;
+	offers.sharpAlone = vulkan && D3D12OnVk::SharpAlone(device);
+	offers.cleanUi = offers.sharpAlone ? model == XeFGModels::Hlsl && !failed.sharpPass : own && !failed.warps && !failed.cleanUi;
 	// Apart from the ones that aren't there because the device or the network can't have them
 	offers.warpsFailed = own && failed.warps;
 	offers.splatFailed = own && (failed.warps || failed.splat);
@@ -1273,7 +1274,8 @@ static struct
 	ULONGLONG at = 0; // the last time it was asked
 } driver;
 
-static void DriverOptimizes(ID3D12Device* device)
+// warps: whether the dll's own are what runs, which it is for
+static void DriverOptimizes(ID3D12Device* device, bool warps)
 {
 	constexpr ULONGLONG IntervalMs = 1000, WatchMs = 60000;
 	constexpr uint32_t Lines = 40;
@@ -1291,7 +1293,7 @@ static void DriverOptimizes(ID3D12Device* device)
 	if (!state.usable)
 		return;
 
-	const bool on = Plugin::options.driverOptimizes && Plugin::options.fastWarp;
+	const bool on = Plugin::options.driverOptimizes && warps;
 	if (on ? state.on && now - state.at < IntervalMs : !state.on)
 		return;
 
@@ -1315,8 +1317,8 @@ static void DriverOptimizes(ID3D12Device* device)
 	state.on = on && state.usable;
 	state.more = more;
 	state.at = now;
-	if (state.on)
-		Timing::Watch(WatchMs); // to log what comes of it
+	if (state.on && log)
+		Timing::Watch(WatchMs); // to log what comes of it. Not every time it goes on: that has the GPU timed all along
 }
 
 void FrameGenerator::LeaveDriver(ID3D12Device* device)
@@ -1506,7 +1508,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it
 	const bool wantsBare = Plugin::options.uiInterpolation && Plugin::options.cleanUi && Plugin::offers.cleanUi &&
-		Plugin::options.opticalCompose && Plugin::options.fastWarp;
+		((Plugin::options.opticalCompose && Plugin::options.fastWarp) || D3D12OnVk::SharpAlone(device.Get()));
 	const auto bare = wantsBare ? hudless : nullptr;
 
 	if (Plugin::options.uiInterpolation)
@@ -1540,12 +1542,12 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.model = PickModel(frameCount);
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
-	DriverOptimizes(device.Get());
 	// 16-bit HDR is HDR10 for XeFG (Hdr16). Not for other formats, which the dll's kernels don't write. Only what asks for them first makes a new context: turning them off and on again is a matter of not using them
 	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()) &&
 		(wanted.format == DXGI_FORMAT_R8G8B8A8_UNORM || wanted.format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 			wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM || wanted.format == DXGI_FORMAT_R16G16B16A16_FLOAT) &&
 		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp));
+	DriverOptimizes(device.Get(), wanted.ownPasses && Plugin::offers.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp);
 	static bool ownLogged = false;
 	if (const bool optical = Plugin::options.opticalCompose, fast = Plugin::options.fastWarp; !ownLogged && (optical || fast) &&
 		!wanted.ownPasses && wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()))
@@ -1983,7 +1985,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			scaleFlows ? flowTime : 0.0f, { scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1, frameIndex - 1, frameCount },
 			context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !Timing::CurrentShot().number,
 			{ settings.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp && !Timing::CurrentShot().number,
-				cleanPair, { bare[0], bare[1] }, Plugin::options.cleanUi && Plugin::options.uiInterpolation },
+				cleanPair, { bare[0], bare[1] }, Plugin::options.cleanUi && settings.uiMode == XEFGD_UI_MODE_AUTO },
 			settings.model == XeFGModels::Hlsl);
 	}
 

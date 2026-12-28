@@ -218,6 +218,7 @@ namespace Plugin
 		std::atomic_bool ownPasses = true;      // Optical warp in composition, Rewritten warp
 		std::atomic_bool columnSplat = true;    // Faster splat, which needs them
 		std::atomic_bool cleanUi = true;        // and Cleaner UI
+		std::atomic_bool sharpAlone = false;    // it and Sharper motion are FakeMichau's passes (D3D12OnVk::SharpAlone), which go together
 		// What isn't there because its shaders couldn't be created: of these four, which the tab leaves out, and Faster networks
 		std::atomic_bool warpsFailed = false, splatFailed = false, cleanUiFailed = false, networksFailed = false;
 		std::atomic_bool portFailed = false, sharpPassFailed = false; // and the network port, and Sharper motion in a pass of its own

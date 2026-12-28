@@ -948,6 +948,7 @@ namespace
 
 		// FakeMichau's motion map and Cleaner UI (MichauVulkan.inl): the pair's, once stillMade, and the middle of its images without interface
 		ComPtr<ID3D12Resource> motionMap, stillUi, centreBare[2];
+		uint32_t stillSize[2]{}; // the output's that stillUi is laid out for
 		bool stillMade = false, centreMade = false;
 		uint32_t stillTurn = 0; // which of its two states is the last pair's
 		uint32_t centreFormat = 0;
@@ -3622,10 +3623,11 @@ namespace
 			{ return directs[slots > 1 && (i == DeepLast || i == DeepLast + 1) ? slot + 1 : 0][i]; };
 		const uint64_t nativeKey = 1u | (fast ? 2u : 0u) | (scaled ? 4u : 0u);
 		bool native = r.allowAco && dot && port.dxilDots && !port.dotTable && port.newAco && port.acoTarget.object &&
-			Plugin::options.fastNetworks && !port.acoUNetRejected;
-		if (!native)
+			FastNetworks() && !port.acoUNetRejected;
+		const bool settled = test.trial.Settled(W, H, nativeKey);
+		if (!native || (settled && !test.trial.selected)) // measured slower: made again if it's measured again
 			RetireNativeUNet(side);
-		native = native && (!test.trial.Settled(W, H, nativeKey) || test.trial.selected);
+		native = native && (!settled || test.trial.selected);
 		uint32_t budget = 3;
 		for (uint32_t i = 0; i < UNetLayers && native; i++)
 		{
@@ -3648,6 +3650,7 @@ namespace
 			native = state == NativeState::Ready;
 			if (state == NativeState::Failed)
 			{
+				Log::Warn("ACO direct {}: U-Net layer {} of {}x{} can't run on it, the U-Net keeps DXIL", port.acoTarget.name, i, W, H);
 				port.acoUNetRejected = true;
 				RetireNativeUNet(false);
 				RetireNativeUNet(true);
@@ -5001,8 +5004,14 @@ void NetworkPort::Trim()
 		for (auto& entry : port.aco)
 			if (entry)
 				DeferredDestroy::Add(std::move(entry), port.lastUse);
+		for (auto& side : port.acoUNet)
+			for (auto& set : side)
+				for (auto& entry : set)
+					if (entry)
+						DeferredDestroy::Add(std::move(entry), port.lastUse);
 		port.acoCoarse = false;
 		Plugin::options.acoDxStatus = 0;
+		Plugin::acoUNet = 0;
 		retired = std::exchange(port.retired, {});
 		images = std::exchange(natives, {});
 	}

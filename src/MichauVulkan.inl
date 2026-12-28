@@ -227,6 +227,11 @@ bool RecordMichauStem(Recording& r)
 		// Twenty words for each 16x16 pixels, for the panels eight for each 4x4, and the middle square's tiles and two images
 		const uint64_t size = uint64_t((shownWidth + 15) / 16) * ((shownHeight + 15) / 16) * 20 * 4 +
 			uint64_t((shownWidth + 3) / 4) * ((shownHeight + 3) / 4) * 8 * 4 + (uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2) * 4;
+		// Its planes go by the output's size, and what is known is kept from pair to pair: of another one it would be read as interface that
+		// isn't there. A new buffer is all zeros
+		if (port.stillUi && (port.stillSize[0] != shownWidth || port.stillSize[1] != shownHeight))
+			port.retired.push_back(std::move(port.stillUi));
+		port.stillSize[0] = shownWidth, port.stillSize[1] = shownHeight;
 		const auto* before = port.stillUi.Get();
 		still = MichauBuffer(port.stillUi, size);
 		if (port.stillUi.Get() != before)
@@ -295,6 +300,10 @@ Result RecordMichauBlend(Recording& r, const Capture& blend)
 	const auto output = Descriptor(blend, Uav, 0);
 	if (!output.ptr || std::ranges::any_of(inputs, [](const auto& d) { return !d.ptr; }))
 		return Result::Failed;
+
+	// Cleaner UI's planes go by the stem's output size
+	if (r.still && ((*b)[12] != (*s)[8] || (*b)[13] != (*s)[9]))
+		r.still = false;
 
 	const float t = std::bit_cast<float>((*s)[50]);
 	const uint32_t constants[] = {
