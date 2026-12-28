@@ -68,6 +68,7 @@ namespace NetworkPort
 		bool on = false;
 		uint64_t uiPair = 0; // the pair of real frames for Cleaner UI, 0: off
 		ID3D12Resource* uiBare[2]{}; // the older and the newer of them without interface, null if the game doesn't give both
+		bool stillUi = false; // Cleaner UI is on, for FakeMichau's passes in Vulkan games (MichauVulkan.inl), whatever on says
 	};
 	//
 	// stock: the reuse options and the U-Net at 1/2 act on XeFG's own networks too, model 18's, where path is None

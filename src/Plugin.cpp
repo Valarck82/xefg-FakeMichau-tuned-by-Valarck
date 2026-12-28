@@ -275,6 +275,8 @@ namespace
 			return !Plugin::hudlessProvided ? "Waiting for " + name : matched || Plugin::hudlessShare < 0 ? "Checking " + name :
 				name + (Plugin::hudlessLacks ? " lacks a part of the scene" : Plugin::hudlessOther ? " is another frame's" : " looks wrong") +
 				", nothing is cleaned";
+		if (active == 5)
+			return "Using FakeMichau's Cleaner UI, for UI that stands still";
 		if (!Plugin::hudlessProvided)
 			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
 		if (matched)

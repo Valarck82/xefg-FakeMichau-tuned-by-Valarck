@@ -141,7 +141,8 @@ namespace Plugin
 		std::atomic_bool cleanUi = true;
 		// Last composition, not persisted. 1: the interface found in the two real frames, 2: by the game's HUDless image
 		// (shaders/tuned/TunedHudBare.comp), which it takes on its own wherever there's one that is of use, 3: by it, but nothing has moved yet
-		// to tell whether it's right, 4: by nothing, nvngx's image isn't of use now (hudlessNvngx)
+		// to tell whether it's right, 4: by nothing, nvngx's image isn't of use now (hudlessNvngx), 5: FakeMichau's passes,
+		// in Vulkan games (MichauVulkan.inl)
 		std::atomic<int32_t> cleanUiActive = 0;
 	};
 

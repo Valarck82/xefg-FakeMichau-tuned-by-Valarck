@@ -160,6 +160,9 @@ namespace D3D12OnVk
 	// but on RADV. uiMode, debug: XeFG's constants 14 and 15 for it
 	bool SharpComposition(ID3D12GraphicsCommandList* list, ID3D12PipelineState* composition, uint32_t uiMode, bool debug);
 
+	// Whether that's never so on device, but always FakeMichau's own passes (MichauVulkan.inl)
+	bool SharpAlone(ID3D12Device* device);
+
 	// Around XeFG's evaluation, on a wrapped list: the size of the grid its motion vectors are splatted to, their own, and 0 after it.
 	// columnSplat: the splat with half the writes (TunedSplat.inl). The caller has already checked IsDevice.
 	void MotionGrid(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, bool columnSplat);
