@@ -250,6 +250,8 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
         const vec4 ways = vec4(at - d, at + d) * pc.inverse;
         if (max(unlike(stillB, warpA, bareA, ways.xy), unlike(stillA, warpB, bareB, ways.zw)) > 0.25) return still;
     }
+    // How far from where the scene goes, in pixels
+    const vec4 away = (from - moved) / pc.inverse; const float off = sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)));
     vec3 color = scene; float found = 0.0;
     if (goneA && goneB)
     {
@@ -259,7 +261,10 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
         found = max(same, LINEAR(0.25, 0.1, differ));
         color = mix(gone, still, stay * (1.0 - found));
         // One of them may be what stays there, over the one that goes
-        [[branch]] if (far && found < 0.5)
+        const bool other = far && found < 0.5;
+        // XeFG makes what goes right with the scene better, but for what is alike to the last: its edges by one frame alone are rough
+        found = mix(same, found, LINEAR(0.5, 1.5, off));
+        [[branch]] if (other)
         {
             const bool stuckA = stuck(wentA, behindA, warpB, bareB, warpA, from.xy, way.xy), stuckB = stuck(wentB, behindB, warpA, bareA, warpB, from.zw, way.zw);
             if (stuckA != stuckB) color = stuckA ? overOne(wentB, behindB, vec2(0.0), scene, false, 1.0) : overOne(wentA, behindA, vec2(0.0), scene, true, 0.0);
@@ -283,8 +288,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
         return sways || !(hasA || hasB) ? mix(scene, own, along) : stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, t, own, stays, alone);
     }
     // What goes with the scene, as names and marks over it or an effect that isn't in the images without interface, is XeFG's to make
-    const vec4 away = (from - moved) / pc.inverse;
-    color = mix(color, own, (1.0 - found) * LINEAR(4.0, 2.0, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
+    color = mix(color, own, (1.0 - found) * LINEAR(4.0, 2.0, off));
     return panel ? mix(color, still, stay) : color;
 }
 #endif
