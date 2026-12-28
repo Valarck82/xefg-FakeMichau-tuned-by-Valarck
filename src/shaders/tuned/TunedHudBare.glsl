@@ -187,13 +187,28 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
 
 #ifdef SWAY
 #include "TunedHudSway.glsl"
-// Whether interface is in the same place in the other frame too, over the scene that this one has there
-bool stuck(vec3 went, vec3 behind, texture2D shown, texture2D bare, vec2 at)
+// Whether interface is in the same place in the other frame too, over the scene that this one has there. Not if the other frame's came from
+// where the one that goes would have, way, as another part of the same mark, of the same color
+bool stuck(vec3 went, vec3 behind, texture2D shown, texture2D bare, texture2D whence, vec2 at, vec2 way)
 {
     const vec3 there = textureLod(sampler2D(shown, bilinear), at, 0.0).xyz, scene = textureLod(sampler2D(bare, bilinear), at, 0.0).xyz;
-    return apart(there, scene) && most(abs(went - there)) < 0.1 + min(most(abs(behind - scene)), 0.2);
+    return apart(there, scene) && most(abs(went - there)) < 0.1 + min(most(abs(behind - scene)), 0.2) &&
+        most(abs(there - textureLod(sampler2D(whence, bilinear), way, 0.0).xyz)) > 0.1;
 }
-// As the one above, by two places. both: whether the second one counts
+// How far a color is from the ones that the interface has around a place, 1 without any there. By its edges too, that aren't found to the pixel
+float unlike(vec3 color, texture2D shown, texture2D bare, vec2 at)
+{
+    vec3 lo = vec3(1.0), hi = vec3(0.0); bool has = false;
+    [[unroll]] for (int i = 0; i < 4; i++)
+    {
+        const vec2 q = at + (vec2(i & 1, i >> 1) * 1.5 - 0.75) * pc.inverse.xy;
+        const vec3 there = textureLod(sampler2D(shown, bilinear), q, 0.0).xyz;
+        has = has || apart(there, textureLod(sampler2D(bare, bilinear), q, 0.0).xyz);
+        lo = min(lo, there); hi = max(hi, there);
+    }
+    return has ? max(most(max(lo - color, color - hi)), 0.0) : 1.0;
+}
+// As the strays above, by two places. both: whether the second one counts
 float strays(vec3 seenA, vec3 sceneA, vec3 seenB, vec3 sceneB, vec4 at, vec4 stays, bool both)
 {
     return float((strays(seenA, sceneA, warpB, bareB, at.xy) && (!both || strays(seenA, sceneA, warpB, bareB, stays.xy))) ||
@@ -214,6 +229,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
     const vec2 d = swayOf(at, 1.0 - t);
     const bool sways = dot(d, d) > 0.0, far = dot(d, d) > 1024.0; // far: so that it isn't alike in its old place, nor what turns next to a rim
     const vec4 from = vec4(at - t * d, at + (1.0 - t) * d) * pc.inverse; // where it is in each frame
+    const vec4 way = from + vec4(-d, d) * pc.inverse;
     const vec3 wentA = textureLod(sampler2D(warpA, bilinear), from.xy, 0.0).xyz, wentB = textureLod(sampler2D(warpB, bilinear), from.zw, 0.0).xyz;
     const vec3 behindA = textureLod(sampler2D(bareA, bilinear), from.xy, 0.0).xyz, behindB = textureLod(sampler2D(bareB, bilinear), from.zw, 0.0).xyz;
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
@@ -232,10 +248,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
     [[branch]] if (sways && hasA && hasB && !panel && most(abs(stillA - stillB)) < most(abs(hereA - hereB)) + 0.03)
     {
         const vec4 ways = vec4(at - d, at + d) * pc.inverse;
-        const vec3 cameA = textureLod(sampler2D(warpA, bilinear), ways.xy, 0.0).xyz, goesB = textureLod(sampler2D(warpB, bilinear), ways.zw, 0.0).xyz;
-        const float came = apart(cameA, textureLod(sampler2D(bareA, bilinear), ways.xy, 0.0).xyz) ? most(abs(cameA - stillB)) : 1.0;
-        const float left = apart(goesB, textureLod(sampler2D(bareB, bilinear), ways.zw, 0.0).xyz) ? most(abs(goesB - stillA)) : 1.0;
-        if (max(came, left) > 0.3) return still;
+        if (max(unlike(stillB, warpA, bareA, ways.xy), unlike(stillA, warpB, bareB, ways.zw)) > 0.25) return still;
     }
     vec3 color = scene; float found = 0.0;
     if (goneA && goneB)
@@ -248,7 +261,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
         // One of them may be what stays there, over the one that goes
         [[branch]] if (far && found < 0.5)
         {
-            const bool stuckA = stuck(wentA, behindA, warpB, bareB, from.xy), stuckB = stuck(wentB, behindB, warpA, bareA, from.zw);
+            const bool stuckA = stuck(wentA, behindA, warpB, bareB, warpA, from.xy, way.xy), stuckB = stuck(wentB, behindB, warpA, bareA, warpB, from.zw, way.zw);
             if (stuckA != stuckB) color = stuckA ? overOne(wentB, behindB, vec2(0.0), scene, false, 1.0) : overOne(wentA, behindA, vec2(0.0), scene, true, 0.0);
             else if (stuckA) color = scene;
             if (stuckA || stuckB) found = 1.0;
@@ -258,7 +271,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
     {
         // Its edge, or what is there in one frame alone. Not where neither of them has any: what goes past there, both have
         // Not what stays in the place that it would come from
-        if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, from.xy) : stuck(wentB, behindB, warpA, bareA, from.zw))) found = 1.0;
+        if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, warpA, from.xy, way.xy) : stuck(wentB, behindB, warpA, bareA, warpB, from.zw, way.zw))) found = 1.0;
         else color = overOne(goneA ? wentA : wentB, goneA ? behindA : behindB, vec2(0.0), scene, goneA, t);
     }
     else
