@@ -17,7 +17,7 @@ namespace Aco22
         std::array<Row, Rounds> times{};
         unsigned generation = 0, issued = 0, variants = 0;
         unsigned width = 0, height = 0;
-        uint64_t workload = 0; // Nonzero for RADV. Native DX12 retains its original policy.
+        uint64_t workload = 0; // Nonzero for RADV and the native U-Net. The native flow nets retain their original policy.
         // In every adjacent pair of rounds, each variant sees both early and late positions.
         unsigned Candidate(unsigned n) const
         {
@@ -41,8 +41,8 @@ namespace Aco22
                 std::sort(values.begin(), values.begin() + n);
                 median[i] = values[n / 2];
             }
-            // RADV starts on the regular path. Require both a lower median and consistent
-            // paired wins. Native DX12 still starts on variant 1 and tests 2, then 0.
+            // RADV and the native U-Net start on the regular path. Require both a lower median and
+            // consistent paired wins. The native flow nets still start on variant 1 and test 2, then 0.
             const unsigned first = workload ? 1u : 2u;
             const unsigned second = workload ? 2u : 0u;
             for (unsigned i : { first, second })
@@ -81,6 +81,8 @@ namespace Aco22
         {
             return done && width == w && height == h;
         }
+
+        bool Settled(unsigned w, unsigned h, uint64_t key) const { return Settled(w, h) && workload == key; }
 
         unsigned Next(uint64_t& tag)
         {

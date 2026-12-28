@@ -8,6 +8,7 @@
 #include <cwchar>
 #include "AmdExtD3DDeviceApi.h"
 #include "Flow.h"
+#include "UNet.h"
 #ifdef __MINGW32__
 __CRT_UUID_DECL(IAmdExtD3DFactory,0x014937EC,0x9288,0x446F,0xA9,0xAC,0xD7,0x5A,0x8E,0x3A,0x98,0x4F)
 __CRT_UUID_DECL(IAmdExtD3DDevice5,0xBDC14598,0xB7D2,0x4A8D,0x9C,0xA5,0x67,0x84,0x8E,0x2A,0xF7,0x45)
@@ -71,20 +72,13 @@ namespace Aco22
             return SUCCEEDED(hr) && !pso ? E_FAIL : hr;
         }
     };
-    // The PAL network root spills 48 DWORDs. The first 16 are constants,
-    // followed by the eight storage descriptors of the port's SPIR-V layout.
-    struct Args
+    struct Args : Table
     {
-        UINT words[48]{};
-        bool Add(UINT slot,ID3D12Resource* buffer)
+        // From offset to the buffer's end
+        bool Add(UINT slot,ID3D12Resource* buffer,UINT64 offset=0)
         {
             const auto va=buffer->GetGPUVirtualAddress(), bytes=buffer->GetDesc().Width;
-            if (!va || (va>>48) || !bytes || bytes>UINT_MAX || slot>=8) return false;
-            auto p=words+16+slot*4;
-            p[0]=UINT(va); p[1]=UINT(va>>32); p[2]=UINT(bytes);
-            // GFX10.3 raw buffer: XYZW, 32_FLOAT, RESOURCE_LEVEL, OOB_SELECT_RAW.
-            p[3]=0x31016FACu;
-            return true;
+            return va && offset<bytes && Table::Add(slot,va+offset,bytes-offset);
         }
         bool Set(const UINT* k,ID3D12Resource* src,ID3D12Resource* weights,ID3D12Resource* params,ID3D12Resource* dst)
         {
@@ -95,7 +89,7 @@ namespace Aco22
 
     // The GPU reads this table via its embedded VA. Never overwrite a table
     // after recording, even if options change between submissions.
-    using Buffers = ID3D12Resource*[4];
+    using Buffers = ID3D12Resource*[5]; // the last one is the U-Net's skip tensor
     struct Direct
     {
         Grid grid;
@@ -105,17 +99,17 @@ namespace Aco22
 
         // These are committed buffers. Holding them prevents pointer reuse
         // and keeps the immutable VA table valid while commands are in flight.
-        ComPtr<ID3D12Resource> bound[4];
+        ComPtr<ID3D12Resource> bound[5];
         void Retain(const Buffers& buffers)
         {
-            for (UINT i = 0; i < 4; ++i)
+            for (UINT i = 0; i < 5; ++i)
                 bound[i] = buffers[i];
         }
         bool Matches(const UINT (&words)[12], UINT groups, const Buffers& buffers) const
         {
             if (args.words[12] != groups || std::memcmp(args.words, words, sizeof(words)) != 0)
                 return false;
-            for (UINT i = 0; i < 4; ++i)
+            for (UINT i = 0; i < 5; ++i)
                 if (bound[i].Get() != buffers[i])
                     return false;
             return true;
@@ -142,7 +136,8 @@ namespace Aco22
 
             // Patch the address and distinguish pipelines bound to different immutable tables.
             Binary object;
-            if (!object.Load(grid.kind, target.object)) return DXGI_ERROR_UNSUPPORTED;
+            if (!(grid.image ? object.Load(*grid.image, target.object[48]) : object.Load(grid.kind, target.object)))
+                return DXGI_ERROR_UNSUPPORTED;
             object.Bind(addr);
             return pipeline.Create(device, object.bytes, object.size, grid.threads);
         }

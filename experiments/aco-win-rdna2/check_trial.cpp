@@ -72,6 +72,7 @@ int main()
     assert(mainNet.done && mainNet.selected == 2 && !sideNet.done);
     mainNet.Configure(1280, 720, 3, 5);
     assert(mainNet.done && mainNet.selected == 2);
+    assert(mainNet.Settled(1280, 720, 5) && !mainNet.Settled(1280, 720, 7) && !mainNet.Settled(1280, 721, 5));
     mainNet.Configure(1280, 720, 3, 7);
     mainNet.Read(previous, 0.2f);
     assert(!mainNet.done && mainNet.selected == 0 && !mainNet.pairs);
