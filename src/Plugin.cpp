@@ -112,8 +112,6 @@ namespace
 			every("DLSSG_TO_XEFG_REFINE_REUSE", Plugin::options.refineReuse);
 			if (given("DLSSG_TO_XEFG_REUSE_MOTION"))
 				SetReuseMotion(float(atof(setting)));
-			if (given("DLSSG_TO_XEFG_REUSE_AGE"))
-				Plugin::options.reuseAge = std::clamp(atoi(setting), 0, 1000);
 			if (given("DLSSG_TO_XEFG_DIRECT_OUTPUT"))
 				Plugin::options.directOutput = setting[0] == '0' ? 0 : setting[0] == '1' ? 1 : 2;
 			if (given("DLSSG_TO_XEFG_PROFILE"))
@@ -664,13 +662,10 @@ namespace
 		api->ItemTooltip("Reset just the lossy preset to full quality and switch it off.");
 
 		// What this device or mode has no use for isn't shown (Plugin::Offers). The preset sets them too, but they stay idle.
-		// now: what it comes to at this frame rate, where that is less, and rate the real frames a second
-		const auto every = [](const char* label, int32_t& option, const char* tooltip, int32_t now = 0, int32_t rate = 0)
+		const auto every = [](const char* label, int32_t& option, const char* tooltip)
 			{
 				int32_t value = option;
-				const std::string shown = value <= 1 ? "off" : now > 0 && now < value ?
-					std::format("1 of every %d (now {} at {} fps)", now, rate) : "1 of every %d";
-				if (api->SliderInt(label, &value, 1, 6, shown.c_str()))
+				if (api->SliderInt(label, &value, 1, 6, value <= 1 ? "off" : "1 of every %d"))
 				{
 					option = std::clamp(value, 1, 6);
 					SaveLossy();
@@ -682,9 +677,7 @@ namespace
 		{
 			every("Reuse U-Net deep layers", lossy.deep,
 				"Runs U-Net layers 2-6 once every N evaluations per frame position, the saved output in between.\n"
-				"With the Stock variant only at 2X.\n"
-				"At low base frame rates it runs in full more often, to flicker less at edges: the slider says how often.",
-				Plugin::deepReuseNow, Plugin::deepReuseRate);
+				"With the Stock variant only at 2X.");
 
 			every("Reuse coarse flow net", lossy.coarse,
 				"The coarse flow net runs in full on 1 of every N real frames (its head every time).");

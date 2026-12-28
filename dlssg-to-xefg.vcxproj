@@ -91,7 +91,6 @@
     <ClInclude Include="src\NGX.h" />
     <ClInclude Include="src\optiscaler_plugin.h" />
     <ClInclude Include="src\Plugin.h" />
-    <ClInclude Include="src\ReuseAge.h" />
     <ClInclude Include="src\Timing.h" />
     <ClInclude Include="src\Util.h" />
     <ClInclude Include="src\VtableHooks.h" />

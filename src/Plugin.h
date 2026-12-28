@@ -79,9 +79,6 @@ namespace Plugin
 		// the last full run, the reused parts come down a step toward running every time (0: off). Ini key
 		// ReuseTurnStep
 		std::atomic<float> reuseMotion = 0.01f;
-		// What the U-Net's deep layers keep gets no older than this, in ms, or than one real frame where that is longer: at low frame
-		// rates they run in full more often than deepReuse says (ReuseAge.h). 0: no limit. Not saved, DLSSG_TO_XEFG_REUSE_AGE
-		std::atomic<int32_t> reuseAge = 35;
 		// XeFG writes the generated frame straight into the game's output: 0 off, 1 at 2X, 2 at 2X and a pair's first
 		// generated frame at 3X and up
 		std::atomic<int32_t> directOutput = 2;
@@ -182,8 +179,6 @@ namespace Plugin
 	inline std::atomic<Xmx> dotProducts = Xmx::Unknown;
 	// and for the CUDA kernels of NVIDIA GPUs with tensor cores (NvCuda)
 	inline std::atomic<Xmx> cuda = Xmx::Unknown;
-	// The N that the U-Net's deep layers are reused by with Options::reuseAge, and the real frames a second it goes by. 0: not known
-	inline std::atomic<int32_t> deepReuseNow = 0, deepReuseRate = 0;
 	// Depth and motion vectors of the last real frame are ones Options::halfInputs applies to
 	inline std::atomic_bool halfInputsUsable = false;
 	// The game gave a HUDless color with its last real frame
