@@ -85,7 +85,7 @@ struct Mock {
 auto api=&mock;
 int self=0;
 namespace XeFGModel16 {bool Available(){return false;}}
-namespace Timing {struct M{bool running=false;}; M state; M MeasureState(){return state;}}
+namespace Timing {int resets=0;void ResetWindow(){++resets;} struct M{bool running=false;}; M state; M MeasureState(){return state;}}
 namespace NetworkPort {unsigned resets=0; void ResetReuse(){resets++;}}
 namespace Log {void Info(const char*,const char*){}}
 void SetReuseMotion(float x){Plugin::options.reuseMotion=x;}
@@ -128,18 +128,25 @@ int main(){
     assert(shows("Cleaner UI")&&shows("Sharper motion")&&shows("Lossy options")&&!shows("Maximum savings"));
     assert(std::ranges::find(mock.labels,"Sharper motion")<std::ranges::find(mock.labels,"Lossy options"));
     assert(!shows("ACO") && o.acoEnabled);
+    // Even an old saved ON setting must neither enable nor expose ACO on RADV.
     offers.acoRdna2=true;
+    mock.saved["AdvancedACO"]=true;
+    startup();draw("ACO");
+    assert(!shows("ACO")&&!o.UseDedicatedAco()&&Timing::resets==0&&mock.saved.at("AdvancedACO"));
+    quality(true);
+    offers.acoRdna2=false;o.acoDxAvailable=true;
+    draw();assert(shows("ACO")&&o.UseDedicatedAco());
     acoStatus=3;acoUNet=3;
-    draw("ACO");assert(shows("ACO")&&!o.acoEnabled&&!acoStatus&&!acoUNet);quality(true);
+    draw("ACO");assert(Timing::resets==1&&shows("ACO")&&!o.acoEnabled&&!acoStatus&&!acoUNet);quality(true);
     assert(std::ranges::find(mock.labels,"ACO")<std::ranges::find(mock.labels,"Lossy options"));
     draw("Quality tweaks");draw("ACO");assert(!o.acoEnabled);
     draw("Quality tweaks");assert(!o.acoEnabled);quality(true);
     o.acoEnabled=true;startup();assert(!o.acoEnabled);
-    offers.acoRdna2=false;o.acoDxAvailable=true;o.acoDxStatus=1;
-    draw("ACO");assert(shows("ACO")&&o.acoEnabled&&!o.acoDxStatus);
+    o.acoDxStatus=1;
+    draw("ACO");assert(Timing::resets==2&&shows("ACO")&&o.acoEnabled&&!o.acoDxStatus);
     Timing::state.running=true;draw("ACO");assert(o.acoEnabled);Timing::state.running=false;
-    o.acoDxAvailable=false;draw();assert(!shows("ACO"));
-    std::cout<<"PASS ACO on/off, persistence, quality group and both backends."<<std::endl;
+    o.acoDxAvailable=false;draw();assert(!shows("ACO")&&!o.UseDedicatedAco());
+    std::cout<<"PASS ACO native DX12 only, RADV ignores saved ON, Windows toggle and persistence."<<std::endl;
     draw("Cleaner UI");assert(!o.cleanUi&&o.sharpBlend);
     draw("Quality tweaks");assert(!o.sharpBlend&&!o.cleanUi);
     draw("Quality tweaks");assert(!o.cleanUi&&o.sharpBlend);

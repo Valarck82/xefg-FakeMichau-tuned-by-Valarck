@@ -690,6 +690,15 @@ bool WaveMatrix::HookPipelines(ID3D12Device* device)
 	return hooked;
 }
 
+bool WaveMatrix::GroupedPasses(uint32_t ids)
+{
+	const uint32_t id = ids & 0xFFFF;
+	const bool rdna3 = (id >= 0x7440 && id <= 0x749F) || id == 0x73F0 || id == 0x15BF || id == 0x15C8 ||
+		id == 0x1900 || id == 0x1901 || id == 0x150E || id == 0x1586 || id == 0x1114 || id == 0x1902;
+	const bool rdna4 = (id >= 0x7550 && id <= 0x755F) || (id >= 0x7590 && id <= 0x759F);
+	return (ids >> 16) == RealVendor::Amd && (Rdna2(id) || rdna3 || rdna4);
+}
+
 WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)
 {
 	static const Support support = [device]

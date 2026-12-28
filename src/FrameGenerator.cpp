@@ -293,20 +293,19 @@ static bool Ensure(ID3D12Device* device, ComPtr<ID3D12Resource>& texture, const 
 	return texture != nullptr;
 }
 
-// The UNORM twin of an 8-bit sRGB format. XeFG reads its inputs through views of their own format: an sRGB copy would
-// give it linear values, which it writes to its UNORM outputs as they are, darkening the generated frames
+// The format of a color's or motion vectors' copy. XeFG and Cleaner UI read the copies through views of their own format:
+// - an sRGB one would give XeFG linear values, which it writes to its UNORM outputs as they are, darkening the generated
+//   frames;
+// - a view of a typeless one is invalid, for which Windows removes the device (887A0001).
 static DXGI_FORMAT StoredFormat(DXGI_FORMAT format)
 {
 	switch (format)
 	{
-	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-		return DXGI_FORMAT_R8G8B8A8_UNORM;
-	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-		return DXGI_FORMAT_B8G8R8A8_UNORM;
+	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
 	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
 		return DXGI_FORMAT_B8G8R8X8_UNORM;
 	default:
-		return format;
+		return TypedFormat(format);
 	}
 }
 
@@ -690,6 +689,18 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	const auto size = scaled ? vectorSize : data.backBuffer.size;
 	const DXGI_FORMAT depthFormat = DepthViewFormat(depth->GetDesc().Format);
 	const DXGI_FORMAT vectorFormat = VectorViewFormat(mvecs->GetDesc().Format);
+
+	if (!halfPass.pipeline && !scaled && WaveMatrix::GroupedPasses(RealVendor::PciIds(device.Get())))
+	{
+		// Build 31: all threads share the farthest depths of the neighbouring blocks.
+		// If the driver rejects the new kernel, retry the existing one before giving up.
+		const HRESULT hr = CreatePass(halfPass, { HalfInputsGrouped, sizeof(HalfInputsGrouped) }, 4);
+		if (FAILED(hr))
+		{
+			Log::Warn("Grouped inputs failed ({:X}), retrying the original pass", (uint32_t)hr);
+			halfPass = Pass{ halfPass.sets };
+		}
+	}
 
 	if (!halfPass.pipeline)
 	{
@@ -1737,7 +1748,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		// Its own format may be a typeless one, which the kernels can't read
 		auto desc = bare->GetDesc();
 		desc.Flags &= CopyFlags;
-		desc.Format = StoredFormat(TypedFormat(desc.Format));
+		desc.Format = StoredFormat(desc.Format);
 		if ((frame.bareValid = Ensure(device.Get(), frame.bare, desc)))
 			copies.Add(frame.bare.Get(), XeFGInputState, bare, InputState);
 	}

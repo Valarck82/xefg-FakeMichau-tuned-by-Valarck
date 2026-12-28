@@ -83,6 +83,11 @@
 #define VERT (POOL || UP)
 #define STAGE (IN_TEX || UP)
 #define USE_LDS (KSPLIT > 1 || LINALG || POOL)
+// BY_BLOCK: the K loop goes over the channel blocks with the 9 taps unrolled (the same sums in another order), so an
+// offset is a few constants added to the unit's first one. A loop over single steps divides for each. Neither was timed on
+// Windows, see unet_configs in build.py for what was looked at. KSPLIT needs the steps, the layers on XeFG's textures
+// gained nothing and RDNA3 stays as it was measured
+#define BY_BLOCK (!LINALG && KSPLIT == 1 && !STAGE && !OUT_TEX && !RDNA3 && TAPS % BATCH == 0)
 
 #define RS_BASE "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t1), SRV(t2), SRV(t3), UAV(u0)"
 #if IN_TEX || SKIP_TEX
@@ -236,13 +241,26 @@ uint4 Input(uint cb, int x, int y)
 #else
 #define K_DX(s_) (((s_) / CB) % KS)
 #define K_DY(s_) (((s_) / CB) / KS)
-#define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 256)
+#endif
+#if BY_BLOCK
+// Of tap s_ of channel block `block`, from the unit's first offsets
+#define W_OFF(s_, n) (wtBase + block * 256 + ((n) * TAPS + (s_)) * (CB * 256))
+#define A_OFF(s_, m) (inBase + block * plane + ((s_) / KS) * pitch + ((s_) % KS) * 16 + TILE_OFF(m))
+#if VERT
+#define TILE_OFF(m) ((m) * pitch)
+#else
+#define TILE_OFF(m) ((m) * 256)
+#endif
+#else
+#if LINALG != 2
+#define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 256 + lo)
 #endif
 // Input byte offset of K step s_ for tile m (the pixel tile's first pixel, tap shift applied; the halo makes
 // conv position x read buffer column x + dx)
-#define A_OFF(s_, m) InOffset((s_) % CB, TILE_X(m) + K_DX(s_), TILE_Y(m) + K_DY(s_))
+#define A_OFF(s_, m) (InOffset((s_) % CB, TILE_X(m) + K_DX(s_), TILE_Y(m) + K_DY(s_)) + loX)
 // The same from the staged pixels: word offset of the tile's first pixel
-#define S_OFF(s_, m) (wave * SWORDS + ((((s_) % CB) * SROWS + (m) + K_DY(s_)) * SCOLS + K_DX(s_)) * 4)
+#define S_OFF(s_, m) (wave * SWORDS + ((((s_) % CB) * SROWS + (m) + K_DY(s_)) * SCOLS + K_DX(s_)) * 4 + loS)
+#endif
 // The LinAlg kernels' B matrix x of a unit: 16 / XSPLIT pixels of pixel tile x / XSPLIT
 #define XA_OFF(s_, x) (A_OFF(s_, (x) / XSPLIT) + ((x) % XSPLIT) * 128)
 #define XS_OFF(s_, x) (S_OFF(s_, (x) / XSPLIT) + ((x) % XSPLIT) * 32)
@@ -263,23 +281,23 @@ uint4 Input(uint cb, int x, int y)
 #else
 #if RDNA3
 #if STAGE
-#define LOADX(s_, m_) uint4(Stage[S_OFF(s_, m_) + loS], Stage[S_OFF(s_, m_) + loS + 1], Stage[S_OFF(s_, m_) + loS + 2], \
-	Stage[S_OFF(s_, m_) + loS + 3])
+#define LOADX(s_, m_) uint4(Stage[S_OFF(s_, m_)], Stage[S_OFF(s_, m_) + 1], Stage[S_OFF(s_, m_) + 2], \
+	Stage[S_OFF(s_, m_) + 3])
 #else
-#define LOADX(s_, m_) In.Load4(A_OFF(s_, m_) + loX)
+#define LOADX(s_, m_) In.Load4(A_OFF(s_, m_))
 #endif
 #define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
-	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load4(W_OFF(STEP(s_, u_), n_) + lo); \
+	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load4(W_OFF(STEP(s_, u_), n_)); \
 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = LOADX(STEP(s_, u_), m_); }
 #define DECL(name) uint4 name##W[BATCH][NT]; uint4 name##X[BATCH][MT];
 #else
 #if STAGE
-#define LOADX(s_, m_) uint2(Stage[S_OFF(s_, m_) + loS], Stage[S_OFF(s_, m_) + loS + 1])
+#define LOADX(s_, m_) uint2(Stage[S_OFF(s_, m_)], Stage[S_OFF(s_, m_) + 1])
 #else
-#define LOADX(s_, m_) In.Load2(A_OFF(s_, m_) + loX)
+#define LOADX(s_, m_) In.Load2(A_OFF(s_, m_))
 #endif
 #define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
-	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(W_OFF(STEP(s_, u_), n_) + lo); \
+	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(W_OFF(STEP(s_, u_), n_)); \
 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = LOADX(STEP(s_, u_), m_); }
 #define DECL(name) uint2 name##W[BATCH][NT]; uint2 name##X[BATCH][MT];
 #endif
@@ -302,7 +320,9 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 	const uint unitAll = gid.x * (WAVES / KSPLIT) + slot;
 	const uint unit = min(unitAll, unitsX * rows - 1);
 	const uint ux = unit % unitsX, row = unit / unitsX;
-#if RDNA3
+#if LINALG
+	const uint lo = 0, loX = 0, loS = 0;
+#elif RDNA3
 	const uint lo = (lane % 16) * 16, loX = lo, loS = (lane % 16) * 4;
 #else
 	const uint lo = (lane % 16) * 16 + (lane / 16) * 8, loX = lo, loS = (lane % 16) * 4 + (lane / 16) * 2;
@@ -336,6 +356,33 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 
 	const uint k0 = part * KPART, k1 = k0 + KPART;
 	DECL(b0) DECL(b1)
+#if BY_BLOCK
+	const uint plane = inHB * inWP * 16, pitch = inWP * 16;
+	const uint wtBase = ng * NT * KSTEPS * 256 + lo, inBase = TILE_Y(0) * pitch + TILE_X(0) * 16 + loX;
+	// Always CB, inWP is 34 or more (EnsureTensor in NetworkPort.cpp). AMD's D3D12 compiler unrolls a loop whose trip count
+	// it sees and moves the loads down to their multiplies: load, wait, multiply. It keeps this one, and the next batch's
+	// loads in front of the multiplies. One block stays unrolled: hidden, BATCH 3 takes registers four waves had in 5 of
+	// the 7 kernels with one, and with BATCH 1 only 3 of the 7 have a shorter modelled path
+	const uint blocks = CB > 1 ? min(CB, inWP) : 1;
+	uint block = 0;
+	LOAD(b0, 0)
+	[loop] for (uint next = 1; next <= blocks; next++)
+	{
+		[unroll] for (uint t = 0; t + 2 * BATCH <= TAPS; t += 2 * BATCH)
+		{
+			LOAD(b1, t + BATCH)
+			MMA(b0)
+			LOAD(b0, t + 2 * BATCH)
+			MMA(b1)
+		}
+		// The block's last batch, after the loads of the next one's first
+		block = min(next, blocks - 1);
+		LOAD(b1, 0)
+		MMA(b0)
+		b0W = b1W;
+		b0X = b1X;
+	}
+#else
 	LOAD(b0, k0)
 	uint s = k0;
 	[loop] for (; s + 2 * BATCH <= k1; s += 2 * BATCH)
@@ -349,6 +396,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 	{
 		MMA(b0)
 	}
+#endif
 
 #if USE_LDS
 	// All tiles to LDS, column major (word pixel * 16 + channel)

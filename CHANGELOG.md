@@ -3,6 +3,20 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 31+vlck v21 (build 110)
+
+- **Cleaner UI** keeps Valarck's implementation. When a game sends a temporary mismatch through NVNGX,
+  the plugin checks the HUDless image again sooner. It clears old validation data after scene changes or grid resizes.
+  The moving eye icon in Control Resonant at 30 FPS and 6× remains unverified.
+- **Advanced → ACO** is now exclusive to supported RDNA 2 GPUs on native Windows DX12.
+  With Quality tweaks and DP4a enabled, the plugin times the coarse and refinement flow passes and chooses
+  between compatible ACO and DXIL kernels during play. You can toggle ACO and save your preference.
+- **Linux and Proton** ignore the saved ACO switch. RADV keeps its own shader compiler settings.
+- Selected changes from [FakeMichau's Build 31](https://github.com/FakeMichau/dlssg-to-xefg/commit/39dcd733fa6069ce0122d3a7638ce6b3fb0736e8)
+  optimize network convolutions on RDNA 4 and motion processing on supported RDNA 2, 3 and 4 GPUs.
+  They also correct the formats of DX12 texture copies and release unused upsampling buffers after sustained inactivity.
+- The **GPU timer** shows three decimal places and clears previous samples when you switch ACO or calibration finishes.
+
 ## Build 30+vlck v20.1 (build 105)
 
 - **Cleaner UI** checks the game's HUDless image again sooner after a temporary mismatch through NVNGX.

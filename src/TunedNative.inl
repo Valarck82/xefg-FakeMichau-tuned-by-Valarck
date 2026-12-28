@@ -191,6 +191,13 @@ std::vector<Blob> NativeVersions(const Job& job)
 			ComPtr<ID3D12DXVKInteropDevice> vkd3d; // which has a compiler of its own
 			const bool other = FAILED(job.device->QueryInterface(IID_PPV_ARGS(&vkd3d))) && !WaveMatrix::HasAmdExtension(job.device.Get());
 			versions.insert(other ? versions.begin() : versions.end(), direct->blob);
+			// Same descriptors and dispatch as the original. Keep both retries if creation fails.
+			if (WaveMatrix::GroupedPasses(RealVendor::PciIds(job.device.Get())))
+			{
+				const auto& grouped = kernel == &NativeMotionMap ? NativeMotionMapGrouped :
+					kernel == &NativeMotionMapNormal ? NativeMotionMapNormalGrouped : NativeMotionMapColumnsGrouped;
+				versions.insert(versions.begin(), grouped.blob);
+			}
 		}
 	return versions;
 }

@@ -24,7 +24,7 @@ namespace
 
 	std::mutex mutex;
 	std::atomic<ULONGLONG> tabDrawnAt = 0, watchedUntil = 0;
-	uint64_t currentFrame = 0;
+	uint64_t currentFrame = 0, firstFrame = 0;
 
 	// The real frame whose evaluations are coming in
 	uint64_t openFrame = 0;
@@ -39,6 +39,7 @@ namespace
 	};
 
 	std::deque<Real> window;
+	bool logRadvWindow = true;
 
 	Timing::Times Average()
 	{
@@ -100,16 +101,39 @@ uint64_t Timing::CurrentFrame()
 	return currentFrame;
 }
 
+void Timing::ResetWindow()
+{
+	std::scoped_lock lock(mutex);
+	window.clear();
+	logRadvWindow = true;
+	firstFrame = currentFrame + 1;
+	openMs = 0.0f;
+	openEvaluations = 0;
+}
+
 void Timing::Add(uint64_t frame, float ms)
 {
 	std::scoped_lock lock(mutex);
 	measure.Add(frame, ms);
+	if (frame < firstFrame)
+		return;
 	if (openEvaluations && frame != openFrame)
 	{
 		// All evaluations of the open real frame are in
 		window.push_back({ openMs, openEvaluations });
 		if (window.size() > Window)
 			window.pop_front();
+		// A single tab average after a switch or choice, even for small differences.
+		// This reuses the menu's samples and adds no timestamp queries.
+		if (logRadvWindow && window.size() == Window && Plugin::offers.acoRdna2 && !measure.running &&
+			!Plugin::options.profile && std::all_of(window.begin(), window.end(),
+				[](const Real& r) { return r.evaluations == window.back().evaluations; }))
+		{
+			logRadvWindow = false;
+			const auto t = Average();
+			Log::Info("RADV timing: {}x, {} real frames, {:.4f} ms per real frame, {:.4f} ms per fake frame",
+				t.generated + 1, Window, t.perReal, t.perGenerated);
+		}
 		LogChange();
 		openMs = 0.0f;
 		openEvaluations = 0;
@@ -180,19 +204,25 @@ bool GpuTimer::Create(ID3D12Device* device)
 
 void GpuTimer::Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list)
 {
-	if (failed || !Timing::Wanted())
-		return;
+	Sample previous;
+	if (!failed && Timing::Wanted() && BeginInterval(device, list, Timing::CurrentFrame(), previous) && previous.ms > 0.0f)
+		Timing::Add(previous.tag, previous.ms);
+}
 
-	if (!heap && !Create(device))
+bool GpuTimer::BeginInterval(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint64_t tag, Sample& previous)
+{
+	previous = {};
+	if (failed || (!heap && !Create(device)))
 	{
 		failed = true;
-		return;
+		return false;
 	}
 
 	// The slot's last use is Slots evaluations old
 	if (auto& slot = slots[next]; slot.pending)
 	{
 		slot.pending = false;
+		previous.tag = slot.frame;
 		const D3D12_RANGE range{ next * 2 * sizeof(uint64_t), (next + 1) * 2 * sizeof(uint64_t) };
 		uint64_t* ticks = nullptr;
 		if (SUCCEEDED(readback->Map(0, &range, reinterpret_cast<void**>(&ticks))))
@@ -203,14 +233,16 @@ void GpuTimer::Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list)
 
 			// A list that was never executed leaves what was there before
 			const float ms = float(double(end - begin) * 1000.0 / double(frequency));
-			if (begin && end > begin && ms < 1000.0f)
-				Timing::Add(slot.frame, ms);
+			if (begin && begin != slot.lastBegin && end > begin && ms < 1000.0f)
+				previous.ms = ms;
+			slot.lastBegin = begin;
 		}
 	}
 
 	list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, next * 2);
-	slots[next].frame = Timing::CurrentFrame();
+	slots[next].frame = tag;
 	open = true;
+	return true;
 }
 
 void GpuTimer::End(ID3D12GraphicsCommandList* list)

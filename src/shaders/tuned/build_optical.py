@@ -68,7 +68,7 @@ write("TunedSharpQuads", [("SharpComposition", ()), ("SharpColumns", ("COLUMNS",
                           ("SharpHudless", ("HUDLESS",)), ("SharpColumnsHudless", ("COLUMNS", "HUDLESS")),
                           ("SharpFullHudless", ("FULL", "HUDLESS"))])
 write("TunedMotionMap", [("Rdna2MotionMap", ()), ("Rdna2MotionMapColumns", ("COLUMNS",)),
-                         ("MotionMapOthers", ("OTHERS",))])
+                         ("MotionMapOthers", ("OTHERS",)), ("MotionMapGrouped", ("OTHERS", "GROUPED"))])
 write("TunedSplat", [("Rdna2Splat", ())])
 write("TunedWarp", [("Rdna2Warp", ("OPTICAL",)), ("Rdna2WarpMotion", ()), ("WarpOthers", ("OTHERS",))])
 write("TunedWarpMap", [("Rdna2WarpMap", ()), ("Rdna2WarpMapHdr", ("HDR",))])

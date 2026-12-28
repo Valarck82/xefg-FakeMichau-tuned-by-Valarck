@@ -17,9 +17,7 @@
 #ifndef UNROLL_K
 #define UNROLL_K 0
 #endif
-#if UNROLL_K
 #extension GL_EXT_control_flow_attributes : require
-#endif
 
 #ifndef POOL
 #define POOL 0
@@ -69,6 +67,10 @@
 #error POOL_REGS needs the RDNA4 layout
 #endif
 #define USE_LDS (POOL && LANES == 32 && !POOL_REGS)
+// BY_BLOCK: the K loop goes over the channel blocks with the 9 taps unrolled (the same sums in another order), so an
+// offset is a few constants added to the unit's first one. For the layers it measured no slower on with RADV, 4 to 7:
+// the pooled ones and those with 16 output channels lost up to 11%. RDNA3 stays as it was measured
+#define BY_BLOCK (CIN > 16 && COUT > 16 && !VERT && !RDNA3 && TAPS % BATCH == 0)
 
 layout(local_size_x = LANES * WAVES) in;
 
@@ -171,10 +173,16 @@ uvec4 Input(uint cb, int x, int y)
 #endif
 
 // Operand word offsets of K step s_: weight tile of oc tile n; activation tile of pixel tile m (its first pixel with the
-// tap's shift: the halo makes conv position x read buffer column x + dx), in the tensor or among the staged pixels
+// tap's shift: the halo makes conv position x read buffer column x + dx), in the tensor or among the staged pixels.
+// BY_BLOCK: of tap s_ of channel block `block`, from the unit's first offsets
+#if BY_BLOCK
+#define W_OFF(s_, n) (wtBase + block * 64 + ((n) * TAPS + (s_)) * (CB * 64))
+#define A_OFF(s_, m) (inBase + block * plane + ((s_) / KS) * pitch + ((s_) % KS + (m) * 16) * 4)
+#else
 #define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 64)
 #define A_OFF(s_, m) InOffset((s_) % CB, TILE_X(m) + ((s_) / CB) % KS, TILE_Y(m) + ((s_) / CB) / KS)
 #define S_OFF(s_, m) (wave * SWORDS + ((((s_) % CB) * SROWS + (m) + ((s_) / CB) / KS) * SCOLS + ((s_) / CB) % KS) * 4)
+#endif
 
 #define STEP(s_, u_) min((s_) + (u_), uint(KSTEPS - 1))
 // Matrices of a batch p: weights p<u>W<n>, activations p<u>X<m>; accumulators c<m><n>
@@ -339,6 +347,34 @@ void main()
 
 	// Batches of BATCH steps, double buffered: the next batch's loads go out before this one's multiplies
 	DECL(b0) DECL(b1)
+#if BY_BLOCK
+	const uint plane = inHB * inWP * 4, pitch = inWP * 4;
+	const uint wtBase = ng * NT * KSTEPS * 64, inBase = TILE_Y(0) * pitch + TILE_X(0) * 4;
+	uint block = 0;
+	LOAD(b0, 0)
+#if UNROLL_K
+	[[unroll]]
+#endif
+	for (uint next = 1; next <= CB; next++)
+	{
+		[[unroll]]
+		for (uint t = 0; t + 2 * BATCH <= TAPS; t += 2 * BATCH)
+		{
+			LOAD(b1, t + BATCH)
+			MMA(b0)
+			LOAD(b0, t + 2 * BATCH)
+			MMA(b1)
+		}
+		// The block's last batch, after the loads of the next one's first
+		block = min(next, uint(CB - 1));
+		LOAD(b1, 0)
+		MMA(b0)
+#define MOVE_W(z, u, n) b0##u##W##n = b1##u##W##n;
+#define MOVE_X(z, u, m) b0##u##X##m = b1##u##X##m;
+#define MOVE_U(z, y, u) ALL_N(MOVE_W, 0, u) ALL_M(MOVE_X, 0, u)
+		ALL_U(MOVE_U, 0, 0)
+	}
+#else
 	LOAD(b0, 0)
 #if UNROLL_K
 	[[unroll]]
@@ -352,6 +388,7 @@ void main()
 	}
 #if (KSTEPS / BATCH) % 2
 	MMA(b0)
+#endif
 #endif
 
 #if USE_LDS

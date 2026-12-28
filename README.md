@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 and with changes from its builds 27, 28, 29 and 30, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 with selected changes from builds 27 through 31, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -112,11 +112,10 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Quality tweaks** groups Direct output, optimized MFG copies, both warp optimizations, faster networks,
   fewer waits, Sharper motion and Cleaner UI. Each runs where supported. On Intel the two warp optimizations
   stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
-- **ACO** appears beside the active variant when compatible RDNA 2 hardware runs the dedicated kernels.
+- **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
   Use Quality tweaks and DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
   Native Windows DX12 can accelerate six coarse flow and six refinement passes.
-  On Linux, leave vkd3d-proton's Vulkan device enabled for the RADV flow and U-Net paths.
-  This switch leaves RADV's compiler alone. Turn off **ACO** if you encounter issues.
+  Linux and Proton ignore the saved switch and keep the driver's compiler settings.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
 - **Performance tweaks** reduces the resolution of motion vectors and depth where possible.
   Flow networks are shared at 3x and above on compatible models regardless of this setting.
@@ -168,5 +167,5 @@ See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with changes from builds 27, 28, 29 and 30, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 31, by Valarck in
 December 2026.

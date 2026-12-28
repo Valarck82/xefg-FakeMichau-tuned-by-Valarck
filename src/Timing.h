@@ -35,6 +35,7 @@ namespace Timing
 	};
 
 	Times Get();
+	void ResetWindow(); // exclude queued samples after switching implementations
 
 	// Debug's "Measure and save frames" (TunedMeasure.inl)
 	void StartMeasure();
@@ -61,13 +62,17 @@ public:
 	void Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list);
 	void End(ID3D12GraphicsCommandList* list);
 
+	// A separate timer instance can measure a group of passes without adding to the frame total.
+	struct Sample { uint64_t tag = 0; float ms = 0; };
+	bool BeginInterval(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint64_t tag, Sample& previous);
+
 private:
 	// Evaluations between recording one and reading its timestamps, as DeferredDestroy waits
 	static constexpr uint32_t Slots = 32;
 
 	struct Slot
 	{
-		uint64_t frame = 0;
+		uint64_t frame = 0, lastBegin = 0;
 		bool pending = false;
 	};
 

@@ -1,7 +1,16 @@
 #version 460
 #extension GL_EXT_samplerless_texture_functions : require
 #extension GL_EXT_control_flow_attributes : require
+// Build 31: a 16x16 tile and its halo still cover the same cells. GROUPED
+// gives each lane one cell and issues the five depth reads together.
+#ifdef GROUPED
+layout(local_size_x = 16, local_size_y = 16) in;
+#define WIDTH 1
+#else
 layout(local_size_x = 8, local_size_y = 8) in;
+#define WIDTH 2
+#endif
+#define CELLS_PER_THREAD (WIDTH * WIDTH)
 
 // The search XeFG's warp (42068B) does for every pixel, which projected motion vector around it is the nearest one to the camera, done
 // once for each cell of the game's motion vectors. The warp and the composition read the answer (TunedMotionMap.glsl), so the warp doesn't
@@ -53,6 +62,18 @@ shared uint window[Side * Side];
 #define AT(cell) window[(cell).y * Side + (cell).x]
 void fill(ivec2 ssz)
 {
+#ifdef GROUPED
+    const ivec2 first = ivec2(gl_WorkGroupID.xy) * 16 - 2;
+    [[unroll]] for (uint j = 0u; j < 2u; j++)
+    {
+        const uint index = gl_LocalInvocationIndex + j * 256u;
+        if (index < uint(Side * Side))
+        {
+            const ivec2 u = clamp(first + ivec2(index % 18u, index / 18u), ivec2(0), ssz - 1);
+            window[index] = load(ROW * u.y + u.x);
+        }
+    }
+#else
     // Six in a row by each of the first 54 threads
     const int thread = int(gl_LocalInvocationIndex);
     if (thread >= 54) return;
@@ -69,16 +90,17 @@ void fill(ivec2 ssz)
         r[j] = load(ROW * u.y + u.x);
     }
     [[unroll]] for (int j = 0; j < 6; j++) AT(own + ivec2(j, 0)) = r[j];
+#endif
 }
 #endif
 void main()
 {
 #ifdef DIRECT
     const ivec2 msz = ivec2(floatBitsToUint(C[3]).xy), ssz = ivec2(floatBitsToUint(C[4]).xy), smx = ssz - 1, org = ivec2(floatBitsToUint(C[8]).zw);
-    const ivec2 c0 = ivec2(gl_GlobalInvocationID.xy) * 2, w0 = c0 - 2;
+    const ivec2 c0 = ivec2(gl_GlobalInvocationID.xy) * WIDTH, w0 = c0 - 2;
 #else
     const ivec2 msz = ivec2(floatBitsToUint(C[3]).xy), ssz = ivec2(floatBitsToUint(C[4]).xy), org = ivec2(floatBitsToUint(C[8]).zw);
-    const ivec2 c0 = ivec2(gl_GlobalInvocationID.xy) * 2, w0 = c0 - 2, own = ivec2(gl_LocalInvocationID.xy) * 2; // own: w0 in the window
+    const ivec2 c0 = ivec2(gl_GlobalInvocationID.xy) * WIDTH, w0 = c0 - 2, own = ivec2(gl_LocalInvocationID.xy) * WIDTH; // own: w0 in the window
     if (!FULL)
     {
         fill(ssz);
@@ -86,7 +108,30 @@ void main()
     }
 #endif
     if (any(greaterThanEqual(c0, msz + 2))) return;
-    uint best[4];
+    uint best[CELLS_PER_THREAD];
+#ifdef GROUPED
+    best[0] = 4u;
+    if (!FULL)
+    {
+        const ivec2 centre = w0 + 1;
+        const uint c = AT(own + 1);
+        const uvec4 around = uvec4(AT(own), AT(own + ivec2(2, 0)), AT(own + ivec2(0, 2)), AT(own + 2));
+        uint r[5] = uint[](around.x, around.y, around.z, around.w, c);
+        [[branch]] if (c == 0u || any(equal(around, uvec4(0))))
+        {
+            float z[5];
+            [[unroll]] for (uint k = 0u; k < 5u; k++)
+            {
+                const ivec2 t = w0 + (ivec2(0x188 >> (2u * k), 0x1A0 >> (2u * k)) & 3);
+                z[k] = texelFetch(depth, org + (k == 4u ? centre : clamp(t, ivec2(0), msz - 1)), 0).x;
+            }
+            [[unroll]] for (int k = 0; k < 5; k++) r[k] = r[k] == 0u ? hole(z[k]) : r[k] & 0x7FFFFFFFu;
+        }
+        else
+            [[unroll]] for (int k = 0; k < 5; k++) r[k] &= 0x7FFFFFFFu;
+        best[0] = nearest(KEY(r[4], 4u), KEY(r[0], 0u), KEY(r[1], 1u), KEY(r[2], 2u), KEY(r[3], 3u));
+    }
+#else
 #ifdef OTHERS
     if (FULL) best = uint[](4u, 4u, 4u, 4u);
     else
@@ -127,9 +172,10 @@ void main()
             best[i] = k == 0u ? v : max(best[i], v);
         }
     }
+#endif
     const vec2 cs = 1.0 / vec2(msz), flow = 2.0 * C[2].zw * C[6].zw;
-    ivec2 n[4]; uint wx[4], wy[4];
-    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    ivec2 n[CELLS_PER_THREAD]; uint wx[CELLS_PER_THREAD], wy[CELLS_PER_THREAD];
+    [[unroll]] for (uint i = 0u; i < CELLS_PER_THREAD; i++)
     {
         const int k = int(best[i] & 7u) * 2;
         n[i] = clamp(c0 + ivec2(i & 1u, i >> 1u) - 2 + ivec2(bitfieldExtract(0x188u, k, 2), bitfieldExtract(0x1A0u, k, 2)), ivec2(0), msz - 1);
@@ -142,8 +188,8 @@ void main()
         else wx[i] = AT(n[i] - w0 + own);
 #endif
     }
-    uint code[4], both[4];
-    [[unroll]] for (uint i = 0u; i < 4u; i++)
+    uint code[CELLS_PER_THREAD], both[CELLS_PER_THREAD];
+    [[unroll]] for (uint i = 0u; i < CELLS_PER_THREAD; i++)
     {
         const ivec2 cell = c0 + ivec2(i & 1u, i >> 1u);
         both[i] = bitfieldInsert(wx[i], wy[i], 16, 16);
@@ -155,9 +201,13 @@ void main()
         code[i] = wx[i] == 0u ? HOLE : max(e.x, e.y) <= 0.898 + spare ? both[i] : BORDER;
         imageStore(map0, cell, uvec4(code[i]));
     }
+#ifdef GROUPED
+    [[branch]] if (int(code[0]) < int(HOLE)) return;
+#else
     [[branch]] if (max(max(int(code[0]), int(code[1])), max(int(code[2]), int(code[3]))) < int(HOLE)) return;
-    vec2 game[4];
-    [[unroll]] for (uint i = 0u; i < 4u; i++) game[i] = C[5].xy * texelFetch(motion, ivec2(floatBitsToUint(C[8]).xy) + n[i], 0).xy;
-    [[unroll]] for (uint i = 0u; i < 4u; i++)
+#endif
+    vec2 game[CELLS_PER_THREAD];
+    [[unroll]] for (uint i = 0u; i < CELLS_PER_THREAD; i++) game[i] = C[5].xy * texelFetch(motion, ivec2(floatBitsToUint(C[8]).xy) + n[i], 0).xy;
+    [[unroll]] for (uint i = 0u; i < CELLS_PER_THREAD; i++)
         imageStore(map1, c0 + ivec2(i & 1u, i >> 1u), uvec4(code[i] == HOLE ? floatBitsToUint(game[i]) : uvec2(both[i], best[i] & 7u), 0u, 0u));
 }

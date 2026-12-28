@@ -99,10 +99,18 @@ bool CreateMapWarp(PipelineState& pso)
 	info.pPushConstantRanges = &words;
 	if (vk.vkCreatePipelineLayout(handle, &info, nullptr, &pso.mapLayout) != VK_SUCCESS)
 		return false;
-	const bool maps = !pso.normal && !pso.full ? CreateVariant(pso, pso.mapLayout, Rdna2MotionMap, pso.motionMap) &&
-			CreateVariant(pso, pso.mapLayout, Rdna2MotionMapColumns, pso.columnMap)
-		: CreateVariant(pso, pso.mapLayout, MotionMapOthers, pso.motionMap, { pso.normal, pso.full, 0 }) &&
-			CreateVariant(pso, pso.mapLayout, MotionMapOthers, pso.columnMap, { pso.normal, pso.full, 1 });
+	const auto& gpu = pso.device->properties;
+	const bool grouped = !pso.full && WaveMatrix::GroupedPasses((gpu.vendorID << 16) | (gpu.deviceID & 0xFFFF));
+	const auto makeMap = [&](VkPipeline& pipeline, uint32_t columns)
+	{
+		if (grouped && CreateVariant(pso, pso.mapLayout, MotionMapGrouped, pipeline, { pso.normal, 0, columns }))
+			return true;
+		if (pso.normal || pso.full)
+			return CreateVariant(pso, pso.mapLayout, MotionMapOthers, pipeline, { pso.normal, pso.full, columns });
+		return columns ? CreateVariant(pso, pso.mapLayout, Rdna2MotionMapColumns, pipeline)
+			: CreateVariant(pso, pso.mapLayout, Rdna2MotionMap, pipeline);
+	};
+	const bool maps = makeMap(pso.motionMap, 0) && makeMap(pso.columnMap, 1);
 	return maps &&
 		CreateVariant(pso, pso.mapLayout, Rdna2WarpMapHdr, pso.mapWarpHdr) &&
 		CreateVariant(pso, pso.mapLayout, Rdna2WarpMap, pso.mapWarp);
@@ -312,7 +320,7 @@ bool CommandList::PrepareMap(std::span<const VkWriteDescriptorSet> writes)
 	optical.mapWarp = w[48] == 1 ? pso.mapWarpHdr : pso.mapWarp;
 	optical.mapLayout = pso.mapLayout;
 	optical.mapSet = set;
-	optical.mapX = (width + 15) / 16; // groups of 8 x 8 threads, each 2 x 2 cells
+	optical.mapX = (width + 15) / 16; // 16 x 16 cells per group for both variants
 	optical.mapY = (height + 15) / 16;
 	return true;
 }

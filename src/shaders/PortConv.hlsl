@@ -52,6 +52,10 @@
 #ifndef STRIDE
 #define STRIDE 1
 #endif
+// Batches of a row of taps: the K loop goes over the input channel blocks then and divides no index, which the linear one
+// does per load. Neither loop was timed on Windows, see ags_tap_rows in build.py for what was looked at. RDNA3's kernels
+// keep the linear one
+#define TAP_ROWS (!LINALG && BATCH == KS && KSPLIT == 1 && !RDNA3)
 
 #if LINALG
 #define RS "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t1), SRV(t2), UAV(u0)"
@@ -139,6 +143,17 @@ void MatMulAccI8(uint2 a, uint2 b, inout uint c[8])
 groupshared uint LDS[WAVES * MT * NT * 256];
 #endif
 
+#if TAP_ROWS
+// Operand byte offsets of tap u_ of the loaded row: weight tile of oc tile n, activation tile of pixel tile m
+// (the lane's own offset is in the bases: AMD's compiler adds a scalar and a constant per load then)
+#define W_OFF(u_, n) (wBase[n] + wRow + (u_) * CB * 256)
+#define A_OFF(u_, m) (xBase[m] + xRow + (u_) * 16)
+#define STEP(s_, u_) (u_)
+// Batch dst from tap row ty of input channel block cb
+#define LOAD_ROW(dst, cb, ty) \
+	wRow = ((ty) * KS * CB + (cb)) * 256, xRow = (cb) * xBlock + (ty) * xPitch; \
+	LOAD(dst, 0)
+#else
 // Operand byte offsets of K step s_: weight tile of oc tile n, activation tile of pixel tile m (row-major 16 bytes
 // per row / column either way)
 #if LINALG == 2
@@ -147,12 +162,13 @@ groupshared uint LDS[WAVES * MT * NT * 256];
 #define A_OFF(s_, x) InOffset((s_) % CB, STRIDE * (ux * MT * 16 + (x) * 8) + (((s_) / CB) % 2) * 2, \
 	STRIDE * row + ((s_) / CB) / 2)
 #else
-#define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 256)
-#define A_OFF(s_, m) InOffset((s_) % CB, STRIDE * (ux * MT + (m)) * 16 + ((s_) / CB) % KS + 1 - KS / 2, \
-	STRIDE * row + ((s_) / CB) / KS + 1 - KS / 2)
+#define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 256 + lo)
+#define A_OFF(s_, m) (InOffset((s_) % CB, STRIDE * (ux * MT + (m)) * 16 + ((s_) / CB) % KS + 1 - KS / 2, \
+	STRIDE * row + ((s_) / CB) / KS + 1 - KS / 2) + loX)
 #endif
 
 #define STEP(s_, u_) min((s_) + (u_), k1 - 1)
+#endif
 #if LINALG
 #define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = LA_LOAD_A(Wt, W_OFF(STEP(s_, u_), n_), KBYTES); \
@@ -162,10 +178,10 @@ groupshared uint LDS[WAVES * MT * NT * 256];
 #define DECL(name) MatA name##W[BATCH][NT]; MatB name##X[BATCH][XT];
 #else
 #if RDNA3
-#define LOAD(dst, s_) 	[unroll] for (uint u_ = 0; u_ < BATCH; u_++) { 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load4(W_OFF(STEP(s_, u_), n_) + lo); 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = In.Load4(A_OFF(STEP(s_, u_), m_) + loX); }
+#define LOAD(dst, s_) 	[unroll] for (uint u_ = 0; u_ < BATCH; u_++) { 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load4(W_OFF(STEP(s_, u_), n_)); 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = In.Load4(A_OFF(STEP(s_, u_), m_)); }
 #define DECL(name) uint4 name##W[BATCH][NT]; uint4 name##X[BATCH][MT];
 #else
-#define LOAD(dst, s_) 	[unroll] for (uint u_ = 0; u_ < BATCH; u_++) { 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(W_OFF(STEP(s_, u_), n_) + lo); 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = In.Load2(A_OFF(STEP(s_, u_), m_) + loX); }
+#define LOAD(dst, s_) 	[unroll] for (uint u_ = 0; u_ < BATCH; u_++) { 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(W_OFF(STEP(s_, u_), n_)); 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = In.Load2(A_OFF(STEP(s_, u_), m_)); }
 #define DECL(name) uint2 name##W[BATCH][NT]; uint2 name##X[BATCH][MT];
 #endif
 #define MMA(src) 	[unroll] for (uint u_ = 0; u_ < BATCH; u_++) 	[unroll] for (uint m_ = 0; m_ < MT; m_++) [unroll] for (uint n_ = 0; n_ < NT; n_++) 		MatMulAccI8(src##W[u_][n_], src##X[u_][m_], c[m_][n_].v);
@@ -186,7 +202,9 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 	const uint unitAll = gid.x * (WAVES / KSPLIT) + slot;
 	const uint unit = min(unitAll, unitsX * H - 1);
 	const uint ux = unit % unitsX, row = unit / unitsX;
-#if RDNA3
+#if LINALG
+	const uint lo = 0, loX = 0;
+#elif RDNA3
 	const uint lo = (lane % 16) * 16, loX = (lane % 16) * 16 * STRIDE;
 #else
 	const uint lo = (lane % 16) * 16 + (lane / 16) * 8, loX = (lane % 16) * 16 * STRIDE + (lane / 16) * 8;
@@ -201,10 +219,35 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 		c[m][n].v[r] = 0;
 #endif
 
-	// Double buffered: step s + 1's loads go out before step s's multiplies
-	const uint k0 = part * KPART, k1 = k0 + KPART;
 	// Batches of BATCH steps, double buffered: the next batch's loads go out before this one's multiplies
 	DECL(b0) DECL(b1)
+#if TAP_ROWS
+	const uint xPitch = inWP * 16, xBlock = (inH + 2) * xPitch;
+	uint wBase[NT], xBase[MT], wRow, xRow;
+	[unroll] for (uint bn = 0; bn < NT; bn++)
+		wBase[bn] = (ng * NT + bn) * KSTEPS * 256 + lo;
+	[unroll] for (uint bm = 0; bm < MT; bm++)
+		xBase[bm] = InOffset(0, STRIDE * (ux * MT + bm) * 16 + 1 - KS / 2, STRIDE * row + 1 - KS / 2) + loX;
+	LOAD_ROW(b0, 0, 0)
+	// Always CB, inWP is 34 or more (EnsureTensor in NetworkPort.cpp). AMD's D3D12 compiler unrolls a loop whose trip count
+	// it sees and moves the loads down to their multiplies: load, wait, multiply. It keeps this one, and the next row's
+	// loads in front of the multiplies
+	const uint blocks = min(CB, inWP);
+	[loop] for (uint cb = 0; cb < blocks; cb++)
+	{
+		LOAD_ROW(b1, cb, 1)
+		MMA(b0)
+		LOAD_ROW(b0, cb, 2)
+		MMA(b1)
+		if (cb == blocks - 1)
+			break;
+		LOAD_ROW(b1, cb + 1, 0)
+		MMA(b0)
+		b0W = b1W, b0X = b1X;
+	}
+	MMA(b0)
+#else
+	const uint k0 = part * KPART, k1 = k0 + KPART;
 	LOAD(b0, k0)
 	uint s = k0;
 	[loop] for (; s + 2 * BATCH <= k1; s += 2 * BATCH)
@@ -218,6 +261,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 	{
 		MMA(b0)
 	}
+#endif
 
 #if KSPLIT > 1 || LINALG
 	// All tiles to LDS, column major (word pixel * 16 + channel), then each wave of the unit finishes some of them

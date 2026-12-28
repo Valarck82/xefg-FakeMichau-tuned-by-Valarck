@@ -1,0 +1,96 @@
+// g++ -std=c++20 experiments/aco-win-rdna2/check_trial.cpp -o check_trial
+#include "../../src/aco/Trial.h"
+#include <array>
+#include <cassert>
+#include <cstdio>
+
+using Aco22::Trial;
+
+struct Pending
+{
+    uint64_t tag = 0;
+    float ms = 0;
+};
+
+unsigned Simulate(unsigned count, std::array<float, 3> times, bool missing = false, uint64_t workload = 0)
+{
+    Trial trial;
+    Pending ring[32]{};
+    unsigned issued[3]{};
+    for (unsigned i = 0; i < 160; ++i)
+    {
+        trial.Configure(160, 90, count, workload);
+        uint64_t tag;
+        unsigned v = trial.Next(tag);
+        assert(v < count && tag);
+        auto& prev = ring[i % 32];
+        trial.Read(prev.tag, prev.ms);
+        // Ignore warmup, missing command lists, and a few very expensive frames.
+        float ms = times[v] * (((i + 2) % 17 == 0 || i < count * 4) ? 8.0f : 1.0f);
+        prev = { tag, missing || i % 41 == 0 ? 0.0f : ms };
+        if (i < 29 * count)
+            ++issued[v];
+        if (trial.done)
+        {
+            for (unsigned j = 0; j < count; ++j)
+                assert(issued[j] == 29);
+            assert(trial.Next(tag) == trial.selected && !tag);
+            if (!missing)
+                assert(trial.pairs >= 20);
+            return trial.selected;
+        }
+    }
+    assert(false);
+    return 99;
+}
+
+int main()
+{
+    assert(Simulate(2, {0.7f, 0.9f, 0.0f}) == 0);
+    assert(Simulate(2, {0.9f, 0.7f, 0.0f}) == 1);
+    assert(Simulate(3, {0.5f, 0.8f, 0.6f}) == 0);
+    assert(Simulate(3, {0.8f, 0.5f, 0.6f}) == 1);
+    assert(Simulate(3, {0.7f, 0.8f, 0.5f}) == 2);
+    assert(Simulate(3, {0.99f, 1.0f, 0.99f}) == 1);
+    assert(Simulate(3, {0.4f, 1.0f, 0.5f}, true) == 1);
+    // On RADV the regular path wins a tie or a missing timer. Each net decides independently.
+    assert(Simulate(2, {0.9f, 0.7f}, false, 5) == 1);
+    assert(Simulate(2, {0.7f, 0.9f}, false, 5) == 0);
+    assert(Simulate(3, {1.0f, 0.99f, 0.99f}, false, 5) == 0);
+    assert(Simulate(3, {1.0f, 0.8f, 0.7f}, false, 5) == 2);
+    assert(Simulate(3, {1.0f, 0.7f, 0.8f}, false, 5) == 1);
+    assert(Simulate(3, {1.0f, 0.7f, 0.8f}, true, 5) == 0);
+    Trial mainNet, sideNet;
+    mainNet.Configure(1280, 720, 3, 5);
+    sideNet.Configure(640, 360, 2, 5);
+    uint64_t previous = 0;
+    for (int i = 0; i < 87; ++i)
+    {
+        auto v = mainNet.Next(previous);
+        mainNet.Read(previous, v == 2 ? 0.75f : 1.0f);
+    }
+    assert(mainNet.done && mainNet.selected == 2 && !sideNet.done);
+    mainNet.Configure(1280, 720, 3, 5);
+    assert(mainNet.done && mainNet.selected == 2);
+    mainNet.Configure(1280, 720, 3, 7);
+    mainNet.Read(previous, 0.2f);
+    assert(!mainNet.done && mainNet.selected == 0 && !mainNet.pairs);
+    Trial t;
+    t.Configure(160, 90, 3);
+    uint64_t old = 0;
+    for (unsigned i = 0; i < 87; ++i)
+        t.Next(old);
+    t.Configure(161, 90, 3);
+    t.Read(old, 0.01f);
+    assert(!t.done && t.pairs == 0 && t.selected == 1);
+    for (unsigned i = 0; i < 160; ++i)
+    {
+        uint64_t tag;
+        t.Next(tag);
+        t.Read(0, 0.0f);
+    }
+    assert(t.done && t.pairs == 0);
+    t.Configure(161, 90, 2);
+    assert(!t.done);
+    std::puts("PASS ACO matched timings, fallback, outliers, timeout and stale samples");
+}

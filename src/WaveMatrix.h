@@ -17,6 +17,9 @@
 // (Shader Model 6.6), see Support::dots
 namespace WaveMatrix
 {
+	// Build 31 defaults by actual PCI vendor/device, without DXGI spoofing.
+	bool GroupedPasses(uint32_t ids);
+
 	enum class Path : int32_t
 	{
 		None, // XeFG's own shaders

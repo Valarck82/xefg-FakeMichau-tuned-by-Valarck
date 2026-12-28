@@ -38,6 +38,9 @@
 #ifndef STRIDE
 #define STRIDE 1
 #endif
+// Batches of a row of taps: the K loop goes over the input channel blocks then and divides no index, which the linear one
+// does per load. RDNA3's kernels keep the linear loop, the other one was never timed there
+#define TAP_ROWS (BATCH == KS && KSPLIT == 1 && !RDNA3)
 
 layout(local_size_x = LANES * WAVES) in;
 
@@ -78,12 +81,19 @@ uint Pack4(ivec4 s, uint oc0)
 shared int LDS[WAVES * MT * NT * 256];
 #endif
 
+#if TAP_ROWS
+// Operand word offsets of tap u_ of the loaded row: weight tile of oc tile n, activation tile of pixel tile m
+#define W_OFF(u_, n) (wRow + ((u_) * CB + (n) * KSTEPS) * 64)
+#define A_OFF(u_, m) (xRow + ((u_) + STRIDE * (m) * 16) * 4)
+#define STEP(s_, u_) u_
+#else
 // Operand word offsets of K step s_: weight tile of oc tile n, activation tile of pixel tile m
 #define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 64)
 #define A_OFF(s_, m) InOffset((s_) % CB, STRIDE * (ux * MT + (m)) * 16 + ((s_) / CB) % KS + 1 - KS / 2, \
 	STRIDE * row + ((s_) / CB) / KS + 1 - KS / 2)
 
 #define STEP(s_, u_) min((s_) + (u_), k1 - 1)
+#endif
 // Matrices of a batch p: weights p<u>W<n>, activations p<u>X<m>; accumulators c<m><n>
 #define DECL_W(p, z, n) MatA p##W##n;
 #define DECL_X(p, z, m) MatB p##X##m;
@@ -97,6 +107,15 @@ shared int LDS[WAVES * MT * NT * 256];
 #define MMA_M(p, z, m) ALL_N(MMA_N, p, m)
 #define MMA_U(p, z, u) ALL_M(MMA_M, p##u, 0)
 #define MMA(p) ALL_U(MMA_U, p, 0)
+#if TAP_ROWS
+// Batch p from tap row ty of input channel block cb
+#define LOAD_ROW(p, cb, ty) \
+	wRow = wBase + ((ty) * KS * CB + (cb)) * 64, xRow = xBase + (cb) * xBlock + (ty) * xPitch; \
+	LOAD(p, 0)
+#define COPY_W(z, u, n) b0##u##W##n = b1##u##W##n;
+#define COPY_X(z, u, m) b0##u##X##m = b1##u##X##m;
+#define COPY_U(z, y, u) ALL_N(COPY_W, 0, u) ALL_M(COPY_X, 0, u)
+#endif
 #define ZERO_N(z, m, n) MatC c##m##n = MatC(0);
 #define ZERO_M(z, y, m) ALL_N(ZERO_N, 0, m)
 
@@ -155,8 +174,31 @@ void main()
 	ALL_M(ZERO_M, 0, 0)
 
 	// Batches of BATCH steps, double buffered: the next batch's loads go out before this one's multiplies
-	const uint k0 = part * KPART, k1 = k0 + KPART;
 	DECL(b0) DECL(b1)
+#if TAP_ROWS
+	const uint xPitch = inWP * 4, xBlock = (inH + 2) * xPitch;
+	const uint wBase = ng * NT * KSTEPS * 64;
+	const uint xBase = InOffset(0, STRIDE * ux * MT * 16 + 1 - KS / 2, STRIDE * row + 1 - KS / 2);
+	uint wRow, xRow;
+	LOAD_ROW(b0, 0, 0)
+#if UNROLL_K
+	[[unroll]]
+#endif
+	for (uint cb = 0; cb < CB; cb++)
+	{
+		LOAD_ROW(b1, cb, 1)
+		MMA(b0)
+		LOAD_ROW(b0, cb, 2)
+		MMA(b1)
+		if (cb == CB - 1)
+			break;
+		LOAD_ROW(b1, cb + 1, 0)
+		MMA(b0)
+		ALL_U(COPY_U, 0, 0)
+	}
+	MMA(b0)
+#else
+	const uint k0 = part * KPART, k1 = k0 + KPART;
 	LOAD(b0, k0)
 #if UNROLL_K
 	[[unroll]]
@@ -170,6 +212,7 @@ void main()
 	}
 #if (KPART / BATCH) % 2
 	MMA(b0)
+#endif
 #endif
 
 	// The elements this invocation owns of every accumulator: OWNED sums of one pixel, output channels chan0 .. + OWNED - 1

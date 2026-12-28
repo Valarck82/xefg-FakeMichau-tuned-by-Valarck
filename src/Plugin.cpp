@@ -204,14 +204,9 @@ namespace
 			if (model.ownKernels)
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
-				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.fastNetworks && Plugin::options.acoEnabled)
-				{
-					const bool dx = Plugin::options.acoDxAvailable && Plugin::options.acoDxStatus == 1;
-					const bool vk = Plugin::offers.acoRdna2 &&
-						((Plugin::acoStatus.load() & 3u) || (Plugin::acoUNet.load() & 3u));
-					if (dx || vk)
-						line += " ACO";
-				}
+				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.UseDedicatedAco() &&
+					Plugin::options.acoDxStatus == 1)
+					line += " ACO";
 				// XeFG's own shaders run the other parts, all of them until the kernels are compiled
 				if (const uint32_t ported = NetworkPort::PortedParts();
 					current.waveMatrix != WaveMatrix::Path::None && ported < NetworkPort::Parts)
@@ -225,7 +220,7 @@ namespace
 
 		if (const auto time = Timing::Get(); active && !current.failed && time.generated)
 		{
-			api->Text(std::format("GPU time: {:.2f} ms per fake frame, {:.2f} ms per real frame", time.perGenerated,
+			api->Text(std::format("GPU time: {:.3f} ms per fake frame, {:.3f} ms per real frame", time.perGenerated,
 				time.perReal).c_str());
 			api->ItemTooltip("What frame generation takes on the GPU, the average of the last 60 real frames.\n"
 							 "Measured while this menu is open. Compare settings with this, not with the frame rate.");
@@ -609,7 +604,7 @@ namespace
 		api->ItemTooltip("Keeps moving textures detailed. Requires Quality tweaks and model 18.");
 		api->Disabled(false);
 
-		if (offers.acoRdna2 || o.acoDxAvailable)
+		if (o.acoDxAvailable)
 		{
 			const bool canAco = quality && o.fastNetworks && offers.fastNetworks;
 			api->Disabled(!canAco);
@@ -621,6 +616,7 @@ namespace
 				Plugin::acoStatus = 0;
 				Plugin::acoUNet = 0;
 				NetworkPort::ResetReuse();
+				Timing::ResetWindow();
 				api->SetBool(self, "AdvancedACO", aco);
 			}
 			api->ItemTooltip("Use dedicated RDNA 2 kernels with DP4a. Off uses the regular kernels and keeps the other quality settings.");
@@ -764,7 +760,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
 		{ "quality tweaks", o.qualityTweaks }, { "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
-		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO preference", o.acoEnabled }, { "skip waits", o.skipWaits },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO requested", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
 		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines } };
