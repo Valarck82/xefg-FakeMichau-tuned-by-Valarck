@@ -3,6 +3,27 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 33+vlck v22 (build 117)
+
+- **Vulkan games**, except on RADV, now use FakeMichau's Sharper motion and Cleaner UI passes instead of Valarck's, against the
+  columns of black pixels reported in Indiana Jones and DOOM: The Dark Ages, which still need confirming there.
+  Tested in Baldur's Gate 3 on an RX 6700M at 3×, 4× and 6×.
+  **Changing the resolution during play in a Vulkan game has not been tested in a game.**
+- **Show**, by FakeMichau, sits next to Cleaner UI in Advanced and colors the UI found in the generated frames.
+  It appears only in Vulkan games where his Cleaner UI runs.
+- **RDNA 4 on Windows DX12** uses FakeMichau's newer network kernels from his Build 33, which wait less for memory.
+  A tester of his measured about 2.5 to 2.8% less GPU time on an RX 9070 XT.
+- Valarck's **Cleaner UI**, in DX12 games and on RADV, keeps marks that move with the scene whole, such as the eye icon in Control Resonant,
+  without holes, copies or rough edges. This was checked in an offline reproduction and still needs confirming in game.
+- **NVIDIA RTX**: the driver optimization now stays requested while frame generation runs, so its GPU time should no longer
+  rise after a while. It goes back to the driver's default when frame generation stops.
+  This still needs confirming on an RTX card.
+- **NVIDIA RTX with Cuda**: **U-Net resolution** in Lossy options now offers 1/2, also for the side frames only.
+- **RDNA 2 on Windows DX12**: ACO now covers the fusion U-Net too. The plugin compares times of the same generated frame
+  and keeps the faster kernels. RDNA 2 also goes back to its own motion map.
+- The **GPU time** line in the menu stays in place when you change a setting.
+- The README now says that OptiScaler v10 is needed. The 0.9 releases can't load this mod.
+
 ## Build 31+vlck v21 (build 110)
 
 - **Cleaner UI** keeps Valarck's implementation. When a game sends a temporary mismatch through NVNGX,
