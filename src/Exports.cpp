@@ -209,6 +209,7 @@ static ID3D12Device* Vkd3dVulkanDevice(ID3D12Device* device, ComPtr<ID3D12DXVKIn
 	}
 
 	D3D12OnVk::DeviceInfo info;
+	info.vkd3d = true;
 	info.getInstanceProcAddr = Vkd3dGetInstanceProcAddr();
 
 	if (!info.getInstanceProcAddr || FAILED(interop->GetVulkanHandles(&info.instance, &info.physicalDevice, &info.device)) ||

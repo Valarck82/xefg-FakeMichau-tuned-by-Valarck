@@ -400,6 +400,8 @@ namespace
 
 		// Sharper motion: a composition that was to be the sharper one by quads couldn't be (SharpComposition)
 		bool sharpFailed = false;
+		// Or never is: FakeMichau's pass does it (CreateDevice)
+		bool sharpAlone = false;
 		uint32_t withoutOptical = 0; // XeFG's compositions in a row with "Optical warp in composition" on
 
 		// Faster splat (TunedSplat.inl): the buffer the motion map last read XeFG's splat from, and how much of it, whether all of it
@@ -3628,6 +3630,9 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &properties);
 	device->properties = properties.properties;
 	device->storageBuffers = device->properties.limits.minStorageBufferOffsetAlignment <= 4;
+	// In Vulkan games TunedSharpQuads.comp leaves columns of black pixels where something moves (Indiana Jones on an RX 6600 with AMD's
+	// Windows driver; reported in DOOM: The Dark Ages too). FakeMichau's own pass is reported clean there. RADV's code for it is right
+	device->sharpAlone = !info.vkd3d && driver.driverID != VK_DRIVER_ID_MESA_RADV;
 	device->fuseDots = device->properties.vendorID == 0x1002;
 	device->depthColorCopies = info.depthColorCopies;
 	if (id.deviceLUIDValid)
@@ -3993,8 +3998,8 @@ bool D3D12OnVk::SharpComposition(ID3D12GraphicsCommandList* list, ID3D12Pipeline
 	auto& o = self->optical;
 	// The same as OpticalDispatch asks of a composition by quads. It has the last word, and if it says no after all this one doesn't
 	// say yes again
-	if (self->steps.empty() || self->device->sharpFailed || !Plugin::options.opticalCompose || Plugin::options.profile || capturing ||
-		!o.mapSet || !o.tensor || !o.splat.buffer || debug)
+	if (self->steps.empty() || self->device->sharpFailed || self->device->sharpAlone || !Plugin::options.opticalCompose ||
+		Plugin::options.profile || capturing || !o.mapSet || !o.tensor || !o.splat.buffer || debug)
 		return false;
 	const auto& pso = *As<PipelineState>(composition);
 	if (uiMode == TunedMap::AddedInterface ? !pso.sharpFullHudless[1] : !pso.sharpComposition || (uiMode >= 2 && uiMode <= 5))
