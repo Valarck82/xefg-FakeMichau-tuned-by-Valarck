@@ -7,7 +7,7 @@
 #include "Plugin.h"
 
 #include "shaders/PortCudaCopy.h"
-#include "shaders/tuned/AcoCache.h"
+#include "shaders/PortCudaHalf.h"
 
 #include <dxil_spirv_c.h>
 #include <wrl/client.h>
@@ -359,8 +359,6 @@ namespace
 		uint32_t outputBits = 0;
 		CommandList* opticalOwner = nullptr; // only on the recording thread, never across evaluations
 		VkPipelineCache pipelineCache = VK_NULL_HANDLE;
-		std::once_flag importAcoCache;
-		VkPipelineCache acoCache = VK_NULL_HANDLE;
 
 		// Raw and structured SRVs can be storage buffers when any 4-byte aligned range can be bound as one
 		bool storageBuffers = false;
@@ -575,8 +573,6 @@ namespace
 				vk.vkDestroyDescriptorPool(handle, pool, nullptr);
 		}
 
-		if (acoCache)
-			vk.vkDestroyPipelineCache(handle, acoCache, nullptr);
 		vk.vkDestroyPipelineCache(handle, pipelineCache, nullptr);
 	}
 
@@ -2752,7 +2748,7 @@ namespace
 	{
 		const auto is = [&](std::span<const uint8_t> blob)
 			{ return bytecode.BytecodeLength == blob.size() && !memcmp(bytecode.pShaderBytecode, blob.data(), blob.size()); };
-		return is(PortCudaIn) || is(PortCudaOut);
+		return is(PortCudaIn) || is(PortCudaOut) || is(PortCudaHalfIn) || is(PortCudaHalfOut);
 	}
 
 	// The bindings of one of the dll's own SPIR-V kernels. Those are written against a root signature: binding N of
@@ -3065,55 +3061,12 @@ namespace
 				own ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main" }; // dxil-spirv's entry point, whatever the DXIL called it
 			pipelineInfo.layout = pso->layout;
-			// Import the embedded cache at most once per device, separate from the
-			// default cache. No external synchronization flag is requested.
-			VkPipelineCache warm = VK_NULL_HANDLE;
-			VkPipelineCreationFeedback feedback{};
-			VkPipelineCreationFeedbackCreateInfo feedbackInfo{ VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO };
-			const bool aco = result == VK_SUCCESS && own && self->dots.radvRdna2 && NetworkPort::AcoKernel(desc->CS.pShaderBytecode);
-			if (aco)
-			{
-				std::call_once(self->importAcoCache, [&]()
-					{
-						VkPipelineCacheHeaderVersionOne header{};
-						static_assert(sizeof(header) == 32 && sizeof(AcoFlowCache) >= sizeof(header));
-						memcpy(&header, AcoFlowCache, sizeof(header));
-						if (header.headerSize == sizeof(header) && header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
-							header.vendorID == self->properties.vendorID && header.deviceID == self->properties.deviceID &&
-							!memcmp(header.pipelineCacheUUID, self->properties.pipelineCacheUUID, VK_UUID_SIZE))
-						{
-							VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-							ci.initialDataSize = sizeof(AcoFlowCache);
-							ci.pInitialData = AcoFlowCache;
-							VkPipelineCache cache = VK_NULL_HANDLE;
-							if (vk.vkCreatePipelineCache(self->handle, &ci, nullptr, &cache) == VK_SUCCESS)
-								self->acoCache = cache;
-						}
-					});
-				warm = self->acoCache;
-				if (warm && self->properties.apiVersion >= VK_API_VERSION_1_3 && vk.vkGetDeviceImageMemoryRequirements)
-				{
-					feedbackInfo.pPipelineCreationFeedback = &feedback;
-					pipelineInfo.pNext = &feedbackInfo;
-				}
-			}
 			if (result == VK_SUCCESS)
 			{
 				creating = "vkCreateComputePipelines";
-				result = vk.vkCreateComputePipelines(self->handle, warm ? warm : self->pipelineCache, 1, &pipelineInfo, nullptr, &pso->pipeline);
-				if (warm)
-				{
-					if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
-					{
-						pipelineInfo.pNext = nullptr;
-						feedback = {};
-						result = vk.vkCreateComputePipelines(self->handle, self->pipelineCache, 1, &pipelineInfo, nullptr, &pso->pipeline);
-					}
-				}
-				if (aco && result == VK_SUCCESS)
-					Log::Info("ACO RDNA2: network kernel ({} bytes), {}", desc->CS.BytecodeLength,
-						(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ?
-						"precompiled cache hit" : "RADV pipeline (no confirmed embedded cache hit)");
+				result = vk.vkCreateComputePipelines(self->handle, self->pipelineCache, 1, &pipelineInfo, nullptr, &pso->pipeline);
+				if (result == VK_SUCCESS && own && self->dots.radvRdna2 && NetworkPort::AcoKernel(desc->CS.pShaderBytecode))
+					Log::Info("ACO RDNA2: network kernel ({} bytes)", desc->CS.BytecodeLength);
 			}
 			vk.vkDestroyShaderModule(self->handle, module, nullptr);
 

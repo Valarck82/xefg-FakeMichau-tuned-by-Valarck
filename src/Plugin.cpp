@@ -698,14 +698,14 @@ namespace
 				SaveLossy();
 			}
 			api->ItemTooltip("XeFG's blending network (its biggest cost) at 3/4 or 1/2 size per axis: faster, softer edges on\n"
-							 "moving things, UI text can flicker without HUDless. Only with the DP4a and Stock variants, 3/4 only\n"
+							 "moving things, UI text can flicker without HUDless. Only with the DP4a, CUDA and Stock variants, 3/4 only\n"
 							 "with DP4a.");
 
 			if (api->Checkbox("Side frames' U-Net at 1/2 (3X and up)", &lossy.sides))
 				SaveLossy();
 			api->ItemTooltip("3X: the 2nd generated frame, 4X and up: the frames away from the middle run the U-Net at 1/2,\n"
 							 "the rest at the resolution above. UI text can flicker on them without HUDless. Only\n"
-							 "with the DP4a and Stock variants.");
+							 "with the DP4a, CUDA and Stock variants.");
 		}
 
 		if (offers.columnSplat)
@@ -866,7 +866,8 @@ void Plugin::LeaveWarpsOff()
 {
 	// Without a value in the ini, it's the one that it's asked with
 	const auto saved = [](const char* key) { return api && api->GetBool(self, key, true) == api->GetBool(self, key, false); };
-	if (saved("QualityTweaks") || saved("OpticalCompose") || saved("Rdna2Warp"))
+	// The older keys only count where they turned something on: one saved as off isn't a choice for the warps
+	if (saved("QualityTweaks") || (api && (api->GetBool(self, "OpticalCompose", false) || api->GetBool(self, "Rdna2Warp", false))))
 		return;
 	options.cleanUi = options.opticalCompose = options.fastWarp = false;
 	Log::Info("Optical warp in composition and Rewritten warp: off on Intel until Quality tweaks is selected explicitly");
@@ -919,6 +920,8 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 	using Colors = HudlessColors;
 	static uint32_t refusals = 0, times = 0; // in a row, and lines
 	refusals = watch.refused ? refusals + 1 : 0;
+	if (watch.again) // says nothing of the image
+		return;
 	// With colors that aren't the frame's, they may be learnt. With them and no UI to be seen for a while, the image may have it in it
 	if (watch.refused && (watch.matched ? watch.share || refusals >= 8 : watch.differs))
 		hudlessColors = watch.matched ? Colors::Refused : Colors::Asked;

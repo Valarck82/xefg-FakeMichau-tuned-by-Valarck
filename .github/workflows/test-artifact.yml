@@ -1,13 +1,13 @@
-# This branch only: the zip stays as a workflow artifact, no release or draft is made
-name: Build test artifact
+# This branch only: the test build's zip goes in a draft release, which only the repository's owner sees. Nothing is published
+name: Build test draft
 
 on:
   push:
-    branches: [claude/project-thread-otrjpo]
+    branches: [claude/project-thread-qjyqfb]
     paths: [src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -84,3 +84,13 @@ jobs:
         with:
           name: test-build
           path: out
+
+      - name: Draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/version.sh
+          [[ $title == *" test" ]] || exit 1
+          gh release create "$tag$build" "out/$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "$title $build" --notes "Build $build (${GITHUB_SHA::7}), only to be tried, not published"

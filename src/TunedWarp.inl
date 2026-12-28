@@ -100,7 +100,7 @@ bool CreateMapWarp(PipelineState& pso)
 	if (vk.vkCreatePipelineLayout(handle, &info, nullptr, &pso.mapLayout) != VK_SUCCESS)
 		return false;
 	const auto& gpu = pso.device->properties;
-	const bool grouped = !pso.full && WaveMatrix::GroupedPasses((gpu.vendorID << 16) | (gpu.deviceID & 0xFFFF));
+	const bool grouped = !pso.full && WaveMatrix::GroupedMotionMap((gpu.vendorID << 16) | (gpu.deviceID & 0xFFFF));
 	const auto makeMap = [&](VkPipeline& pipeline, uint32_t columns)
 	{
 		if (grouped && CreateVariant(pso, pso.mapLayout, MotionMapGrouped, pipeline, { pso.normal, 0, columns }))

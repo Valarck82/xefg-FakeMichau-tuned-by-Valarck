@@ -1258,26 +1258,23 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.skipWaits = vulkan;
 	offers.reuse = port || model == XeFGModels::Hlsl; // with Stock on XeFG's own networks
 	offers.unetThreeQuarters = dots;
-	offers.unetScale = (dots || (!port && model == XeFGModels::Hlsl)) && !failed.scale;
+	offers.unetScale = (dots || (port && waveMatrix == WaveMatrix::Path::Cuda) || (!port && model == XeFGModels::Hlsl)) && !failed.scale;
 }
 
-// How many contexts were created, each with XeFG's own shaders
-static uint32_t contextsCreated = 0;
-
-// NVIDIA's driver watches new shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has
-// no time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's
-// for the whole device, the game's shaders too, so only from before ours are created until the driver has had no more to see for a while
+// NVIDIA's driver watches shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has no
+// time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's for
+// the whole device, the game's shaders too. It stays asked for as long as the rewritten warp is on: left to the driver again after a while,
+// as v18.1 to v21 did, an RTX card's cost went from 0.66 to 0.95 ms within four seconds (its log), and it never came down
 static void DriverOptimizes(ID3D12Device* device)
 {
-	constexpr ULONGLONG IntervalMs = 1000, QuietMs = 30000, LongestMs = 120000, WatchMs = 60000;
+	constexpr ULONGLONG IntervalMs = 1000, WatchMs = 60000;
 	constexpr uint32_t Lines = 40;
 	static struct
 	{
 		ID3D12Device* device;
-		bool usable, on, wanted;
+		bool usable, on;
 		BOOL more;
-		uint32_t created;
-		ULONGLONG at, since, moreAt; // the last time it was asked, the first one, and the last one that it wanted more
+		ULONGLONG at; // the last time it was asked
 	} state{};
 	static uint32_t lines = 0;
 
@@ -1289,17 +1286,7 @@ static void DriverOptimizes(ID3D12Device* device)
 	if (!state.usable)
 		return;
 
-	// Again for shaders created since, and once the rewritten warp is turned on
-	const bool enabled = Plugin::options.driverOptimizes && Plugin::options.fastWarp;
-	const uint32_t created = contextsCreated + NetworkPort::KernelsCreated();
-	if (!state.since || state.created != created || !enabled)
-	{
-		state.created = created;
-		state.wanted = true;
-		state.since = state.moreAt = now;
-	}
-
-	const bool on = enabled && state.wanted;
+	const bool on = Plugin::options.driverOptimizes && Plugin::options.fastWarp;
 	if (on ? state.on && now - state.at < IntervalMs : !state.on)
 		return;
 
@@ -1323,19 +1310,12 @@ static void DriverOptimizes(ID3D12Device* device)
 	state.on = on && state.usable;
 	state.more = more;
 	state.at = now;
-	if (!state.on)
-		return;
-
-	Timing::Watch(WatchMs); // to log what comes of it
-	if (more)
-		state.moreAt = now;
-	if (now - state.moreAt >= QuietMs || now - state.since >= LongestMs)
-		state.wanted = false;
+	if (state.on)
+		Timing::Watch(WatchMs); // to log what comes of it
 }
 
 bool FrameGenerator::CreateContext()
 {
-	contextsCreated++;
 	auto newContext = std::make_shared<Context>();
 
 	if (Hdr16() && !hdrPass.pipeline)

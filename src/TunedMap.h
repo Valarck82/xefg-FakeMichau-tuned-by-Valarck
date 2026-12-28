@@ -39,6 +39,8 @@ namespace TunedMap
 		bool refused = false;          // looked at just now, and it isn't of use
 		bool same = false;             // as the frame, and nothing goes by it until it isn't: there's no interface now, or the image has it too
 
+		bool again = false;            // the scene was cut just now: what was known of the one before is gone, and nothing is of this one yet
+
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
 		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, and one for each
 		// square of 4 x 4 tiles (shaders/tuned/TunedHudLists.glsl)
@@ -50,7 +52,8 @@ namespace TunedMap
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
 		// many more go along with the scene than the few that would be fine; and from the tenth, the ones of late and early. all: the tiles of
 		// an image. match: matched, for this pair. only: that there's no other way when it isn't of use, so one that is as the frame isn't
-		// refused, and the interface is seen as soon as there is any. True: use changed, or known, or same, or it's refused once more
+		// refused, and the interface is seen as soon as there is any. True: use changed, or known, or same, or it's refused once more,
+		// or again
 		bool Pair(const volatile uint32_t* counts, uint32_t all, bool match, bool only, uint64_t pair)
 		{
 			// A 6x frame calls here five times. A retry advances once per real pair, even when
@@ -58,6 +61,7 @@ namespace TunedMap
 			if (pair == watchedPair)
 				return false;
 			const bool cut = only && watchedPair && !Remembered(watchedPair, pair);
+			const bool told = known || same || lacks || refused; // what the menu says of the scene before
 			if (cut)
 				*this = BareWatch{};
 			watchedPair = pair;
@@ -74,9 +78,9 @@ namespace TunedMap
 				use = !match;
 				look = match;
 				settles = true;
-				return false;
+				return again = told;
 			}
-			refused = false;
+			refused = again = false;
 			if (match != matched)
 			{
 				matched = match, settles = match || use;

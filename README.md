@@ -108,14 +108,16 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
+    **Advanced → Lossy options → U-Net resolution → 1/2** halves both network dimensions.
+    At 3× and above you can instead halve only the side frames. Moving edges may soften.
   - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where none of the above run.
 - **Quality tweaks** groups Direct output, optimized MFG copies, both warp optimizations, faster networks,
   fewer waits, Sharper motion and Cleaner UI. Each runs where supported. On Intel the two warp optimizations
   stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
-- **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
+- **ACO** is available on supported RDNA 2 GPUs with native Windows DX12, and on Linux with RADV. The name appears beside the active variant when the dedicated kernels run.
   Use Quality tweaks and DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
   Native Windows DX12 can accelerate six coarse flow and six refinement passes.
-  Linux and Proton ignore the saved switch and keep the driver's compiler settings.
+  On Linux RADV already compiles with ACO: the plugin times its RDNA 2 kernels against the usual ones and keeps the faster.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
 - **Performance tweaks** reduces the resolution of motion vectors and depth where possible.
   Flow networks are shared at 3x and above on compatible models regardless of this setting.

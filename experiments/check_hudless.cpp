@@ -98,6 +98,13 @@ int main()
         assert(!s.watch.known);
         s.recover(42);
 
+        // The cut itself is told once, and it isn't taken for a look at the image.
+        s.pair += TunedMap::PairsRemembered + 1;
+        assert(s.watch.Pair(s.gpu.data(), 14400, false, true, s.pair) && s.watch.again && !s.watch.known && !s.watch.refused);
+        s.step(idle);
+        assert(!s.watch.again);
+        s.recover(75);
+
         // A genuinely missing piece of the scene is still a hard veto.
         for (unsigned i = 0; i < 100; i++) s.step(missing);
         assert(s.watch.lacks && !s.watch.known && !s.sample());

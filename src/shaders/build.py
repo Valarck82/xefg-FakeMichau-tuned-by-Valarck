@@ -251,6 +251,7 @@ headers = {
         "LinAlgSelfTest": "-DLINALG=1", "LinAlgSelfTestK32": "-DLINALG=2",
     }),
     "PortRefineDot.h": ("PortRefine.hlsl", "cs_6_6", "dxc", {"PortRefineInDot": "-DKIND=0"}),
+    "PortCudaHalf.h": ("PortCudaCopy.hlsl", "cs_6_0", "dxc", {"PortCudaHalfIn": "-DKIND=0 -DHALF_RES=1", "PortCudaHalfOut": "-DKIND=1 -DHALF_RES=1"}),
     "PortCudaCopy.h": ("PortCudaCopy.hlsl", "cs_6_0", "dxc", {"PortCudaIn": "-DKIND=0", "PortCudaOut": "-DKIND=1"}),
     "PortConvAgs.h": ("PortConv.hlsl", "cs_6_6", "dxc", port_convs("Ags", 0)),
     "PortConvLinAlg.h": ("PortConv.hlsl", "cs_6_10", sm610, port_convs("LinAlg", 1)),

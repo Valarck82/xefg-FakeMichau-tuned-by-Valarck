@@ -18,6 +18,7 @@
 #include "shaders/PortConvLinAlgK32Rtx50.h"
 #include "shaders/PortConvRdna3.h"
 #include "shaders/PortCudaCopy.h"
+#include "shaders/PortCudaHalf.h"
 #include "shaders/PortCudaLayout.h"
 #include "shaders/PortDot.h"
 #include "shaders/tuned/AcoRdna2.h"
@@ -728,6 +729,7 @@ namespace
 		// which have another layout (shaders/PortCudaLayout.h). pm: the convs' outputs by layer, and after them a
 		// flow net's first tensor or the copy of the U-Net's input texture; pmUps: the up layers' inputs
 		ComPtr<ID3D12Resource> cudaWeights[UNetLayers], cudaParams[UNetLayers];
+		Tensor pmSide[UNetLayers + 1], pmSideUps[UNetLayers];
 		Tensor pm[UNetLayers + 1], pmUps[UNetLayers], pmDeep[DeepSlots]; // pmDeep: as deepSlots
 		bool cudaRepacked = false;
 		uint32_t cudaWaited = 0; // recordings since the port's own repack, which the CUDA kernels' reads the output of
@@ -977,7 +979,6 @@ namespace
 
 	// Set while this thread creates one of the port's own pipelines, which OnPipeline then leaves alone
 	thread_local bool creatingKernel = false;
-	std::atomic<uint32_t> kernelsCreated = 0;
 
 	// valarck: one of TunedNative.inl's kernels couldn't be created, which leaves the port alone. What it leaves off, null: not one of them
 	const char* NativeKernelFailed(const uint8_t* blob);
@@ -1077,7 +1078,6 @@ namespace
 		creatingKernel = true;
 		const HRESULT result = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
 		creatingKernel = false;
-		kernelsCreated++;
 		return result;
 	}
 
@@ -1401,7 +1401,7 @@ namespace
 
 	bool ScaleKernelFailed(const uint8_t* blob)
 	{
-		bool scale = false;
+		bool scale = blob == PortCudaHalfIn || blob == PortCudaHalfOut;
 		for (const Blob& own : { B(TunedUNetDownDxil), B(TunedUNetUpscaleDxil), B(TunedUNetDown), B(TunedUNetUpscale), B(TunedDownSingle), B(TunedLastSingle) })
 			scale |= own.data == blob;
 		for (const auto* tables : { &TunedUNetScaleLayers, &TunedUNetScaleDxilLayers })
@@ -3116,10 +3116,15 @@ namespace
 	// XeFG's output texture
 	Result RecordCudaUNet(Recording& r, ID3D12Device* device, const std::vector<Capture>& c, D3D12_GPU_DESCRIPTOR_HANDLE input,
 		D3D12_GPU_DESCRIPTOR_HANDLE output, uint32_t W, uint32_t H, const uint32_t (&widths)[UNetLayers],
-		const uint32_t (&heights)[UNetLayers], int sizeClass)
+		const uint32_t (&heights)[UNetLayers], int sizeClass, uint32_t XW, uint32_t XH, bool side)
 	{
+		const bool scaled = W != XW || H != XH;
+		const Blob inCopy = scaled ? B(PortCudaHalfIn) : B(PortCudaIn);
+		const Blob outCopy = scaled ? B(PortCudaHalfOut) : B(PortCudaOut);
+		// Two 16-bit texture dimensions fit in the unused fourth root constant.
+		const uint32_t extent = scaled ? XW | (XH << 16) : 0;
 		const CudaPick* picks[UNetLayers];
-		std::vector<Blob> wanted = { B(PortRepackUNet), B(PortRepackUNetParams), B(PortCudaIn), B(PortCudaOut), C(CudaUp),
+		std::vector<Blob> wanted = { B(PortRepackUNet), B(PortRepackUNetParams), inCopy, outCopy, C(CudaUp),
 			C(CudaRepackW), C(CudaRepackP) };
 		for (uint32_t i = 0; i < UNetLayers; i++)
 		{
@@ -3130,14 +3135,15 @@ namespace
 			return Result::NotReady;
 
 		auto& part = port.unet;
-		auto& pm = part.pm;
+		auto& pm = side ? part.pmSide : part.pm;
+		auto& pmUps = side ? part.pmSideUps : part.pmUps;
 		Tensor& copy = pm[UNetLayers];
 		bool tensors = EnsurePm(copy, W, H, 16);
 		for (uint32_t i = 0; i < UNetLayers && tensors; i++)
 		{
 			const auto& d = UNetDefs[i];
 			tensors = EnsurePm(pm[i], widths[i], heights[i], d.cout) &&
-				(d.kind != UNetKind::Up || EnsurePm(part.pmUps[i], widths[i], heights[i], d.cin));
+				(d.kind != UNetKind::Up || EnsurePm(pmUps[i], widths[i], heights[i], d.cin));
 		}
 		// Reused: each frame position its own, as in RecordUNet
 		const uint32_t slots = (std::min)(r.slots, DeepSlots), slot = (std::min)(r.slot, slots - 1);
@@ -3173,8 +3179,8 @@ namespace
 		UavBarrier(list);
 
 		// The texture and the texels around it that the first conv's positions reach
-		Use(list, K(PortCudaIn));
-		const uint32_t ki[4] = { W, H, copy.padded, 0 };
+		Use(list, K(inCopy.data));
+		const uint32_t ki[4] = { W, H, copy.padded, extent };
 		setConstants(list, 0, 4, ki, 0);
 		setTable(list, 1, input);
 		setUav(list, 2, copy.buffer->GetGPUVirtualAddress());
@@ -3192,7 +3198,7 @@ namespace
 			{
 				// The last one's skip is XeFG's input, as its copy holds it (mode 1)
 				const Tensor& skip = d.skip < 0 ? copy : tensorAt(d.skip);
-				const Tensor& up = part.pmUps[i];
+				const Tensor& up = pmUps[i];
 				if (!Launch(list, CudaUp, PortCuda::Up(up.width, up.height, d.cin, d.skip < 0 ? 1 : 0, in->padded, skip.padded,
 					up.padded, Address(*in), Address(skip), Address(up), CudaUp.warps)))
 					return CudaOff("a launch");
@@ -3209,12 +3215,12 @@ namespace
 		}
 
 		const Tensor& last = pm[UNetLayers - 1];
-		Use(list, K(PortCudaOut));
-		const uint32_t ko[4] = { W, H, last.padded, 0 };
+		Use(list, K(outCopy.data));
+		const uint32_t ko[4] = { W, H, last.padded, extent };
 		setConstants(list, 0, 4, ko, 0);
 		setUav(list, 1, last.buffer->GetGPUVirtualAddress());
 		setTable(list, 2, output);
-		dispatch(list, (W + 7) / 8, (H + 7) / 8, 1);
+		dispatch(list, (XW + 7) / 8, (XH + 7) / 8, 1);
 		UavBarrier(list);
 		return Result::Done;
 	}
@@ -3248,8 +3254,11 @@ namespace
 		// input texture resampled into the port's tensors, the last layer's output interpolated into XeFG's output
 		// texture. Every layer at the smaller size, the size class of that size
 		const bool dot = r.path == Path::DotProduct;
-		const int32_t menuScale = std::clamp(Plugin::options.unetScale.load(), 0, 2);
-		const bool scalable = dot && !port.scaleFailed;
+		// CUDA resamples in the existing texture copies. Ignore a saved DP4a-only 3/4 setting.
+		const bool cuda = r.path == Path::Cuda;
+		const int32_t requested = std::clamp(Plugin::options.unetScale.load(), 0, 2);
+		const int32_t menuScale = cuda && requested == 1 ? 0 : requested;
+		const bool scalable = (dot || cuda) && !port.scaleFailed;
 		// "Side frames' U-Net at 1/2": at 4X and up the frames away from the pair's middle at 1/2, the
 		// middle one(s) at the menu's resolution; at 3X the 2nd generated frame. Each kind keeps its own
 		// tensors (Part::side*) and each frame position its own deep output, so no size changes from one frame to the next
@@ -3268,7 +3277,7 @@ namespace
 		{
 			const uint32_t mainW = scalable ? scaledSize(XW, menuScale) : XW, mainH = scalable ? scaledSize(XH, menuScale) : XH;
 			if (menuScale && !scalable)
-				Log::Info("Network port: the U-Net only runs at a reduced resolution on the int8 dot product kernels, "
+				Log::Info("Network port: reduced U-Net resolution unavailable, "
 					"it stays at {}x{}", XW, XH);
 			else if (sides)
 				Log::Info("Network port: fusion U-Net at {}x{} of XeFG's {}x{}, the side frames of a pair at {}x{}", mainW,
@@ -3362,7 +3371,7 @@ namespace
 		auto& reduced = side ? part.sideReduced : part.reduced;
 
 		if (r.path == Path::Cuda)
-			return RecordCudaUNet(r, device.Get(), c, input, output, W, H, widths, heights, sizeClass);
+			return RecordCudaUNet(r, device.Get(), c, input, output, W, H, widths, heights, sizeClass, XW, XH, side);
 
 		// The SPIR-V paths' up pass is PortUNetUp.comp
 		if (port.quadUps < 0)
@@ -4787,8 +4796,6 @@ void NetworkPort::Trim()
 	ResetReuse();
 	Log::Info("Network port: not in use, its memory is given back");
 }
-
-uint32_t NetworkPort::KernelsCreated() { return kernelsCreated; }
 
 NetworkPort::OwnFailures NetworkPort::OwnPassesFailed()
 {

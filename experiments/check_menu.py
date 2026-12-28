@@ -50,6 +50,10 @@ struct Mock {
     bool Button(std::string key){labels.push_back(key);return !disabled&&click==key;}
     bool Combo(std::string k,int* item,const char*const* names,int n,const bool* disabledItems){
         labels.push_back(k); assert(*item<n);
+        if(k=="U-Net resolution" && click=="Choose CUDA half"){
+            assert(!disabled&&n==3&&!disabledItems[0]&&disabledItems[1]&&!disabledItems[2]);
+            *item=2;return true;
+        }
         if(k=="Variant") variantDisabled=disabled;
         if(k=="Model"){
             assert(Plugin::intel||Plugin::model16);
@@ -157,6 +161,11 @@ int main(){
     startup();assert(!o.cleanUi&&o.sharpBlend);
     draw("Cleaner UI");draw("Sharper motion");startup();assert(!o.sharpBlend&&o.cleanUi);
     draw("Lossy options"); assert(shows("Maximum savings")&&shows("Restore defaults")&&!shows("Apply recommended"));
+    offers.unetScale=true;offers.unetThreeQuarters=false;
+    draw("Choose CUDA half");assert(o.unetScale==2&&mock.ints["UNetScale"]==2);
+    draw("Lossy options");assert(o.unetScale==0);
+    draw("Lossy options");assert(o.unetScale==2);
+    draw("Restore defaults");assert(o.unetScale==0&&!lossyEnabled);draw("Lossy options");
     draw("Maximum savings");
     const auto maximum=[&](){assert(!o.halfInputs&&o.deepReuse==6&&o.coarseReuse==6&&o.refineReuse==6&&o.unetScale==2&&o.columnSplat&&o.reuseStagger);};
     const auto full=[&](){assert(o.deepReuse==1&&o.coarseReuse==1&&o.refineReuse==1&&o.unetScale==0&&!o.columnSplat&&!o.unetSideHalf&&!o.reuseStagger&&o.reuseMotion==0.01f);};
