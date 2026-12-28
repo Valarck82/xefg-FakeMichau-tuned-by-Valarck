@@ -921,7 +921,7 @@ namespace
 		AcoTest coarseTest, refineTest, unetTest[2]; // independent main and reduced side-frame samples
 		bool acoOn = false; // allowAco of the last recording
 		unsigned acoRejected = 0;
-		bool acoUNetRejected = false; // one of the U-Net's native objects failed, its DXIL kernels run
+		uint64_t acoUNetRejected[2]{}; // the workload that one of the U-Net's native objects failed for: its DXIL kernels run it
 		bool acoCoarse = false, newAco = false;
 		bool acoFailed = false, acoUNetFailed = false, acoUpFailed = false;
 		bool acoDeepReady[3]{};
@@ -3622,8 +3622,9 @@ namespace
 		const auto directOf = [&](uint32_t i) -> std::shared_ptr<Aco22::Direct>&
 			{ return directs[slots > 1 && (i == DeepLast || i == DeepLast + 1) ? slot + 1 : 0][i]; };
 		const uint64_t nativeKey = 1u | (fast ? 2u : 0u) | (scaled ? 4u : 0u);
+		const uint64_t workload = uint64_t(W) << 32 | uint64_t(H) << 8 | nativeKey;
 		bool native = r.allowAco && dot && port.dxilDots && !port.dotTable && port.newAco && port.acoTarget.object &&
-			FastNetworks() && !port.acoUNetRejected;
+			FastNetworks() && port.acoUNetRejected[side] != workload;
 		const bool settled = test.trial.Settled(W, H, nativeKey);
 		if (!native || (settled && !test.trial.selected)) // measured slower: made again if it's measured again
 			RetireNativeUNet(side);
@@ -3651,9 +3652,8 @@ namespace
 			if (state == NativeState::Failed)
 			{
 				Log::Warn("ACO direct {}: U-Net layer {} of {}x{} can't run on it, the U-Net keeps DXIL", port.acoTarget.name, i, W, H);
-				port.acoUNetRejected = true;
-				RetireNativeUNet(false);
-				RetireNativeUNet(true);
+				port.acoUNetRejected[side] = workload;
+				RetireNativeUNet(side);
 			}
 		}
 		const uint32_t nativeRoute = native ? test.Begin(port.device, list, W, H, r.slot, side ? "side U-Net" : "U-Net", "DXIL", "ACO",
@@ -4681,6 +4681,14 @@ namespace
 						Log::Warn("Sharp blend: XeFG's passes weren't as expected, XeFG's own blend runs");
 				}
 				Plugin::options.sharpActive = result == Result::Done ? 1 : 0;
+				// XeFG's blend reads the warps that the stem by the motion map didn't store: XeFG's own stem stores them first
+				if (result != Result::Done && r->mapped)
+				{
+					Apply(list, r->stem.rootSignature, r->stem.pso, r->stem.args);
+					dispatch(list, r->stem.groups[0], r->stem.groups[1], r->stem.groups[2]);
+					UavBarrier(list);
+					Apply(list, r->rootSignature, r->pso, r->args);
+				}
 				if (result != Result::Done)
 					dispatch(list, x, y, z);
 				else

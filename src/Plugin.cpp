@@ -218,10 +218,11 @@ namespace
 		api->ItemTooltip(std::format("{}\n{}", library.path.string(),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
 
-		if (const auto time = Timing::Get(); active && !current.failed && time.generated)
+		if (const auto time = Timing::Get(); active && !current.failed)
 		{
-			api->Text(std::format("GPU time: {:.3f} ms per fake frame, {:.3f} ms per real frame", time.perGenerated,
-				time.perReal).c_str());
+			// Always there, or everything below would move when the first times come
+			api->Text(time.generated ? std::format("GPU time: {:.3f} ms per fake frame, {:.3f} ms per real frame", time.perGenerated,
+				time.perReal).c_str() : "GPU time: ...");
 			api->ItemTooltip("What frame generation takes on the GPU, the average of the last 60 real frames.\n"
 							 "Measured while this menu is open. Compare settings with this, not with the frame rate.");
 		}

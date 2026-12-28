@@ -382,6 +382,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 {
 	DeferredDestroy::Collect(true);
 	Idle::Shutdown();
+	FrameGenerator::LeaveDriver();
 	ReleaseVulkanDevice();
 	return NGX_SUCCESS;
 }
@@ -433,10 +434,9 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 
 	auto feature = static_cast<FeatureHandle*>(handle);
 	FrameGenerator::Retire(std::move(feature->generator));
-	const ComPtr<ID3D12Device> device = std::move(feature->device);
 	delete feature;
 	if (Idle::Released())
-		FrameGenerator::LeaveDriver(device.Get());
+		FrameGenerator::LeaveDriver();
 
 	return NGX_SUCCESS;
 }

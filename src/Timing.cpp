@@ -133,8 +133,12 @@ void Timing::Add(uint64_t frame, float ms)
 
 Timing::Times Timing::Get()
 {
+	// After ResetWindow the last ones, until there are new ones: the menu's line stays, and what is below it stays under the mouse
+	static Times last;
 	std::scoped_lock lock(mutex);
-	return Average();
+	if (!window.empty())
+		last = Average();
+	return last;
 }
 
 void Timing::StartMeasure() { measure.start = true; }

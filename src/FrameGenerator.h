@@ -38,8 +38,8 @@ public:
 	// Destroys generator once the GPU is done with what it recorded (DeferredDestroy)
 	static void Retire(std::shared_ptr<FrameGenerator> generator);
 
-	// Without frame generation: the driver goes back to its own pace with the game's shaders (DriverOptimizes). device: the game's
-	static void LeaveDriver(ID3D12Device* device);
+	// Without frame generation: the driver goes back to its own pace with the game's shaders (DriverOptimizes)
+	static void LeaveDriver();
 
 	// What the per-dispatch profile keeps on a D3D12OnVk device that is about to go
 	static void ReleaseProfile(ID3D12Device* device);
