@@ -34,6 +34,8 @@ namespace D3D12OnVk
 		// vkd3d-proton tells what its device enabled, a game's device can't be asked
 		enum class Enabled { Unknown, No, Yes };
 		Enabled cudaKernels = Enabled::Unknown;
+		// It's the device behind vkd3d-proton's D3D12, not a Vulkan game's own
+		bool vkd3d = false;
 	};
 
 	// nullptr on failure, the log says why
@@ -154,8 +156,8 @@ namespace D3D12OnVk
 	void SkipWaits(ID3D12GraphicsCommandList* list, bool on);
 
 	// Sharper motion: whether list's next dispatch, of XeFG's composition, will be the dll's own one that keeps the detail of moving
-	// textures (TunedSharpQuads.comp). False: it has to run as a pass of its own (NetworkPort's RecordBlend). uiMode, debug: XeFG's
-	// constants 14 and 15 for it
+	// textures (TunedSharpQuads.comp). False: it has to run as a pass of its own (NetworkPort's RecordBlend), as always in Vulkan games
+	// but on RADV. uiMode, debug: XeFG's constants 14 and 15 for it
 	bool SharpComposition(ID3D12GraphicsCommandList* list, ID3D12PipelineState* composition, uint32_t uiMode, bool debug);
 
 	// Around XeFG's evaluation, on a wrapped list: the size of the grid its motion vectors are splatted to, their own, and 0 after it.
