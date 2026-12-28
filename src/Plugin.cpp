@@ -595,6 +595,18 @@ namespace
 		api->ItemTooltip("Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
 		api->Disabled(false);
 
+		// Only where FakeMichau's Cleaner UI runs. Beside the other one, so that nothing moves under the mouse when it comes and goes
+		bool overlay = o.cleanUiOverlay;
+		if (o.cleanUiActive == 5 || overlay)
+		{
+			api->SameLine();
+			if (api->Checkbox("Show", &overlay))
+				o.cleanUiOverlay = overlay;
+			api->ItemTooltip("Colors what Cleaner UI found, only in fake frames, so it flickers. By FakeMichau. Not saved.\n"
+							 "Green: UI that is held. Yellow: marked too, but it changes or is next to UI, XeFG interpolates it.\n"
+							 "Purple: a see-through panel. Blue: scene that a copy of the UI is kept out of.");
+		}
+
 		api->Disabled(!quality || !offers.defaultNetwork);
 		bool sharper = o.sharpBlend;
 		if (api->Checkbox("Sharper motion", &sharper))
@@ -765,7 +777,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
-		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines } };
+		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines }, { "show cleaner UI", o.cleanUiOverlay } };
 	static int32_t logged[std::size(now)];
 	static uint64_t at = 0;
 	// Not every time where they change all the time: by a game that picks the frames as it goes, or by Measure

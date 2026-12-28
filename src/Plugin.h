@@ -65,6 +65,8 @@ namespace Plugin
 		std::atomic_bool xmxTimeTest = false;
 		// Not saved
 		std::atomic_bool debugLines = false;
+		// FakeMichau's Show: colors what his Cleaner UI found, in the Vulkan games where that one runs (MichauVulkan.inl)
+		std::atomic_bool cleanUiOverlay = false;
 
 		// This fork's speed-ups. Where nothing is saved, they're as Apply recommended leaves them: the ones that
 		// preserve the image are on, each where the device and the mode have it, and the others are off. The parts of the default network that may be reused between

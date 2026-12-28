@@ -13,6 +13,7 @@
 #include "shaders/PortCoop.h"
 #include "shaders/PortCoopRdna3.h"
 #include "shaders/PortConvAgs.h"
+#include "shaders/PortConvAgsEarly.h"
 #include "shaders/PortConvLinAlg.h"
 #include "shaders/PortConvLinAlgK32.h"
 #include "shaders/PortConvLinAlgK32Rtx50.h"
@@ -30,6 +31,7 @@
 #include "shaders/PortRefineLinAlg.h"
 #include "shaders/PortRefineRdna3.h"
 #include "shaders/PortUNetAgs.h"
+#include "shaders/PortUNetAgsEarly.h"
 #include "shaders/PortUNetLinAlg.h"
 #include "shaders/PortUNetLinAlgK32.h"
 #include "shaders/PortUNetLinAlgK32Rtx50.h"
@@ -930,6 +932,7 @@ namespace
 		ComPtr<ID3D12Resource> cudaTestData, cudaTestOut, cudaTestReadback;
 		uint32_t cudaTestFrames = 0;              // recordings since the test's last step
 		uint32_t cudaSm = 0;                      // what the CUDA kernels the driver picked are built for: 75, 86, 89, 120
+		bool earlyFailed = false;                 // a kernel that only RDNA4's second set of the AMD intrinsics has (Early)
 		bool cudaFailed = false;                  // something of theirs failed: no CUDA kernels on this device anymore
 		// The last launches' arguments: NVAPI is said to copy them when a launch is recorded, these outlive the command
 		// list in case it doesn't
@@ -1023,6 +1026,7 @@ namespace
 	// valarck: one of TunedNative.inl's kernels couldn't be created, which leaves the port alone. What it leaves off, null: not one of them
 	const char* NativeKernelFailed(const uint8_t* blob);
 	const char* MichauKernelFailed(const uint8_t* blob); // or one of MichauVulkan.inl's
+	bool EarlyKernelFailed(const uint8_t* blob); // or one of the AMD intrinsics' second set's
 	bool FastKernelFailed(const uint8_t* blob); // or one of TunedNetworks.h's
 	bool ScaleKernelFailed(const uint8_t* blob); // or one of the U-Net's at a reduced resolution
 	std::vector<Blob> NativeVersions(const Job& job); // of one of them, in the order they're tried
@@ -1194,6 +1198,7 @@ namespace
 			const bool removed = !ok && !stale && !D3D12OnVk::IsDevice(job.device.Get()) && FAILED(job.device->GetDeviceRemovedReason());
 
 			bool aco = false, acoUNet = false, acoUp = false, acoRows = false, matrixTestFailed = false;
+			bool early = false; // one of the AMD intrinsics' second set failed
 			bool faster = false, sharp = false, scale = false; // one of TunedNetworks.h's failed, SharpBlend.hlsl's, or a reduced U-Net's
 			const char* native = nullptr; // or one of TunedNative.inl's
 			{
@@ -1232,6 +1237,8 @@ namespace
 					}
 					else if (FastKernelFailed(job.blob.data))
 						faster = true;
+					else if (EarlyKernelFailed(job.blob.data))
+						early = true;
 					else if (job.blob.data == B(SharpBlend).data || job.blob.data == B(SharpBlendHalf).data)
 						sharp = port.sharpFailed = true;
 					else if (!(native = MichauKernelFailed(job.blob.data)) && !(native = NativeKernelFailed(job.blob.data)))
@@ -1259,6 +1266,8 @@ namespace
 				Log::Warn("ACO RDNA2: kernel creation failed, using the normal flow kernels");
 			else if (faster)
 				Log::Warn("Network port: creating one of the faster networks' kernels failed, the usual ones run");
+			else if (early)
+				Log::Warn("Network port: creating one of RDNA4's kernels with early loads failed, the first set runs");
 			else if (sharp)
 				Log::Error("Sharp blend: its shader can't be created here, XeFG's own blend runs where it isn't in the dll's composition");
 			else if (native)
@@ -1515,13 +1524,16 @@ namespace
 		return (kind == ConvKind::In64 ? in64 : stride2In32)[linAlg][sizeClass];
 	}
 
-	Blob ConvBlob(Path path, ConvKind kind, int sizeClass)
+	// early: see Early
+	Blob ConvBlob(Path path, ConvKind kind, int sizeClass, bool early)
 	{
 #define PORT_CONV(prefix, layer) \
 	{ { prefix##layer##Small, sizeof(prefix##layer##Small) }, { prefix##layer##Medium, sizeof(prefix##layer##Medium) }, \
 	  { prefix##layer##Large, sizeof(prefix##layer##Large) } }
 		static constexpr Blob ags[4][3] = { PORT_CONV(PortConvAgs, In224), PORT_CONV(PortConvAgs, Stride2In112),
 			PORT_CONV(PortConvAgs, In64), PORT_CONV(PortConvAgs, Stride2In32) };
+		static constexpr Blob agsEarly[4][3] = { PORT_CONV(PortConvAgsEarly, In224), PORT_CONV(PortConvAgsEarly, Stride2In112),
+			PORT_CONV(PortConvAgsEarly, In64), PORT_CONV(PortConvAgsEarly, Stride2In32) };
 		static constexpr Blob linAlg[4][3] = { PORT_CONV(PortConvLinAlg, In224), PORT_CONV(PortConvLinAlg, Stride2In112),
 			PORT_CONV(PortConvLinAlg, In64), PORT_CONV(PortConvLinAlg, Stride2In32) };
 		static constexpr Blob linAlgK32[2][4][3] = { { PORT_CONV(PortConvLinAlgK32, In224),
@@ -1606,7 +1618,7 @@ namespace
 	}
 
 	// The U-Net's kernels per size class and layer
-	const PortUNetVariant (*UNetVariants(Path path))[12]
+	const PortUNetVariant (*UNetVariants(Path path, bool early))[12]
 	{
 		if (path == Path::LinAlg)
 		{
@@ -1648,8 +1660,34 @@ namespace
 			return PortUNetRdna3EmuLayers;
 #endif
 		default:
-			return PortUNetAgsLayers;
+			return early ? PortUNetAgsEarlyLayers : PortUNetAgsLayers;
 		}
+	}
+
+	// Whether the AMD intrinsics' kernels are FakeMichau's second set for RDNA4 (his build 33), which waits less for memory: 2.5 and 2.8% less
+	// GPU time in two tests on an RX 9070 XT with Windows at 4K 2X. The other layouts have one set. DLSSG_TO_XEFG_EARLY_LOADS=0 brings the
+	// first back, and so does a kernel of the second that couldn't be created. With lock held
+	bool Early(Path path)
+	{
+		static const bool wanted = []
+			{
+				char setting[8]{};
+				return !GetEnvironmentVariableA("DLSSG_TO_XEFG_EARLY_LOADS", setting, sizeof(setting)) || setting[0] != '0';
+			}();
+		return wanted && path == Path::AmdIntrinsics && !port.earlyFailed && WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4;
+	}
+
+	// One that only the second set has couldn't be created
+	bool EarlyKernelFailed(const uint8_t* blob)
+	{
+		bool early = blob == PortConvAgsEarlyStride2In112Small || blob == PortConvAgsEarlyStride2In112Medium ||
+			blob == PortConvAgsEarlyStride2In32Large;
+		for (int size = 0; size < 3 && !early; size++)
+			for (int layer = 0; layer < 12 && !early; layer++)
+				early = blob == PortUNetAgsEarlyLayers[size][layer].blob && blob != PortUNetAgsLayers[size][layer].blob;
+		if (early)
+			port.earlyFailed = true;
+		return early;
 	}
 
 	// PortUNetConvDot.comp's (and .hlsl's) groups along x for outW x outH output pixels (its header comment)
@@ -2541,11 +2579,12 @@ namespace
 		if (r.path == Path::DotProduct && !port.dxilDots && FastNetworks())
 			PrepareProducts(r.list, device.Get());
 		const bool cuda = r.path == Path::Cuda;
+		const bool early = Early(r.path);
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::CoarseDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::CoarseConv, sizeClass) : nullptr;
-		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass);
+		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass, early);
 		const auto* aco = r.allowAco ? PickAco(device.Get(), r.path, sizeClass) : nullptr;
-		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass);
+		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass, early);
 		const bool k32 = K32(r.path);
 		std::vector<Blob> wanted = { B(PortCoarseIn), B(PortCoarseHead), B(PortRepack6468),
 			k32 ? B(PortRepackConvK32) : B(PortRepackConv), B(PortRepackParams), B(PortRepackHead),
@@ -2712,11 +2751,12 @@ namespace
 		const bool cuda = r.path == Path::Cuda, dotIn = r.path == Path::DotProduct || cuda;
 		const Blob in = r.path == Path::LinAlg ? LinAlgRefineIn() : r.path == Path::CooperativeMatrix ? CoopRefineIn()
 			: dotIn ? B(PortRefineInDot) : RefineInBlob();
+		const bool early = Early(r.path);
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::RefineDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::RefineConv, sizeClass) : nullptr;
-		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass);
+		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass, early);
 		const auto* aco = r.allowAco ? PickAco(device.Get(), r.path, 3) : nullptr;
-		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass);
+		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass, early);
 		std::vector<Blob> wanted = { B(PortRefineHead), B(PortRepack16432), k32 ? B(PortRepackConvK32) : B(PortRepackConv),
 			B(PortRepackParams), in, convDown, conv };
 		if (cuda)
@@ -3375,7 +3415,7 @@ namespace
 			UNetSizes(W, H, widths, heights);
 
 		const int sizeClass = UNetSizeClass(W, H);
-		const auto& variants = UNetVariants(r.path)[sizeClass];
+		const auto& variants = UNetVariants(r.path, Early(r.path))[sizeClass];
 		const auto& dots = (port.dxilDots ? PortUNetDotDxilLayers : PortUNetDotLayers)[port.dotTable][sizeClass];
 		const auto& scaledLayers = (port.dxilDots ? TunedUNetScaleDxilLayers : TunedUNetScaleLayers)[port.dotTable][sizeClass];
 		// The exact same reduced input serves the first conv and the last skip. Pair producer

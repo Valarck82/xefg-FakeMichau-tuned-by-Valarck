@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 with selected changes from builds 27 through 31, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 with selected changes from builds 27 through 33, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -47,12 +47,14 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 
 ## Installing
 
-You need [OptiScaler](https://github.com/optiscaler/OptiScaler).
+You need OptiScaler v10, for now only out as a [nightly build](https://github.com/optiscaler/OptiScaler-nightly/releases).
+The 0.9 releases can't load this mod.
 
 1. Download the zip from this fork's [latest release](../../releases/latest).
-2. Extract it into your OptiScaler folder (the one with `OptiScaler.ini`). It adds `custom\dlssg-to-xefg-vlck`.
+2. Go to where `OptiScaler.ini` is, open the `OptiScaler` **subfolder** there and extract the zip inside it. If there's no such
+   subfolder, extract it next to `OptiScaler.ini`. It adds `custom\dlssg-to-xefg-vlck`.
    The original has another folder, so you can have both installed.
-3. The OptiScaler folder also needs `libxess_fg.dll` from XeFG 1.3.1 or 1.3.4, unless the game already comes with
+3. That folder also needs `libxess_fg.dll` from XeFG 1.3.1 or 1.3.4, unless the game already comes with
    one. To use yours instead of the game's, put it next to this plugin's dll, in `custom\dlssg-to-xefg-vlck\dlssg`.
 4. Start the game, open the OptiScaler menu and set up frame generation in one of these two ways:
 
@@ -128,6 +130,9 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   these effects while retaining the preset. **Maximum savings** sets the strongest preset. **Restore defaults**
   clears the preset and switches the group off. Neither button changes Performance tweaks or quality settings.
   Use OptiScaler's **Save Settings** to keep changes across restarts.
+- **Show**, next to Cleaner UI, colors what it found in the fake frames. Only in Vulkan games where FakeMichau's Cleaner UI runs,
+  it's his too, and it isn't saved. Green is held, yellow is marked but left to XeFG, purple is a see-through panel, blue is scene
+  that a copy of the UI is kept out of.
 - **Debug** contains debug lines and per-dispatch logging. Leave profiling off for normal play.
 - When upgrading, the group switches replace the older individual toggles. Saved reuse, splat and U-Net resolution
   settings still apply.
@@ -169,5 +174,5 @@ See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 31, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 33, by Valarck in
 December 2026.

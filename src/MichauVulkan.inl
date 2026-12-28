@@ -2,7 +2,7 @@
 // Vulkan games where the dll's own composition isn't used (D3D12OnVk::SharpAlone). Two parts, his RecordStem and the rest of his RecordBlend:
 // XeFG's stem goes by a motion map and stores no warps, and his blend samples the ones it reads. Cleaner UI's passes find the interface that
 // stands still and the see-through panels once per pair of real frames, next to the map, and the blend holds them.
-// Left out of his: model 17's, his kernels with grouped reads, the depth's quarters, and the strength and overlay of his menu.
+// Left out of his: model 17's, his kernels with grouped reads, the depth's quarters, and the strength of his menu.
 
 constexpr uint32_t MichauStrength = 100; // of Cleaner UI, in %, his default
 
@@ -305,7 +305,7 @@ Result RecordMichauBlend(Recording& r, const Capture& blend)
 		(*s)[12], (*s)[13], (*s)[32], (*s)[33], // the motion vectors' size and base
 		(*s)[16], (*s)[17], (*s)[20], (*s)[21], // the splat's size, the vectors' scale to it
 		(*s)[26], (*s)[27], (*s)[22], (*s)[23], // a cell in output pixels, their offset
-		std::bit_cast<uint32_t>(t / (1.0f - t)), r.still ? MichauStrength << 8 : 0u,
+		std::bit_cast<uint32_t>(t / (1.0f - t)), r.still ? MichauStrength << 8 | (Plugin::options.cleanUiOverlay ? 1u << 16 : 0u) : 0u, // bit 16: colors what was found
 		(*b)[0], (*b)[1], (*b)[2], (*b)[3],     // the back buffer's and the UI's base
 		(*b)[4], (*b)[5], (*b)[14],             // the HUD-less color's, the UI mode
 		(*s)[46],                               // the flow's row
