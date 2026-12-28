@@ -1,0 +1,40 @@
+# This branch only: puts the test build's artifact in a draft release, which only the repository's owner sees
+name: Draft of the test artifact
+
+on:
+  push:
+    branches: [claude/project-thread-otrjpo]
+    paths: [.github/workflows/test-draft.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  RUN: 52311602878
+  COMMIT: 478af2a5ff4cb5f8757eda2f0190d3e41ad95199
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-build
+          path: out
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/version.sh
+          [[ $title == *" test" ]] || exit 1
+          sha256sum "out/$zip"
+          gh release create "$tag" "out/$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" \
+            --title "$title" --notes "Build $build (${COMMIT::7}), only to be tried, not published"
