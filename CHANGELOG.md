@@ -5,9 +5,11 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
 
 ## Build 34+vlck v23 (build 119)
 
-- **Cleaner UI**, in DX12 games and on RADV, now also cleans the lines of scopes and binoculars that a game draws in its HUD-less
-  image too: they leave fewer broken pieces and copies while the camera turns. It also takes less GPU time without a scope: on an
-  RX 6700M at 1440p and 2×, 0.27 instead of 0.33 ms per real frame with little UI, and 0.77 instead of 1.21 with a lot of it.
+- **Cleaner UI has been reworked** for games that give a HUD-less image, in DX12 and on RADV:
+  - It takes less GPU time. On an RX 6700M at 1440p and 2×, 0.27 instead of 0.33 ms per real frame with little UI, and 0.77 instead
+    of 1.21 with a lot of it. Only a very large scope over little UI takes slightly more than before.
+  - It now also cleans the lines of scopes and binoculars that a game draws in its HUD-less image too: they leave fewer broken pieces
+    and copies while the camera turns.
 - **ACO (RDNA 2, Windows DX12) is now off by default.** It can improve performance, but some games showed broken or doubled images
   with it. You can turn it on in **Advanced**. While it's on, the plugin compares it with the regular shaders and turns it off if they differ.
 - **Vulkan games on Windows with AMD**, by FakeMichau from his Build 34: Auto now picks DP4a on RDNA 2, and on RDNA 3 and RDNA 4 where
