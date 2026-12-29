@@ -10,9 +10,8 @@ does the hard part: all credit for it goes to its author. Please don't report pr
 
 ## What this fork adds
 
-**Quality tweaks** and **Performance tweaks** start enabled. The first groups the recommended optimizations with
-**Sharper motion** and **Cleaner UI**. The second reduces motion vector and depth resolution where supported.
-If moving edges lose detail, try turning **Performance tweaks** off. Open **Advanced** to adjust each quality feature or enable **Lossy options**.
+The quality and performance tweaks are always on, as in FakeMichau's own builds: the menu has no switch for them. **Advanced** has
+**Cleaner UI** and **Sharper motion**, which can be turned off, and the **Lossy options**, which are off.
 
 | Option | What it does |
 |---|---|
@@ -115,35 +114,35 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     **Advanced → Lossy options → U-Net resolution → 1/2** halves both network dimensions.
     At 3× and above you can instead halve only the side frames. Moving edges may soften.
   - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where none of the above run.
-- **Quality tweaks** groups Direct output, optimized MFG copies, both warp optimizations, faster networks,
-  fewer waits, Sharper motion and Cleaner UI. Each runs where supported. On Intel the two warp optimizations
-  stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
 - **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
-  Use Quality tweaks and DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
+  It needs DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
   It's optional while it gets more testing, so it is off by default.
   While it's on, the plugin compares it with the regular shaders and turns it off if they differ.
   It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
   the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
-- **Performance tweaks** reduces the resolution of motion vectors and depth where possible.
-  Flow networks are shared at 3x and above on compatible models regardless of this setting.
-  On model 18, objects leaving the screen between real frames may show artifacts.
-- **Advanced** reveals **Cleaner UI** and **Sharper motion**, enabled by default under Quality tweaks.
-  Opening or closing Advanced leaves all settings unchanged.
+- **Always on**, each where it's supported: Direct output, optimized MFG copies, both warp optimizations, faster networks, fewer waits, and
+  motion vectors and depth at a lower resolution. Flow networks are shared at 3x and above on compatible models.
+  On model 18, objects leaving the screen between real frames may show artifacts. To compare without all of these, Cleaner UI and Sharper
+  motion, set `DLSSG_TO_XEFG_TWEAKS=0` before launching the game. `DLSSG_TO_XEFG_HALF_INPUTS=0` only keeps the game's resolution of motion
+  vectors and depth, if moving edges lose detail.
+- **Advanced** reveals **Cleaner UI** and **Sharper motion**, both on by default. Sharper motion restores texture detail in motion and may
+  cost extra GPU time. Opening or closing Advanced leaves all settings unchanged.
+- On Intel GPUs the two warp optimizations and Cleaner UI start off. Turning on Cleaner UI turns on all three.
 - **Lossy options** enables a separate preset for reuse, U-Net scaling and Faster splat. Uncheck it to stop
   these effects while retaining the preset. **Maximum savings** sets the strongest preset. **Restore defaults**
-  clears the preset and switches the group off. Neither button changes Performance tweaks or quality settings.
+  clears the preset and switches the group off. Neither button changes the other settings.
   Use OptiScaler's **Save Settings** to keep changes across restarts.
 - **Show**, next to Cleaner UI, colors what it found in the fake frames. Only in Vulkan games where FakeMichau's Cleaner UI runs,
   it's his too, and it isn't saved. Green is held, yellow is marked but left to XeFG, purple is a see-through panel, blue is scene
   that a copy of the UI is kept out of.
 - **Debug** contains debug lines and per-dispatch logging. Leave profiling off for normal play.
-- When upgrading, the group switches replace the older individual toggles. Saved reuse, splat and U-Net resolution
+- When upgrading, **Quality tweaks** and **Performance tweaks** that were saved as off are on again. Saved reuse, splat and U-Net resolution
   settings still apply.
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
-- **Cleaner UI** runs on model 18 with Quality tweaks and UI interpolation on, where the warp shaders are available.
-  Hover over Quality tweaks for information about the UI source.
+- **Cleaner UI** runs on model 18 with UI interpolation on, where the warp shaders are available.
+  Hover over it for information about the UI source.
   - `Using HUDless from ...`: by the image without UI that the game gives. It gives the best result.
   - `Using HUDfix`: by the one that OptiScaler's **HUDFix** takes when **FG Input** is `OptiFG (Upscaler)`. If the menu says that
     it has the UI in it, try a lower **Limit** next to HUDFix, or a higher one if it lacks a part of the scene. If it says
@@ -156,6 +155,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
     now, or isn't usable for the moment.
   - `with its colors adapted to the frame's`: a mod changes the colors after the game gives that image, and it has learnt the change.
 - **Run on vkd3d-proton's Vulkan device** (on): Linux only, shows up where XeFG can run there. Leave it on.
+  In games on vkd3d-proton, **Status** says which of the two XeFG is running on: its Vulkan device or its D3D12.
 
 ## Something's wrong?
 

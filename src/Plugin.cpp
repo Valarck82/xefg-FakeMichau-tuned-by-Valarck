@@ -86,6 +86,7 @@ namespace
 
 	// DLSSG_TO_XEFG_SHARE_FLOWS, DLSSG_TO_XEFG_HALF_INPUTS, DLSSG_TO_XEFG_SHARP and DLSSG_TO_XEFG_CM_FLOWS, 0 or 1, set
 	// the tab's switches (and the ini's CmFlows) before OptiScaler's settings are read, for runs without the menu.
+	// DLSSG_TO_XEFG_TWEAKS=0 turns off the tweaks that the tab has no switch for, and those in Advanced, to compare.
 	// DLSSG_TO_XEFG_MODEL, 0 (Auto) or 15 to 18, is the tab's Model.
 	// DLSSG_TO_XEFG_XMX_UPLOADS, 0 to 3, and DLSSG_TO_XEFG_XMX_TIME_TEST, 0 or 1, are the ini's XmxUploads and XmxTimeTest
 	const bool environmentRead = []
@@ -99,6 +100,14 @@ namespace
 				};
 			if (given("DLSSG_TO_XEFG_SHARE_FLOWS"))
 				Plugin::options.shareFlows = setting[0] != '0';
+
+			// FakeMichau's variable for all the tweaks, only 0 does something. Before the ones for one of them, which go over it
+			if (given("DLSSG_TO_XEFG_TWEAKS") && setting[0] == '0')
+			{
+				auto& o = Plugin::options;
+				o.directOutput = 0;
+				o.mfgCopies = o.opticalCompose = o.fastWarp = o.fastNetworks = o.skipWaits = o.sharpBlend = o.cleanUi = o.halfInputs = false;
+			}
 			if (given("DLSSG_TO_XEFG_HALF_INPUTS"))
 				Plugin::options.halfInputs = setting[0] != '0';
 
@@ -185,6 +194,14 @@ namespace
 				api->ItemTooltip("XeFG gets 16-bit HDR as HDR10 and its frames are converted back.\n"
 								 "Real frames stay as the game made them.");
 			}
+
+			if (current.vkd3d != Plugin::Vkd3d::None)
+			{
+				const bool onVulkan = current.vkd3d == Plugin::Vkd3d::Vulkan;
+				api->Text(onVulkan ? "Running on vkd3d-proton (Vulkan)" : "Running on vkd3d-proton (D3D12)");
+				api->ItemTooltip(onVulkan ? "XeFG runs on the Vulkan device behind vkd3d-proton's D3D12"
+					: "XeFG runs on vkd3d-proton's D3D12, not on the Vulkan device behind it");
+			}
 		}
 		else
 		{
@@ -235,35 +252,6 @@ namespace
 		}
 	}
 
-	// Menu preferences survive switching the whole group off. Only effective values
-	// in Plugin::options are consumed by the rendering thread.
-	bool preferSharper = true, preferCleaner = true;
-
-	// Apply the recommended group together. Measure still snapshots each option independently.
-	void SetQualityTweaks(bool enabled)
-	{
-		auto& o = Plugin::options;
-		if (!enabled)
-			o.cleanUi = false;
-		o.directOutput = enabled ? 2 : 0;
-		o.mfgCopies = enabled;
-		o.opticalCompose = enabled;
-		o.fastWarp = enabled;
-		o.fastNetworks = enabled;
-		o.skipWaits = enabled;
-		o.sharpBlend = enabled && preferSharper;
-		o.cleanUi = enabled && preferCleaner;
-		o.qualityTweaks = enabled;
-		o.opticalActive = o.columnSplatActive = false;
-		o.fastWarpActive = o.sharpActive = o.cleanUiActive = 0;
-		if (!enabled)
-		{
-			o.acoDxStatus = 0;
-			Plugin::acoStatus = 0;
-			Plugin::acoUNet = 0;
-		}
-	}
-
 	// What Cleaner UI goes by, for the menu
 	std::string CleanUiSource(int32_t active)
 	{
@@ -296,7 +284,6 @@ namespace
 
 	void DrawSettings()
 	{
-		const auto& offers = Plugin::offers;
 		api->Section("Settings");
 
 		// The network that ran last, the settings that aren't for it are grayed
@@ -426,48 +413,8 @@ namespace
 							 "Recreates XeFG's context.");
 		}
 
-		const bool measuring = Timing::MeasureState().running;
 		const bool hudlessProvided = Plugin::hudlessProvided;
 		bool uiInterpolation = !hudlessProvided || Plugin::options.uiInterpolation;
-		bool quality = Plugin::options.qualityTweaks;
-		api->Disabled(measuring);
-		if (api->Checkbox("Quality tweaks", &quality))
-		{
-			SetQualityTweaks(quality);
-			api->SetBool(self, "QualityTweaks", quality);
-		}
-		std::string qualityTip =
-			"Recommended. Direct output, optimized MFG copies, optical warp in composition,\n"
-			"rewritten warp, faster networks and fewer waits where supported.\n"
-			"Sharper motion keeps moving textures detailed. Cleaner UI reduces HUD trails.\n"
-			"Both can add GPU time on model 18. Adjust them individually in Advanced.";
-		if (Plugin::options.cleanUi && offers.defaultNetwork)
-		{
-			if (!uiInterpolation)
-				qualityTip += "\nCleaner UI is idle while UI interpolation is off.";
-			else if (offers.cleanUi && Plugin::options.cleanUiActive)
-				qualityTip += "\n" + CleanUiSource(Plugin::options.cleanUiActive);
-		}
-		api->ItemTooltip(qualityTip.c_str());
-		api->Disabled(false);
-
-		// Like build 29, the switch controls input size only. Sharing is always enabled in the menu.
-		const bool halfUsable = Plugin::halfInputsUsable;
-		bool performance = Plugin::options.halfInputs;
-		api->Disabled(measuring || !halfUsable);
-		if (api->Checkbox("Performance tweaks", &performance))
-		{
-			Plugin::options.halfInputs = performance;
-			api->SetBool(self, "PerformanceTweaks", performance);
-		}
-		std::string performanceTip = "Lower resolution motion vectors and depth can make moving edges less accurate.";
-		if (model.scaledFlows)
-			performanceTip += "\nAt 3x and above, generated frames always share flow networks, even with this setting off.";
-		if (!halfUsable)
-			performanceTip += "\nInput reduction is unavailable in the current mode.";
-		api->ItemTooltip(performanceTip.c_str());
-		api->Disabled(false);
-
 		api->Disabled(!hudlessProvided);
 
 		if (api->Checkbox("UI interpolation", &uiInterpolation))
@@ -583,19 +530,30 @@ namespace
 			return;
 		}
 
-		const bool quality = o.qualityTweaks;
 		const bool ui = !Plugin::hudlessProvided || o.uiInterpolation;
-		const bool canClean = quality && offers.cleanUi && (offers.sharpAlone ? o.sharpBlend.load() : o.fastWarp && o.opticalCompose) && ui;
+		const bool canClean = offers.cleanUi && (offers.sharpAlone ? o.sharpBlend.load() : (o.fastWarp && o.opticalCompose) || Plugin::warpsByCleanUi) && ui;
 		api->Disabled(!canClean);
 		bool cleaner = o.cleanUi;
 		if (api->Checkbox("Cleaner UI", &cleaner))
 		{
-			o.cleanUi = preferCleaner = cleaner;
+			if (Plugin::warpsByCleanUi)
+				o.opticalCompose = o.fastWarp = cleaner;
+			o.cleanUi = cleaner;
 			o.cleanUiActive = 0;
 			api->SetBool(self, "AdvancedCleanerUI", cleaner);
 		}
-		api->ItemTooltip(offers.sharpAlone ? "Reduces HUD trails. Requires Quality tweaks, UI interpolation and Sharper motion."
-			: "Reduces HUD trails. Requires Quality tweaks, UI interpolation and compatible warp shaders.");
+		std::string cleanTip = offers.sharpAlone ? "Reduces HUD trails. Requires UI interpolation and Sharper motion."
+			: "Reduces HUD trails. Requires UI interpolation and compatible warp shaders.";
+		if (Plugin::warpsByCleanUi)
+			cleanTip += "\nIt also turns on the optical warp in composition and the rewritten warp, which are off on Intel GPUs without it.";
+		if (o.cleanUi && offers.defaultNetwork)
+		{
+			if (!ui)
+				cleanTip += "\nIdle while UI interpolation is off.";
+			else if (offers.cleanUi && o.cleanUiActive)
+				cleanTip += "\n" + CleanUiSource(o.cleanUiActive);
+		}
+		api->ItemTooltip(cleanTip.c_str());
 		api->Disabled(false);
 
 		// Only where FakeMichau's Cleaner UI runs. Beside the other one, so that nothing moves under the mouse when it comes and goes
@@ -610,20 +568,20 @@ namespace
 							 "Purple: a see-through panel. Blue: scene that a copy of the UI is kept out of.");
 		}
 
-		api->Disabled(!quality || !offers.defaultNetwork);
+		api->Disabled(!offers.defaultNetwork);
 		bool sharper = o.sharpBlend;
 		if (api->Checkbox("Sharper motion", &sharper))
 		{
-			o.sharpBlend = preferSharper = sharper;
+			o.sharpBlend = sharper;
 			o.sharpActive = o.cleanUiActive = 0;
 			api->SetBool(self, "AdvancedSharperMotion", sharper);
 		}
-		api->ItemTooltip("Keeps moving textures detailed. Requires Quality tweaks and model 18.");
+		api->ItemTooltip("Keeps moving textures detailed. Requires model 18.");
 		api->Disabled(false);
 
 		if (o.acoDxAvailable)
 		{
-			const bool canAco = quality && o.fastNetworks && offers.fastNetworks && !o.acoDxWrong;
+			const bool canAco = o.fastNetworks && offers.fastNetworks && !o.acoDxWrong;
 			api->Disabled(!canAco);
 			bool aco = canAco && o.acoEnabled;
 			if (api->Checkbox("ACO", &aco))
@@ -652,7 +610,7 @@ namespace
 
 		if (api->Checkbox("Lossy options", &lossyEnabled))
 			SaveLossy();
-		api->ItemTooltip("Off disables all options below and remembers your preset. Performance tweaks is independent.");
+		api->ItemTooltip("Off disables all options below and remembers your preset.");
 		if (!lossyEnabled)
 			return;
 		api->TextColored(1.0f, 0.85f, 0.2f, 1.0f, "These settings can reduce image quality.");
@@ -739,10 +697,13 @@ namespace
 			api->Disabled(!fits || !Plugin::options.fastWarp || !Plugin::options.opticalCompose);
 			if (api->Checkbox("Faster splat", &lossy.splat))
 				SaveLossy();
-			api->ItemTooltip("XeFG moves every motion vector to where it lands in the generated frame. This does it with half the\n"
+			std::string splatTip = "XeFG moves every motion vector to where it lands in the generated frame. This does it with half the\n"
 							 "writes, so it saves the most while things move. Edges of moving objects become less defined, as\n"
-							 "the original splat fills them in. Needs Quality tweaks,\n"
-							 "and a game with inverted depth and motion vectors smaller than the output: it's grayed out in others.");
+							 "the original splat fills them in. Needs a game with inverted\n"
+							 "depth and motion vectors smaller than the output: it's grayed out in others.";
+			if (Plugin::warpsByCleanUi)
+				splatTip += "\nOn this GPU it also needs Cleaner UI on.";
+			api->ItemTooltip(splatTip.c_str());
 			api->Disabled(false);
 			if (!fits)
 				api->TextDisabled("Not for this game's depth and motion vectors");
@@ -794,7 +755,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 	const auto& o = Plugin::options;
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
-		{ "quality tweaks", o.qualityTweaks }, { "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
+		{ "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
 		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO chosen", o.acoEnabled }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
@@ -898,13 +859,14 @@ static Plugin::HudlessFrom ReadOptiInput(const void* inOptiScaler)
 
 void Plugin::LeaveWarpsOff()
 {
-	// Without a value in the ini, it's the one that it's asked with
-	const auto saved = [](const char* key) { return api && api->GetBool(self, key, true) == api->GetBool(self, key, false); };
-	// The older keys only count where they turned something on: one saved as off isn't a choice for the warps
-	if (saved("QualityTweaks") || (api && (api->GetBool(self, "OpticalCompose", false) || api->GetBool(self, "Rdna2Warp", false))))
+	// Whoever chose them in an older build's menu keeps them. One saved as off isn't a choice for the warps
+	if (api && (api->GetBool(self, "QualityTweaks", false) || api->GetBool(self, "OpticalCompose", false) || api->GetBool(self, "Rdna2Warp", false)))
+		return;
+	warpsByCleanUi = true;
+	if (api && api->GetBool(self, "AdvancedCleanerUI", false))
 		return;
 	options.cleanUi = options.opticalCompose = options.fastWarp = false;
-	Log::Info("Optical warp in composition and Rewritten warp: off on Intel until Quality tweaks is selected explicitly");
+	Log::Info("Optical warp in composition and Rewritten warp: off on Intel until Cleaner UI is turned on");
 }
 
 // The mods in the game that may change the frame after its HUDless image, which can come at any time: ReShade's add-ons, RenoDX is one, and
@@ -1060,21 +1022,10 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// forgotten would keep the slower kernels for good
 
 	Plugin::options.driverOptimizes = api->GetBool(self, "DriverOptimizes", Plugin::options.driverOptimizes);
-	// As in build 29, saved group switches take priority over the older combined Tweaks key.
-	// New keys avoid inheriting obsolete, pre-v19 individual overrides.
-	preferCleaner = api->GetBool(self, "AdvancedCleanerUI", true);
+	// Always on, as in FakeMichau's build: the menu has no switch for them, so QualityTweaks, PerformanceTweaks and Tweaks, which older
+	// builds saved, aren't read, or whoever had them off couldn't turn them on again. DLSSG_TO_XEFG_TWEAKS=0 turns them off to compare
 	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", false);
-	preferSharper = api->GetBool(self, "AdvancedSharperMotion", Plugin::options.sharpBlend);
-	const bool tweaks = api->GetBool(self, "Tweaks", true);
-	const bool quality = api->GetBool(self, "QualityTweaks", tweaks);
-	// Leave developer overrides for Sharper motion and Direct output intact on first launch.
-	if (!quality || api->GetBool(self, "QualityTweaks", false))
-		SetQualityTweaks(quality);
-	else
-	{
-		Plugin::options.sharpBlend = preferSharper;
-		Plugin::options.cleanUi = preferCleaner && Plugin::options.fastWarp && Plugin::options.opticalCompose;
-	}
-	Plugin::options.halfInputs = api->GetBool(self, "PerformanceTweaks", tweaks && Plugin::options.halfInputs);
+	Plugin::options.sharpBlend = Plugin::options.sharpBlend && api->GetBool(self, "AdvancedSharperMotion", true);
+	Plugin::options.cleanUi = Plugin::options.cleanUi && api->GetBool(self, "AdvancedCleanerUI", true);
 	return api->RegisterTab(self, "dlssg-to-xefg (Valarck)", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);
 }

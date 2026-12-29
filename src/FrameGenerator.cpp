@@ -10,6 +10,7 @@
 #include "NvCuda.h"
 #include "Plugin.h"
 #include "Util.h"
+#include "Vkd3d.h"
 #include "XeFGModel16.h"
 #include "XeFGModels.h"
 #include "shaders/HalfInputs.h"
@@ -2306,8 +2307,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		if (!context || !context->pairValid)
 			NetworkPort::ResetReuse();
 
+		// Only vkd3d-proton's own devices have this interface
+		Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice> interop;
+		const auto vkd3d = D3D12OnVk::IsDevice(device.Get()) ? D3D12OnVk::OnVkd3d(device.Get()) ? Plugin::Vkd3d::Vulkan : Plugin::Vkd3d::None
+			: SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&interop))) ? Plugin::Vkd3d::D3D12 : Plugin::Vkd3d::None;
 		Plugin::Report({ settings.width, settings.height, frameCount,
-			settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model, settings.waveMatrix, context == nullptr, Hdr16() });
+			settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model, settings.waveMatrix, context == nullptr, Hdr16(), vkd3d });
 
 		if (realAfterCapture)
 			writeReal();
