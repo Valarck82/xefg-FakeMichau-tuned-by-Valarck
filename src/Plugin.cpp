@@ -154,6 +154,64 @@ namespace
 	void Green(const char* text) { api->TextColored(0.45f, 0.85f, 0.45f, 1.0f, text); }
 	void Red(const char* text) { api->TextColored(1.0f, 0.45f, 0.4f, 1.0f, text); }
 
+	// What Cleaner UI goes by, for the menu and the log
+	std::string CleanUiSource(int32_t active)
+	{
+		const std::string name = Plugin::HudlessName();
+		const bool matched = Plugin::hudlessColors == Plugin::HudlessColors::Matched;
+		if (active == 2 && Plugin::hudlessHeld)
+			return name + " isn't of this screen, nothing is cleaned until it's gone";
+		if (active == 2)
+			return "Using " + name + (matched ? ", with its colors adapted to the frame's" : "");
+		if (active == 3)
+			return Plugin::hudlessNvngx && Plugin::hudlessSame ? name + " is the same as the frame, nothing to clean" : "Checking " + name + ", move the camera";
+		if (active == 4)
+			return !Plugin::hudlessProvided ? "Waiting for " + name : matched || Plugin::hudlessShare < 0 ? "Checking " + name :
+				name + (Plugin::hudlessLacks ? " lacks a part of the scene" : Plugin::hudlessOther ? " is another frame's" : " looks wrong") +
+				", nothing is cleaned";
+		if (active == 5)
+			return "Using FakeMichau's Cleaner UI, for UI that stands still";
+		if (!Plugin::hudlessProvided)
+			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
+		if (matched)
+			return "Checking " + name + " with its colors adapted, move the camera";
+		// OptiScaler's setting is how late HUDfix takes the image: too late, and the game has already drawn the UI
+		const bool hudFix = Plugin::hudlessFrom == Plugin::HudlessFrom::HudFix;
+		if (Plugin::hudlessLacks)
+			return name + " lacks a part of the scene, using UI detection" + (hudFix ? ". Try a higher HUDFix Limit" : "");
+		if (Plugin::hudlessShare == 0)
+			return name + " has the UI in it, using UI detection" + (hudFix ? ". Try a lower HUDFix Limit" : "");
+		if (Plugin::hudlessOther)
+			return name + " is another frame's, using UI detection" + (hudFix ? ". Try without Use Game's Reflex Markers" : "");
+		return name + " looks wrong, using UI detection" + (hudFix ? ". Try another HUDFix Limit" : "");
+	}
+
+	// The same in a few words, for a line of Status
+	std::string CleanUiState()
+	{
+		const auto& o = Plugin::options;
+		const auto& offers = Plugin::offers;
+		if (!offers.defaultNetwork)
+			return "only with model 18";
+		if (Plugin::hudlessProvided && !o.uiInterpolation)
+			return "idle, UI interpolation is off";
+		if (offers.sharpAlone && !o.sharpBlend)
+			return "idle, Sharper motion is off";
+		if (!offers.cleanUi)
+			return "not available here";
+		const std::string name = Plugin::HudlessName();
+		switch (o.cleanUiActive)
+		{
+		case 0: return "not running yet";
+		case 2: return Plugin::hudlessHeld ? "paused, " + name + " is of another screen" : "using " + name;
+		case 3: return Plugin::hudlessNvngx && Plugin::hudlessSame ? "nothing to clean now" : "checking " + name + ", move the camera";
+		case 4: return !Plugin::hudlessProvided ? "waiting for " + name : Plugin::hudlessColors == Plugin::HudlessColors::Matched ||
+			Plugin::hudlessShare < 0 ? "checking " + name : "paused, " + name + " isn't usable";
+		case 5: return "using FakeMichau's";
+		default: return "using UI detection";
+		}
+	}
+
 	void DrawStatus()
 	{
 		// The evaluations are timed while someone looks at the result
@@ -243,6 +301,14 @@ namespace
 				time.perReal).c_str() : "GPU time: ...");
 			api->ItemTooltip("What frame generation takes on the GPU, the average of the last 60 real frames.\n"
 							 "Measured while this menu is open. Compare settings with this, not with the frame rate.");
+
+			// There for as long as it's on, for the same reason
+			if (Plugin::options.cleanUi)
+			{
+				api->Text(("Cleaner UI: " + CleanUiState()).c_str());
+				if (Plugin::offers.cleanUi && Plugin::options.cleanUiActive)
+					api->ItemTooltip(CleanUiSource(Plugin::options.cleanUiActive).c_str());
+			}
 		}
 
 		if (const auto progress = NetworkPort::Progress(); progress.total)
@@ -250,38 +316,6 @@ namespace
 			api->Text(std::format("Variant: preparing kernels {}/{}", progress.done, progress.total).c_str());
 			api->ItemTooltip("Generated frames use XeFG's own shaders until the variant's kernels are compiled");
 		}
-	}
-
-	// What Cleaner UI goes by, for the menu
-	std::string CleanUiSource(int32_t active)
-	{
-		const std::string name = Plugin::HudlessName();
-		const bool matched = Plugin::hudlessColors == Plugin::HudlessColors::Matched;
-		if (active == 2 && Plugin::hudlessHeld)
-			return name + " isn't of this screen, nothing is cleaned until it's gone";
-		if (active == 2)
-			return "Using " + name + (matched ? ", with its colors adapted to the frame's" : "");
-		if (active == 3)
-			return Plugin::hudlessNvngx && Plugin::hudlessSame ? name + " is the same as the frame, nothing to clean" : "Checking " + name + ", move the camera";
-		if (active == 4)
-			return !Plugin::hudlessProvided ? "Waiting for " + name : matched || Plugin::hudlessShare < 0 ? "Checking " + name :
-				name + (Plugin::hudlessLacks ? " lacks a part of the scene" : Plugin::hudlessOther ? " is another frame's" : " looks wrong") +
-				", nothing is cleaned";
-		if (active == 5)
-			return "Using FakeMichau's Cleaner UI, for UI that stands still";
-		if (!Plugin::hudlessProvided)
-			return std::string("No HUDless, using UI detection") + (Plugin::optiInput == Plugin::HudlessFrom::HudFix ? ". Try with HUDFix on" : "");
-		if (matched)
-			return "Checking " + name + " with its colors adapted, move the camera";
-		// OptiScaler's setting is how late HUDfix takes the image: too late, and the game has already drawn the UI
-		const bool hudFix = Plugin::hudlessFrom == Plugin::HudlessFrom::HudFix;
-		if (Plugin::hudlessLacks)
-			return name + " lacks a part of the scene, using UI detection" + (hudFix ? ". Try a higher HUDFix Limit" : "");
-		if (Plugin::hudlessShare == 0)
-			return name + " has the UI in it, using UI detection" + (hudFix ? ". Try a lower HUDFix Limit" : "");
-		if (Plugin::hudlessOther)
-			return name + " is another frame's, using UI detection" + (hudFix ? ". Try without Use Game's Reflex Markers" : "");
-		return name + " looks wrong, using UI detection" + (hudFix ? ". Try another HUDFix Limit" : "");
 	}
 
 	void DrawSettings()
@@ -548,13 +582,7 @@ namespace
 			: "Reduces HUD trails. Requires UI interpolation and compatible warp shaders.";
 		if (Plugin::warpsByCleanUi)
 			cleanTip += "\nIt also turns on the optical warp in composition and the rewritten warp, which are off on Intel GPUs without it.";
-		if (o.cleanUi && offers.defaultNetwork)
-		{
-			if (!ui)
-				cleanTip += "\nIdle while UI interpolation is off.";
-			else if (offers.cleanUi && o.cleanUiActive)
-				cleanTip += "\n" + CleanUiSource(o.cleanUiActive);
-		}
+		cleanTip += "\nStatus says what it's doing.";
 		api->ItemTooltip(cleanTip.c_str());
 		api->Disabled(false);
 

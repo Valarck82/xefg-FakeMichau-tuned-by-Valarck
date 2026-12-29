@@ -142,7 +142,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **UI interpolation** (on): turn it off if UI glitching is distracting to you. Only available in games that give a
   HUD-less image.
 - **Cleaner UI** runs on model 18 with UI interpolation on, where the warp shaders are available.
-  Hover over it for information about the UI source.
+  **Status** says in a few words what it goes by. Hover over that line for information about the UI source.
   - `Using HUDless from ...`: by the image without UI that the game gives. It gives the best result.
   - `Using HUDfix`: by the one that OptiScaler's **HUDFix** takes when **FG Input** is `OptiFG (Upscaler)`. If the menu says that
     it has the UI in it, try a lower **Limit** next to HUDFix, or a higher one if it lacks a part of the scene. If it says

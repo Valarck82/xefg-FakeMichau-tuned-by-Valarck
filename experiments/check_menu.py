@@ -94,7 +94,7 @@ namespace Timing {int resets=0;void ResetWindow(){++resets;} struct M{bool runni
 namespace NetworkPort {unsigned resets=0; void ResetReuse(){resets++;}}
 namespace Log {void Info(const char*,const char* =nullptr){}}
 void SetReuseMotion(float x){Plugin::options.reuseMotion=x;}
-''' +part('std::string ModelName','const char* VariantName')+part('std::string CleanUiSource','void DrawTab') +r'''
+''' +part('std::string ModelName','const char* VariantName')+part('std::string CleanUiSource','void DrawStatus()')+part('void DrawSettings()','void DrawTab') +r'''
 void startup(){
     Plugin::options.sharpBlend=Plugin::options.cleanUi=true;
     LoadLossy();
@@ -189,6 +189,14 @@ int main(){
     offers.defaultNetwork=true;
     draw("Advanced");assert(!shows("Cleaner UI")&&!shows("Lossy options active"));
     std::cout<<"PASS individual quality controls, master switch, reset, persistence, legacy and invalid values, hidden options and locks."<<std::endl;
+    // Status' line for Cleaner UI: short in every state
+    o.cleanUi=o.uiInterpolation=true;offers.cleanUi=true;hudlessProvided=true;
+    for(int active=0;active<6;++active){o.cleanUiActive=active;assert(!CleanUiState().empty()&&CleanUiState().size()<60);}
+    o.cleanUiActive=2;assert(CleanUiState()=="using HUDless");
+    o.cleanUiActive=1;assert(CleanUiState()=="using UI detection");
+    o.uiInterpolation=false;assert(CleanUiState()=="idle, UI interpolation is off");o.uiInterpolation=true;
+    offers.defaultNetwork=false;assert(CleanUiState()=="only with model 18");offers.defaultNetwork=true;
+    o.cleanUiActive=0;hudlessProvided=false;
     draw("Debug lines");assert(o.debugLines);
     draw("Per-dispatch profile (log)");assert(o.profile);
     for(bool isIntel:{false,true})for(bool has16:{false,true})for(bool extension:{false,true}){
