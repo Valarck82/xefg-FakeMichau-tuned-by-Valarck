@@ -97,6 +97,19 @@ int main()
         again.Restart();
         assert(!again.done && again.selected == 0 && again.series == 1 && !again.Configure(1280, 720, 2, 5));
     }
+    {
+        // The first one leaves it open against the regular path, but the second one beats both: that's settled
+        Trial open;
+        open.Configure(1280, 720, 3, 5);
+        uint64_t tag = 0;
+        for (unsigned i = 0; i < 87; ++i)
+        {
+            const auto v = open.Next(tag);
+            const bool odd = i / 3 % 2;
+            open.Read(tag, v == 2 ? 0.5f : v ? (odd ? 1.2f : 0.9f) : (odd ? 0.95f : 1.2f));
+        }
+        assert(open.done && open.series == 1 && open.selected == 2);
+    }
     assert(Simulate(2, {0.7f, 0.9f, 0.0f}) == 0);
     assert(Simulate(2, {0.9f, 0.7f, 0.0f}) == 1);
     assert(Simulate(3, {0.5f, 0.8f, 0.6f}) == 0);

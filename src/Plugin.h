@@ -65,6 +65,8 @@ namespace Plugin
 		std::atomic_bool xmxTimeTest = false;
 		// Not saved
 		std::atomic_bool debugLines = false;
+		// FakeMichau's Show: colors what his Cleaner UI found, in the Vulkan games where that one runs (MichauVulkan.inl)
+		std::atomic_bool cleanUiOverlay = false;
 
 		// This fork's speed-ups. Where nothing is saved, they're as Apply recommended leaves them: the ones that
 		// preserve the image are on, each where the device and the mode have it, and the others are off. The parts of the default network that may be reused between
@@ -83,7 +85,8 @@ namespace Plugin
 		// Not saved: GPU time of every dispatch in the log (costs ~40 us per dispatch)
 		std::atomic_bool profile = false;
 		// valarck: the fusion U-Net runs at 0 full, 1 three quarters or 2 half of XeFG's input size per axis, its
-		// input resampled and its output interpolated back (NetworkPort's RecordUNet). On int8 dot products, half on Stock too
+		// input resampled and its output interpolated back (NetworkPort's RecordUNet). On int8 dot products, half on CUDA, AMD's
+		// wave matrices, cooperative matrices and Stock too
 		std::atomic<int32_t> unetScale = 0;
 
 		// Latched once per real frame. Independent of Direct output for the first generated frame.
@@ -108,7 +111,7 @@ namespace Plugin
 		// In the wave size the driver picks
 		std::atomic_bool fastWarp = true;
 		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
-		// With the rewritten warp on, NVIDIA's driver is asked to optimize the shaders once they're created, whatever the CPU is doing
+		// With the rewritten warp on, NVIDIA's driver is asked to keep optimizing the shaders, whatever the CPU is doing
 		// (FrameGenerator.cpp). Not in the menu: only the ini key DriverOptimizes turns it off
 		std::atomic_bool driverOptimizes = true;
 
@@ -121,10 +124,8 @@ namespace Plugin
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
-		// The SPIR-V kernels for RADV. Each network keeps its regular kernels unless these measure faster (Aco22::Trial).
-		std::atomic_bool acoRadvAvailable = false;
-		bool AcoAvailable() const { return acoDxAvailable || acoRadvAvailable; }
-		bool UseDedicatedAco() const { return AcoAvailable() && acoEnabled && fastNetworks; }
+		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
+		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;
@@ -143,7 +144,8 @@ namespace Plugin
 		std::atomic_bool cleanUi = true;
 		// Last composition, not persisted. 1: the interface found in the two real frames, 2: by the game's HUDless image
 		// (shaders/tuned/TunedHudBare.comp), which it takes on its own wherever there's one that is of use, 3: by it, but nothing has moved yet
-		// to tell whether it's right, 4: by nothing, nvngx's image isn't of use now (hudlessNvngx)
+		// to tell whether it's right, 4: by nothing, nvngx's image isn't of use now (hudlessNvngx), 5: FakeMichau's passes,
+		// in Vulkan games (MichauVulkan.inl)
 		std::atomic<int32_t> cleanUiActive = 0;
 	};
 
@@ -217,16 +219,16 @@ namespace Plugin
 		std::atomic_bool ownPasses = true;      // Optical warp in composition, Rewritten warp
 		std::atomic_bool columnSplat = true;    // Faster splat, which needs them
 		std::atomic_bool cleanUi = true;        // and Cleaner UI
+		std::atomic_bool sharpAlone = false;    // it and Sharper motion are FakeMichau's passes (D3D12OnVk::SharpAlone), which go together
 		// What isn't there because its shaders couldn't be created: of these four, which the tab leaves out, and Faster networks
 		std::atomic_bool warpsFailed = false, splatFailed = false, cleanUiFailed = false, networksFailed = false;
 		std::atomic_bool portFailed = false, sharpPassFailed = false; // and the network port, and Sharper motion in a pass of its own
 		// The first two in one of their modes: with Sharper motion on or off, and UI interpolation on or, the Hudless ones, off
 		std::atomic_bool sharperFailed = false, sharperHudlessFailed = false, plainFailed = false, plainHudlessFailed = false;
 		std::atomic_bool fastNetworks = true;
-		std::atomic_bool acoRdna2 = false;
 		std::atomic_bool skipWaits = true;
 		std::atomic_bool reuse = true;          // the network port runs, or XeFG's own default network
-		std::atomic_bool unetScale = true;      // on int8 dot products, or on XeFG's own default network
+		std::atomic_bool unetScale = true;      // on all of the port's paths but LinAlg, or on XeFG's own default network
 		std::atomic_bool unetThreeQuarters = true; // only on the first
 	};
 	inline Offers offers;
@@ -263,6 +265,8 @@ namespace Plugin
 	// Cleaner UI starts to go by the game's HUDless image, or stops because the image can't be one: share is how much of the screen has been
 	// different from the shown one, in %
 	void CleanUiImage(const TunedMap::BareWatch& watch);
+	// And the single pairs that go without while it does, once per pair
+	void CleanUiPairs(TunedMap::BareWatch& watch);
 
 	// What Cleaner UI went by in a composition (Options::cleanUiActive), which the log tells whenever it changes for good
 	void CleanUiRuns(int32_t active);

@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Specialize PortConvDot.comp for RADV on RDNA 2. Build with glslang 16+ and SPIRV-Tools.
-Optional argument: vkGetPipelineCacheData from these four kernels, for a single device/driver.
-Without it the portable SPIR-V builds the same pipelines at runtime.
 """
 from pathlib import Path
-import struct
 import subprocess
-import sys
 import tempfile
 
 here = Path(__file__).resolve().parent
@@ -58,9 +54,3 @@ lines += ['inline constexpr PortCoopKernel AcoKernels[] = {', *roots, '};', '',
           'struct AcoFlow { PortDotConv conv; bool channelsFirst; };',
           'inline constexpr AcoFlow AcoFlows[] = {', *convs, '};', '']
 (here / 'AcoRdna2.h').write_text('\n'.join(lines))
-cache = Path(sys.argv[1]).read_bytes() if len(sys.argv) > 1 else None
-if cache:
-    if len(cache) < 32 or struct.unpack_from('<III', cache) != (32, 1, 0x1002):
-        raise ValueError('Expected an AMD Vulkan pipeline cache with a version 1 header')
-data = array('AcoFlowCache', cache) if cache else ['inline constexpr uint8_t AcoFlowCache[32]{};', '']
-(here / 'AcoCache.h').write_text('\n'.join(banner + data))

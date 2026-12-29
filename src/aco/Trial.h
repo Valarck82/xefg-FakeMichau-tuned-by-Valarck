@@ -85,6 +85,9 @@ namespace Aco22
             done = false;
         }
 
+        static constexpr float Less = 0.985f;
+        bool Lower(unsigned i) const { return median[i] < median[selected] * Less; }
+
         void Decide()
         {
             done = true;
@@ -112,12 +115,12 @@ namespace Aco22
                 if (i >= variants || i == selected)
                     continue;
                 const auto c = Compare(i, selected);
-                const bool lower = median[i] < median[selected] * 0.985f, faster = c.ratio < 0.985f;
-                if (lower && faster && (c.consistent || series >= Series))
+                if (Lower(i) && c.ratio < Less && (c.consistent || series >= Series))
                     selected = i;
-                else
-                    unclear |= lower || faster;
             }
+            // Only against what was taken in the end: what one of them left open with the one before doesn't matter any more
+            for (unsigned i = 0; i < variants; ++i)
+                unclear |= i != selected && (Lower(i) || Compare(i, selected).ratio < Less);
             if (unclear && series < Series)
             {
                 ++series;

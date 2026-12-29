@@ -435,6 +435,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		const auto* counts = reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped);
 		if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, device->uiPair))
 			Plugin::CleanUiImage(pso.bareWatch);
+		Plugin::CleanUiPairs(pso.bareWatch);
 		images.byBare = pso.bareWatch.use || (only && pso.bareWatch.look);
 		if (images.byBare || pso.bareWatch.look)
 		{
