@@ -12,6 +12,7 @@ bash check.sh
 python3 pack.py
 python3 direct_targets.py
 python3 flow_objects.py
+python3 full_waits.py
 g++ -std=c++20 check_flow.cpp -o ../../obj/aco/check_flow
 ../../obj/aco/check_flow ../../obj/aco/flow
 ```
@@ -23,6 +24,8 @@ The flow generator compiles the dedicated refinement shader and three coarse var
 dispatch axes and packages only identical instruction streams with per-target metadata. The last check
 reconstructs all 35 objects and compares them byte for byte against the compiler output.
 These checks do not predict game performance or driver compatibility.
+full_waits.py then changes two things in all 35, which check_flow no longer compares: the wait before the barrier, and MEM_ORDERED.
+Its header says why.
 
 ## The fusion U-Net
 
@@ -49,12 +52,20 @@ pair, and measures again when they contradict each other or ACO is turned on in 
 ## Before the game uses any of it
 
 A driver may load an object and still run it with other registers. Then the kernels end without writing, and their time alone
-would make them the fastest. So `src/aco/Check.h` compares outputs in the game first: for a few seconds, from time to time, one layer
-runs once more on the machine code into a buffer of its own, and 512 KB of it and of the regular output are compared on the CPU
-when the GPU is done. The regular kernels' output is the one that goes on. When every byte of all layers of a network has been
-seen, its measuring starts. The flow nets have to be the same byte for byte. In the U-Net 1 of 256 may be 1 apart, for the
+would make them the fastest. So `src/aco/Check.h` compares outputs in the game first, 512 KB at a time, on the CPU when the GPU is done.
+
+- A flow net's six layers all run once more on the machine code after the frame has all it needs, with the same objects, tensors and
+  barriers as in use. The last tensor, which a later evaluation may read, gets back what it had. Every byte of every layer three times.
+- One of the U-Net's layers runs once more on the machine code, into a buffer of its own. Every byte of every layer once.
+
+When that is done the network's measuring starts. The flow nets have to be the same byte for byte. In the U-Net 1 of 256 may be 1 apart, for the
 rounding of its floats. Two wrong pieces in a row turn ACO off on the device, and the log says which layer, how
-much of it wasn't written and the driver's version. `check_check.cpp` has the cases that need no GPU.
+much of it wasn't written and the driver's version.
+
+A fault that only comes now and then can get past that. So while ACO is in use a regular kernel makes one random layer again, every
+16 recordings and after 256 right pieces every 64, and a random piece is compared with what was shown. A wrong one is followed by
+the same layer at once, and the second wrong one ever turns ACO off. What is shown until then is wrong: this limits a fault, it doesn't
+prevent it. `check_check.cpp` has the cases that need no GPU.
 
 At XeFG's resolution layers 0 and 11 stay on DXIL, since they use XeFG's textures. At 3/4 and 1/2 all twelve have one.
 
