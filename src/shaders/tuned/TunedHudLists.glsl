@@ -54,18 +54,17 @@ uint drawnAt(ivec2 tile) { const ivec2 all = squaresOf(); return ProvenAny + 1u 
 uint drawnCountAt(uint which) { return drawnAt(ivec2(0, int(tilesOf().y))) + which; }
 #define manyDrawn() (max(lists[drawnCountAt(0u)], lists[drawnCountAt(1u)]) * 300u >= tilesOf().x * tilesOf().y)
 bool isDrawn(uint squares) { return (squares & squares >> 1u & 0x55555555u) != 0u; } // any of them at 3
-// Whether any square has some from one place to another, in pixels: it's sure there, or almost, next to a sure one of its tile
-bool drawnIn(vec2 from, vec2 to)
+// Of the nine tiles that what is up to 9 pixels away from a place may be in, the i, or the last one again: where it is, and its squares that are
+// there, by the higher bit of each. Whether there's any there: it's sure, or almost, next to a sure one of its tile (inSquares)
+ivec2 squaresBy(vec2 at, int i, out uint those)
 {
-    const ivec2 all = ivec2(pc.limit.xy) - 1, lo = clamp(ivec2(floor(from)), ivec2(0), all) >> 2, hi = clamp(ivec2(floor(to)), ivec2(0), all) >> 2;
-    for (int y = lo.y >> 2; y <= hi.y >> 2; y++) for (int x = lo.x >> 2; x <= hi.x >> 2; x++)
-    {
-        const uvec2 a = uvec2(max(lo - ivec2(x, y) * 4, ivec2(0))), b = uvec2(3 - min(hi - ivec2(x, y) * 4, ivec2(3)));
-        const uint squares = lists[drawnAt(ivec2(x, y))], row = 0xAAu >> b.x * 2u & 0xAAu << a.x * 2u; // of each square, the bit of 2 and of 3
-        if ((squares & row * 0x01010101u & 0xFFFFFFFFu >> b.y * 8u & 0xFFFFFFFFu << a.y * 8u) != 0u && isDrawn(squares)) return true;
-    }
-    return false;
+    const ivec2 all = ivec2(pc.limit.xy) - 1, lo = clamp(ivec2(floor(at - 9.0)), ivec2(0), all) >> 2, hi = clamp(ivec2(floor(at + 9.0)), ivec2(0), all) >> 2;
+    const ivec2 tile = min((lo >> 2) + ivec2(i % 3, i / 3), hi >> 2);
+    const uvec2 a = uvec2(max(lo - tile * 4, ivec2(0))), b = uvec2(3 - min(hi - tile * 4, ivec2(3)));
+    those = (0xAAu >> b.x * 2u & 0xAAu << a.x * 2u) * 0x01010101u & 0xFFFFFFFFu >> b.y * 8u & 0xFFFFFFFFu << a.y * 8u;
+    return tile;
 }
+bool inSquares(uint squares, uint those) { return (squares & those) != 0u && isDrawn(squares); }
 // Whether one of those is recent. known: there was a pair before
 const uint Proven = 120u;
 bool isProven(uint had, uint stamp, bool known) { return had != 0u && had < 256u && (had == stamp || known && (stamp + 255u - had) % 255u < Proven); }
