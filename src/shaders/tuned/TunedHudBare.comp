@@ -34,6 +34,12 @@ layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
 #include "TunedHudLists.glsl"
 #include "TunedHudApart.glsl"
 shared uint found;
+shared uint full; // whether all of the tile is looked at
+#ifdef MADE
+#define Whole 65472.0
+#else
+#define Whole (full != 0u ? 65472.0 : 32736.0)
+#endif
 shared int detail, detailShows, coarse, coarseShows, coarseShown;
 shared float sums[64];
 shared uint redGreen, blue; // of the scene, for its mean
@@ -74,7 +80,7 @@ void turn()
 
 void main()
 {
-    if (gl_LocalInvocationIndex == 0u) { found = 0u; detail = 0; detailShows = 0; coarse = 0; coarseShows = 0; coarseShown = 0; redGreen = 0u; blue = 0u; }
+    if (gl_LocalInvocationIndex == 0u) { found = 0u; full = 0u; detail = 0; detailShows = 0; coarse = 0; coarseShows = 0; coarseShown = 0; redGreen = 0u; blue = 0u; }
     barrier();
 #ifdef MADE
     [[branch]] if (texelFetch(ways, ivec2(gl_WorkGroupID.xy), 0).y == 0.0)
@@ -96,30 +102,63 @@ void main()
 #endif
     const uvec2 q = gl_GlobalInvocationID.xy * 2u;
     vec3 a[4], b[4], c[4];
-    [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
-    atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
     uint here = 0u;
-    [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], b[i])) here |= 1u; // what isn't in the image
     // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
-    const bool follows = pc.flowLast.w > 255u, last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
-    // What isn't as it was in the older frame, and of it what isn't in the image either. One of every four squares of 4 x 4 pixels is enough to
-    // count the tiles by, each time others: most of what this pass takes is reading the frames, and that one says nothing else without interface
+    const bool follows = pc.flowLast.w > 255u;
+    // Most of what this pass takes is reading the frames, and most of them has no interface, which is mostly where it was. Where there was some
+    // and next to it all of the pixels are looked at. In the other tiles two of the squares of 8 x 8, across from each other so that no line
+    // goes through a tile unseen, each time the other two, and all of the tile once there's some in them
+    const bool mine = ((gl_LocalInvocationID.x >> 2u) + (gl_LocalInvocationID.y >> 2u) + pc.flowLast.w & 1u) == 0u;
+#ifdef MADE
+    const bool all = true, looks = true;
+#else
+    if (gl_LocalInvocationIndex < 9u)
+    {
+        const ivec2 beside = ivec2(gl_WorkGroupID.xy) + ivec2(gl_LocalInvocationIndex % 3u, gl_LocalInvocationIndex / 3u) - 1;
+        if (!follows || texelFetch(before, clamp(beside, ivec2(0), textureSize(before, 0) - 1), 0).x > 0.0) atomicOr(full, 1u);
+    }
+    barrier();
+    const bool all = full != 0u;
+    bool looks = all || mine;
+#endif
+    [[unroll]] for (int turn = 0; turn < 2; turn++)
+    {
+        [[branch]] if (turn == 0 ? looks : !looks && full != 0u)
+        {
+            [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+            [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+            const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
+            atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], b[i])) here |= 1u; // what isn't in the image
+#ifndef MADE
+            if (!all && here != 0u) atomicOr(full, 1u);
+#endif
+        }
+#ifdef MADE
+        break;
+#else
+        if (turn == 0) barrier();
+#endif
+    }
+#ifndef MADE
+    looks = looks || full != 0u;
+#endif
+    const bool last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
+    // What isn't as it was in the older frame, and of it what isn't in the image either. Those of the
+    // pixels that are always looked at are enough to count the tiles by, and the older frame says nothing else without interface
 #ifdef MADE
     const bool counts = false; // the image is known to be of use
 #else
-    const uvec2 square = gl_LocalInvocationID.xy >> 1u;
-    const bool counts = ((square.x + 2u * square.y + pc.flowLast.w) & 3u) == 0u;
+    const bool counts = mine;
 #endif
-    [[branch]] if (counts || last || (here & 1u) != 0u)
+    [[branch]] if (looks && (counts || last || (here & 1u) != 0u))
     {
         [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
         if (counts) [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], c[i])) here |= apart(a[i], b[i]) ? 6u : 2u;
     }
     // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (TunedHudSway.comp)
     float sum = 0.0;
-    [[branch]] if (last || (here & 1u) != 0u)
+    [[branch]] if (looks && (last || (here & 1u) != 0u))
     {
         vec3 d[4];
         [[unroll]] for (uint i = 0u; i < 4u; i++) d[i] = texelFetch(bareOlder, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
@@ -157,7 +196,7 @@ void main()
         imageStore(small, ivec2(gl_WorkGroupID.xy * 4u + o), vec4((sums[i] + sums[i + 1u] + sums[i + 8u] + sums[i + 9u]) / 32.0));
     }
     if (gl_LocalInvocationIndex != 0u) return;
-    lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / 65472.0);
+    lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / Whole);
 #ifndef MADE
     if (!follows || !BareSways) lists[drawnAt(ivec2(gl_WorkGroupID.xy))] = 0u; // TunedHudDrawn.comp goes after it with TunedHudSway.comp
 #endif

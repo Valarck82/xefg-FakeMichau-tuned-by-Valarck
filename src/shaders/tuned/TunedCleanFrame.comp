@@ -56,11 +56,20 @@ vec3 around(ivec2 at, vec3 own)
     const uint start = drawn(at) ? 0u : 1u;
     [[unroll]] for (uint i = 0u; i < 8u; i++)
     {
-        // Two out of it in a row: the first one may be the rim
-        ivec2 p = at;
-        uint far = 0u, away = start;
-        do { p += Ways[i]; far++; away = drawn(p) ? 0u : away + 1u; } while (away < 2u && far < Reach);
-        if (away >= 2u && inside(p)) sum += vec4(without(p), 1.0) / float(far * far * uint(dot(vec2(Ways[i]), vec2(Ways[i]))));
+        // Two out of it in a row: the first one may be the rim. All of a square of 4 x 4 pixels is the same, so it goes from square to square
+        ivec2 p = at + Ways[i];
+        uint far = 1u, away = start;
+        [[loop]] while (far <= Reach && inside(p))
+        {
+            const ivec2 to = mix(p & 3, 3 - (p & 3), greaterThan(Ways[i], ivec2(0))); // the pixels of the square that are left
+            const uint left = uint(min(Ways[i].x == 0 ? 3 : to.x, Ways[i].y == 0 ? 3 : to.y));
+            const bool has = drawn(p);
+            const uint go = has ? left + 1u : min(left + 1u, 2u - away);
+            away = has ? 0u : away + go;
+            if (away >= 2u) { p += Ways[i] * int(go - 1u); far += go - 1u; break; }
+            p += Ways[i] * int(go); far += go;
+        }
+        if (away >= 2u && far <= Reach && inside(p)) sum += vec4(without(p), 1.0) / float(far * far * uint(dot(vec2(Ways[i]), vec2(Ways[i]))));
     }
     return sum.w > 0.0 ? sum.xyz / sum.w : own;
 }
