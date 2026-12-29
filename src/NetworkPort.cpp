@@ -2120,6 +2120,7 @@ namespace
 		if (checks.direct)
 			DeferredDestroy::Add(std::move(checks.direct));
 		checks.targetBytes = 0;
+		checks.idle = 0; // the next ones have their time too
 		checks.flight = {};
 	}
 
@@ -2146,7 +2147,7 @@ namespace
 		}
 		constexpr uint64_t Piece = Aco22::Check::Piece;
 		const uint8_t* data = nullptr;
-		// The ticket alone doesn't say that the pieces are there: the GPU may copy it before them. AcoCheckReady has seen to it that
+		// The ticket alone doesn't say that the pieces are there: the GPU may copy it before them. AcoCheckFree has seen to it that
 		// done goes by the GPU
 		const bool due = ++flight.recordings > 2 && flight.done && flight.done();
 		// The list may never have run: its buffers go, and the piece is recorded again
@@ -2196,6 +2197,10 @@ namespace
 		Log::Warn("ACO check: {}. ACO stays off, the regular kernels run: {} with driver {} doesn't run its machine code as it should. "
 			"Another driver version may", what, port.acoTarget.name, DriverVersion(port.device));
 		port.acoWrong = true;
+		Plugin::ReportAcoFault(std::format("{} layer {} ({}), {}x{}{}\n{} of {} bytes differ, {} of {} pixels not written\n"
+			"First at {},{} channel {}: {} instead of {}\nDriver {}", AcoNetNames[flight.net], flight.layer, flight.kernel, s.width, s.height,
+			flight.watch ? ", in use" : "", found.wrong + found.close, found.bytes, found.missing, found.pixels, found.x, found.y,
+			found.channel, found.aco, found.regular, DriverVersion(port.device)));
 		Plugin::options.acoDxWrong = true;
 		Plugin::options.acoDxStatus = 0;
 		Plugin::acoUNet = 0;
@@ -2209,9 +2214,8 @@ namespace
 	}
 
 	// Whether a piece can be compared in this recording: one at a time, and the times that are being taken are of the network alone
-	bool AcoCheckReady()
+	bool AcoCheckFree()
 	{
-		constexpr uint64_t Piece = Aco22::Check::Piece;
 		auto& checks = port.acoChecks;
 		// Without the GPU's progress a piece could be read before it's all there, and pass or fail for what an earlier one left. No
 		// piece is compared then, so ACO isn't taken. The first evaluation never knows
@@ -2222,8 +2226,15 @@ namespace
 			return false;
 		}
 		checks.unknown = 0;
-		return !checks.flight.on && !Plugin::options.profile && !Timing::MeasureState().running &&
-			(checks.fill || (checks.fill = CreateBuffer(Piece + 256, D3D12_HEAP_TYPE_UPLOAD))) &&
+		return !checks.flight.on && !Plugin::options.profile && !Timing::MeasureState().running;
+	}
+
+	// And with its buffers. Only once a piece is due: until one is sent, CollectAcoCheck counts them as idle
+	bool AcoCheckReady()
+	{
+		constexpr uint64_t Piece = Aco22::Check::Piece;
+		auto& checks = port.acoChecks;
+		return AcoCheckFree() && (checks.fill || (checks.fill = CreateBuffer(Piece + 256, D3D12_HEAP_TYPE_UPLOAD))) &&
 			(checks.readback || (checks.readback = CreateBuffer(2 * Piece + 256, D3D12_HEAP_TYPE_READBACK)));
 	}
 
@@ -2408,7 +2419,7 @@ namespace
 		const ConvConfig& cfg, const std::vector<uint32_t>* const k[Layers], const std::vector<Capture>& c)
 	{
 		auto& check = port.acoChecks.nets[net];
-		if (!AcoCheckReady() || !check.Watch())
+		if (!AcoCheckFree() || !check.Watch() || !AcoCheckReady())
 			return;
 		const uint32_t i = 2 + check.WatchLayer(6);
 		const auto& t = part.tensors;
@@ -4216,7 +4227,7 @@ namespace
 		if ((compare || native) && !reuse)
 			test.timer.End(list);
 		// Now and then a layer that has just been shown from ACO once more on the regular kernels, as in WatchFlow
-		if (nativeRoute && !reuse && AcoCheckReady() && check.Watch())
+		if (nativeRoute && !reuse && AcoCheckFree() && check.Watch() && AcoCheckReady())
 			if (const uint32_t i = check.WatchLayer(UNetLayers, [&](uint32_t l) { return nativeOf(l) != nullptr; }); i < UNetLayers)
 			{
 				const Tensor& shown = *outputOf(i);
