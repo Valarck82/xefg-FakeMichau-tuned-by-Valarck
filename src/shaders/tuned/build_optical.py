@@ -52,8 +52,10 @@ def write(kernel, arrays):
 write("TunedOptical", [("OpticalComposition", ()), ("MapComposition", ("MAP",)), ("OpticalComposition8", ("BITS8",))])
 # LIST: which of TunedHudLists.glsl's a composition goes through
 PLAIN, MASK, LAYER = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles"
+DRAWN = "LIST=DrawnTiles"
 write("TunedCompositionQuads", [("QuadComposition", ()), ("QuadCompositionList", (PLAIN,)), ("QuadCompositionBare", ("BARE", LAYER)),
-                                ("QuadCompositionSway", ("BARE", "SWAY", MASK)), ("QuadCompositionMade", ("BARE", "MADE", LAYER))])
+                                ("QuadCompositionSway", ("BARE", "SWAY", MASK)), ("QuadCompositionDrawn", ("BARE", "DRAWN", DRAWN)),
+                                ("QuadCompositionMade", ("BARE", "MADE", LAYER))])
 write("TunedHud", [("HudMask", ()), ("HudMaskSmall", ("SMALL",))])
 write("TunedHudTiles", [("HudTilesBare", ("BARE",))])
 write("TunedHudGrow", [("HudGrow", ())])
@@ -61,7 +63,6 @@ write("TunedHudNear", [("HudNear", ())])
 write("TunedHudLayer", [("HudLayer", ())])
 write("TunedHudBare", [("HudBare", ()), ("HudBareMade", ("MADE",))])
 write("TunedHudDrawn", [("HudDrawn", ())])
-write("TunedCleanFrame", [("CleanFrame", ())])
 write("TunedHudMade", [("HudMade", ()), ("HudMadeOlder", ("FIX",)), ("HudMadeRaw", ("RAW",))])
 write("TunedHudSway", [("SwayCoarse", ("COARSE",)), ("SwayFine", ("FINE",)), ("SwaySpread", ("SPREAD",))])
 write("TunedSharpQuads", [("SharpComposition", ()), ("SharpColumns", ("COLUMNS",)),

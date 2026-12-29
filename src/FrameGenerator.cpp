@@ -1779,9 +1779,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	// Only a whole one of the back buffer's size: Cleaner UI's kernels take both at the same pixels
-	frame.bareValid = frame.matchedValid = frame.cleanValid = false;
-	if (!wantsBare)
-		KeepForGpu(frame.bare), KeepForGpu(frame.clean);
+	frame.bareValid = frame.matchedValid = false;
+	if (!wantsBare && frame.bare)
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(frame.bare)));
 	bool takesBare = false;
 	// A game may give the back buffer itself: it has the interface too, and it isn't in the state that such an image comes in
 	if (bare && bare != backbuffer && !(D3D12OnVk::IsDevice(device.Get()) && D3D12OnVk::SameImage(bare, backbuffer)))
@@ -2001,26 +2001,6 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const float frameTime = time > 0.0f ? time : (float)frameIndex * (1.0f / (float)(frameCount + 1));
 	const float flowTime = middle ? frameTime : 0.0f;
 
-	// And XeFG without it, where Cleaner UI's passes put it back: the newer frame is written with the pair's first evaluation
-	NetworkPort::CleanFrames clean;
-	if (auto &older = context->frames[context->previous], &newer = context->frames[context->current]; cleanPair && bare[0] && !Timing::CurrentShot().number)
-	{
-		clean.shown[0] = older.backbuffer.Get(), clean.shown[1] = newer.backbuffer.Get();
-		clean.first = frameIndex == 1;
-		if (clean.first && (D3D12OnVk::IsDevice(device.Get()) ? D3D12OnVk::CleanFrameWanted(device.Get(), cleanPair, settings.width, settings.height)
-			: NetworkPort::CleanFrameWanted(cleanPair, settings.width, settings.height)))
-		{
-			auto desc = newer.backbuffer->GetDesc();
-			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-			if (Ensure(device.Get(), newer.clean, desc))
-				clean.clean[1] = newer.clean.Get();
-		}
-		if (!clean.first && newer.cleanValid)
-			clean.clean[1] = newer.clean.Get();
-		if (older.cleanValid)
-			clean.clean[0] = older.clean.Get();
-	}
-
 	const bool skipWaits = Plugin::options.skipWaits && D3D12OnVk::IsDevice(device.Get());
 	if (skipWaits)
 		D3D12OnVk::SkipWaits(cmdList, true);
@@ -2029,7 +2009,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	{
 		const auto grid = context->frames[context->current].data.motionVectors.size;
 		D3D12OnVk::MotionGrid(cmdList, grid.x, grid.y, Plugin::options.columnSplat);
-		D3D12OnVk::CleanUi(cmdList, cleanPair, bare[0], bare[1], &clean);
+		D3D12OnVk::CleanUi(cmdList, cleanPair, bare[0], bare[1]);
 	}
 
 	// At 2X the only frame is the middle one, as XeFG runs it
@@ -2056,13 +2036,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			scaleFlows ? flowTime : 0.0f, { scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1, frameIndex - 1, frameCount },
 			context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !Timing::CurrentShot().number,
 			{ settings.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp && !Timing::CurrentShot().number,
-				cleanPair, { bare[0], bare[1] }, &clean, Plugin::options.cleanUi && settings.uiMode == XEFGD_UI_MODE_AUTO },
+				cleanPair, { bare[0], bare[1] }, Plugin::options.cleanUi && settings.uiMode == XEFGD_UI_MODE_AUTO },
 			settings.model == XeFGModels::Hlsl);
 	}
-
-	context->frames[context->current].cleanValid |= clean.written;
-	if (clean.goes)
-		params.prev.backBuffer.pResource = clean.clean[0], params.next.backBuffer.pResource = clean.clean[1];
 
 	// Bind only the current position and only for this Execute. OptiScaler need not
 	// expose future destinations. Success alone doesn't prove the target was written.

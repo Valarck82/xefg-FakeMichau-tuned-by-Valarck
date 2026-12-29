@@ -10,7 +10,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // composition as games use it: neither the modes with an image of the HUD (word 14 from 2 to 5) nor the debug squares (word 15), which
 // TunedOptical.comp still does. HUD: without the copies of the interface (TunedHud.glsl). LAYER, with HUD: of the tiles whose interface is
 // told apart from the scene. BARE: of the tiles with interface where the game gives an image without it (TunedHudBare.glsl). SWAY, with
-// BARE: of the ones where it goes from one place to another. MADE, with BARE: where that image is one of TunedHudMade.comp's.
+// BARE: of the ones where it goes from one place to another. MADE, with BARE: where that image is one of TunedHudMade.comp's. DRAWN, with
+// BARE: of the ones that have what the game draws in both images over the scene, or read from ones with it (TunedHudDrawn.comp).
 layout(push_constant) uniform Params
 {
     uvec4 unused;
@@ -290,6 +291,9 @@ void main()
         const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
 #ifdef MADE
         behindHas = has[i];
+#endif
+#ifdef DRAWN
+        place = at + vec2(pc.source.zw);
 #endif
 #ifdef SWAY
         const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,

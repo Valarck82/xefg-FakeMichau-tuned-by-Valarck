@@ -73,9 +73,6 @@ private:
 		// The same with the shown image's colors, where something changes them after it (MatchHudless), which is used in its place
 		ComPtr<ID3D12Resource> matched;
 		bool matchedValid = false;
-		// backbuffer without the interface, for XeFG (NetworkPort::CleanFrames)
-		ComPtr<ID3D12Resource> clean;
-		bool cleanValid = false;
 		// The game's own 16-bit HDR colors where the two above are HDR10 ones, only where they're needed (CaptureColor)
 		ComPtr<ID3D12Resource> exactBackbuffer;
 		ComPtr<ID3D12Resource> exactHudless;

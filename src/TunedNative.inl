@@ -32,13 +32,11 @@ constexpr uint32_t NativeSets = 4; // of them in a heap: new images take the nex
 // And after all of those, the ones of Cleaner UI by the game's image without interface: that image is another one with each pair of real
 // frames, so each takes the next set, which no pair that the GPU still has to run is using
 constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 18, NativeBareSpreadAt = 26,
-	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareShownAt = 41, NativeBareDescriptors = 43, NativeBareSets = 8;
-// And the ones of the pass that writes a real frame without interface, once per pair too
-constexpr uint32_t NativeCleanDescriptors = 5;
-constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + (NativeBareDescriptors + NativeCleanDescriptors) * NativeBareSets;
+	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareDescriptors = 41, NativeBareSets = 8;
+constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
-enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, NativeLists };
+enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, NativeLists };
 constexpr uint32_t NativeListStart[4] = { 64, 0, 1, 0 };
 
 // An image of the dll's own, or the buffer of the lists, which has no format: written by a kernel and then read by others
@@ -82,12 +80,6 @@ struct Native
 	uint32_t bareCurrent = 0, bareSet = 0;
 	uint64_t barePair = 0;
 	TunedMap::BareWatch bareWatch;
-	// The real frames that XeFG gets without interface (NetworkPort::CleanFrames): the last pair whose composition put it back by the game's
-	// images, 0 once an evaluation starts until its own did, and what it went with
-	uint64_t bareRan = 0;
-	uint32_t bareRanWith = 0, cleanTurn = 0;
-	uint64_t cleanPair = 0; // the last one whose first evaluation went by those frames
-	TunedMap::CleanWatch cleanWatch;
 	// The warp whose last composition was one that the kernels do, and that composition's HUD mode and debug squares
 	ID3D12PipelineState* matched = nullptr;
 	uint32_t uiMode = 0, debug = 0;
@@ -105,11 +97,6 @@ struct Native
 	bool Sharpens() const { return Quads() || Hudless(); }
 	// This pair's descriptors of the ones for the game's image, counted from the set in use as the others are
 	uint32_t BareAt(uint32_t at) const { return NativeDescriptors * (NativeSets - set) + NativeBareDescriptors * bareSet + at; }
-	uint32_t CleanAt() const { return NativeDescriptors * (NativeSets - set) + NativeBareDescriptors * NativeBareSets + NativeCleanDescriptors * (cleanTurn % NativeBareSets); }
-	D3D12_GPU_DESCRIPTOR_HANDLE Handle(uint32_t at) const
-	{
-		return { heap->GetGPUDescriptorHandleForHeapStart().ptr + uint64_t(first + set * NativeDescriptors + at) * port.increment };
-	}
 };
 
 // By reference in a Recording: never moves. With lock held
@@ -171,7 +158,8 @@ const char* NativeKernelFailed(const uint8_t* blob)
 		port.nativeFailed |= OwnCleanUiQuads;
 		return "Cleaner UI while Sharper motion is off";
 	}
-	if (among({ &NativeHudBare, &NativeHudDrawn, &NativeCleanFrame, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsSway }))
+	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsSway,
+		&NativeHudDrawn, &NativeQuadsDrawn }))
 	{
 		port.nativeFailed |= OwnCleanUiBare;
 		return "Cleaner UI by the game's HUDless image";
@@ -446,16 +434,6 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 	return true;
 }
 
-// The descriptor of a real frame, to be read
-void WriteNativeShown(const Native& native, uint32_t at, ID3D12Resource* image)
-{
-	D3D12_CPU_DESCRIPTOR_HANDLE handle = native.heap->GetCPUDescriptorHandleForHeapStart();
-	handle.ptr += SIZE_T(native.first + native.set * NativeDescriptors + at) * port.increment;
-	D3D12_SHADER_RESOURCE_VIEW_DESC view{ TypedFormat(image->GetDesc().Format), D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING };
-	view.Texture2D.MipLevels = 1;
-	port.device->CreateShaderResourceView(image, &view, handle);
-}
-
 // Takes the images to be written, or read by what comes after
 void NativeAccess(ID3D12GraphicsCommandList* list, std::initializer_list<NativeImage*> written, std::initializer_list<NativeImage*> read)
 {
@@ -478,18 +456,11 @@ void NativeAccess(ID3D12GraphicsCommandList* list, std::initializer_list<NativeI
 		barrier(list, UINT(barriers.size()), barriers.data());
 }
 
-// Cleaner UI by the game's image without interface, for a pair of real frames: its descriptors, in the next set of them. shown: the frames with
-// it, if XeFG has got the ones without, and then game is the game's newer image
-void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2], ID3D12Resource* const (&shown)[2], ID3D12Resource* game)
+// Cleaner UI by the game's image without interface, for a pair of real frames: its descriptors, in the next set of them
+void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
 {
 	native.bareSet = (native.bareSet + 1) % NativeBareSets;
 	const NativeImage older{ frames[0], frames[0]->GetDesc().Format }, newer{ frames[1], frames[1]->GetDesc().Format };
-	if (shown[0])
-		for (uint32_t i = 0; i < 2; i++)
-			WriteNativeShown(native, native.BareAt(NativeBareShownAt) + i, shown[i]);
-	else
-		game = frames[1];
-	const NativeImage given{ game, game->GetDesc().Format };
 	const auto *maps = native.maps, *tiles = native.bareTiles, *smalls = native.smalls, *sways = native.sways, *lists = &native.lists;
 	const uint32_t i = native.bareCurrent, o = i ^ 1;
 	WriteNativeViews(native, native.BareAt(NativeBareCompositionAt), NativeQuadsSway, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists },
@@ -504,10 +475,10 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2], ID3D12R
 		{ 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareTilesAt), NativeHudTilesBare, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 13, &sways[0] },
 		{ 15, &tiles[i] }, { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists } });
-	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &given } });
+	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &newer } });
 }
 
-// What TunedHudBare.comp has counted, and last what TunedMap::CleanWatch goes by, to where the CPU reads it. The lists are left as they were
+// What TunedHudBare.comp has counted, to where the CPU reads it. The lists are left as they were
 void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
 {
 	D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
@@ -516,8 +487,6 @@ void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
 	barrier(list, 1, &b);
 	list->CopyBufferRegion(native.bareCounts.Get(), 0, native.lists.texture.Get(), NativeCountsAt(native.tilesX, native.tilesY),
 		TunedMap::BareWatch::Counts * 4);
-	list->CopyBufferRegion(native.bareCounts.Get(), TunedMap::BareWatch::Counts * 4, native.lists.texture.Get(),
-		NativeCountsAt(native.tilesX, native.tilesY) + TunedMap::BareWatch::Bytes(native.tilesX, native.tilesY) - TunedMap::CleanWatch::Counts * 4, TunedMap::CleanWatch::Counts * 4);
 	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
 	barrier(list, 1, &b);
 }
@@ -735,8 +704,8 @@ bool RecordNativeStem(Recording& r)
 		return desc.Width == w[38] && desc.Height == w[39];
 	};
 	bool bare = hud && r.uiBare[0] && whole(r.uiBare[0]) && whole(r.uiBare[1]) && !(port.nativeFailed & OwnCleanUiBare);
-	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeHudDrawn.blob, NativeCleanFrame.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
-		NativeQuadsBare.blob, NativeQuadsSway.blob }))
+	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
+		NativeQuadsBare.blob, NativeQuadsSway.blob, NativeHudDrawn.blob, NativeQuadsDrawn.blob }))
 		hud = bare = false; // while they're created, not the other way for a few pairs, whose images take a lot more memory
 	const bool only = Plugin::hudlessNvngx; // by it or not at all
 	bool look = false;
@@ -751,12 +720,12 @@ bool RecordNativeStem(Recording& r)
 				Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, r.uiPair))
 				Plugin::CleanUiImage(watch);
 			Plugin::CleanUiPairs(watch);
-			bare = watch.use || (only && watch.look) || r.uiShown[0], look = watch.look; // what XeFG makes of the ones without needs it back
+			bare = watch.use || (only && watch.look), look = watch.look;
 		}
 	}
 	hud = hud && (bare || !only);
 
-	NativeHandles sources = NativeSources(stem);
+	const NativeHandles sources = NativeSources(stem);
 	const NativeHandles mapHandles{ { 4, Descriptor(stem, Srv, 4) }, { 5, Descriptor(stem, Srv, full ? 4 : 5) }, { 8, Descriptor(stem, Srv, 8) } };
 	constexpr auto Cbv = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
 	const NativeHandles warpHandles{ { 0, flow }, { 2, Descriptor(stem, Srv, 2) }, { 3, Descriptor(stem, Srv, 3) }, { 4, Descriptor(stem, Srv, 4) },
@@ -795,16 +764,14 @@ bool RecordNativeStem(Recording& r)
 		if (finds)
 		{
 			native->bareCurrent ^= 1, native->barePair = r.uiPair;
-			WriteNativeBare(*native, r.uiBare, r.uiShown, r.uiGame);
+			WriteNativeBare(*native, r.uiBare);
 		}
-		if (bare && r.uiShown[0])
-			sources[20] = native->Handle(native->BareAt(NativeBareShownAt)), sources[21] = native->Handle(native->BareAt(NativeBareShownAt + 1));
 		// Which of its two counts of a pair TunedHudBare.comp writes and TunedHudTiles.comp reads: the image of its tiles' number
 		bareTurn = 2 * native->bareCurrent;
 		pass[0] = bare ? bareTurn : 2 * native->hudCurrent;
 		// Whether that one lists the tiles whose interface moves, v11.7's passes had a list there; the other counts, once per pair; and whether
-		// the image is known to be of use, as the ones made here are. And whether XeFG has got the frames without interface
-		pass[1] = !bare ? 4 : 1 | (finds ? 2 : 0) | (r.uiShown[0] ? 12 : native->bareWatch.known ? 4 : 0);
+		// the image is known to be of use, as the ones made here are
+		pass[1] = !bare ? 4 : 1 | (finds ? 2 : 0) | (native->bareWatch.known ? 4 : 0);
 	}
 	auto& n = *native;
 	const uint32_t i = n.hudCurrent, o = i ^ 1, tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
@@ -891,7 +858,8 @@ bool RecordNativeStem(Recording& r)
 		NativeAccess(r.list, { &lists }, { &n.sways[0], &smallNow });
 		RecordNative(r.list, n, NativeHudTilesBare, pass, sources, bare ? n.BareAt(NativeBareTilesAt) : NativeTilesAt + 7 * i,
 			TunedMap::Groups(tilesX, 8), TunedMap::Groups(tilesY, 8), "own UI tiles");
-		// What the game draws in both images, for the next real frame without interface. It writes words of the buffer that no other reads now
+		// What the game draws in both images. Next to that one, which may see a tile's from this pair or from the one before: a mark that is
+		// new is off the frames one pair later then
 		if (sways)
 			RecordNative(r.list, n, NativeHudDrawn, pass, sources, n.BareAt(NativeBareDrawnAt), tilesX, TunedMap::Groups(tilesY, 4), "own UI drawn in both");
 		NativeAccess(r.list, {}, { &lists });
@@ -903,89 +871,6 @@ bool RecordNativeStem(Recording& r)
 	r.after = &r.stemBarriers;
 	n.grid[0] = w[16], n.grid[1] = w[17], n.pixels = width * height;
 	return true;
-}
-
-// What else the passes that put the interface back go with. Right after a change, their kernels may not be there
-uint32_t NativeWith(const Recording& r)
-{
-	return (r.sharp ? 1 : 0) | (Plugin::options.columnSplat ? 2 : 0);
-}
-
-// The one that Cleaner UI ran last with for the XeFG context of a pair, by the game's images
-Native* NativeRan(uint64_t uiPair)
-{
-	const auto found = std::ranges::find_if(natives, [&](const auto& n) { return n->bareRan && n->bareRan >> 32 == uiPair >> 32; });
-	return found == natives.end() ? nullptr : found->get();
-}
-
-// NetworkPort::CleanFrameWanted. With lock held
-bool WantsClean(Native& n, uint64_t uiPair, uint32_t width, uint32_t height)
-{
-	return !n.failed && !n.hudFailed && !port.failed && !(port.nativeFailed & OwnCleanUiBare) && n.bareCounted && n.bareWatch.known &&
-		n.bareWatch.use && n.tilesX == TunedMap::Groups(width, 16) && n.tilesY == TunedMap::Groups(height, 16) &&
-		(n.bareRan == uiPair || TunedMap::Remembered(n.bareRan, uiPair)) &&
-		n.cleanWatch.Goes(n.bareCounted + TunedMap::BareWatch::Counts, uiPair, n.tilesX * n.tilesY);
-}
-
-// NetworkPort::CleanFrames, before XeFG records anything: the newer frame, by what the pairs before found that the game draws in both images
-void CleanNative(Recording& r, NetworkPort::CleanFrames& frames)
-{
-	frames.goes = false;
-	auto* found = NativeRan(r.uiPair);
-	if (!found)
-		return;
-	auto& n = *found;
-	const auto desc = frames.shown[1]->GetDesc();
-	const uint32_t width = uint32_t(desc.Width), height = desc.Height;
-	const bool wanted = WantsClean(n, r.uiPair, width, height), same = n.bareRanWith == NativeWith(r), ran = n.bareRan == r.uiPair;
-	n.bareRan = 0; // until this one's composition
-	if (!wanted || !(frames.first || ran) || !frames.clean[1])
-		return;
-	if (frames.first)
-	{
-		n.cleanTurn++;
-		const NativeImage target{ frames.clean[1], desc.Format }, older{ frames.shown[0], frames.shown[0]->GetDesc().Format },
-			newer{ frames.shown[1], desc.Format }, game{ r.uiBare[1], r.uiBare[1]->GetDesc().Format };
-		WriteNativeViews(n, n.CleanAt(), NativeCleanFrame, { { 20, &older }, { 21, &newer }, { 4, &game }, { 14, &target }, { 32, &n.lists } });
-		D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
-		b.Transition = { frames.clean[1], D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-			D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
-		barrier(r.list, 1, &b);
-		NativeAccess(r.list, { &n.lists }, {});
-		UavBarrier(r.list);
-		ID3D12DescriptorHeap* heaps[] = { n.heap.Get() };
-		r.list->SetDescriptorHeaps(1, heaps);
-		uint32_t words[TunedMap::CompositionWords]{};
-		words[0] = n.cleanTurn, words[1] = 3, words[12] = width, words[13] = height;
-		RecordNative(r.list, n, NativeCleanFrame, words, {}, n.CleanAt(), TunedMap::Groups(n.tilesX, 8), TunedMap::Groups(n.tilesY, 8), "own clean frame, counted");
-		UavBarrier(r.list);
-		words[1] = 2;
-		RecordNative(r.list, n, NativeCleanFrame, words, {}, n.CleanAt(), TunedMap::Groups(width, 8), TunedMap::Groups(height, 8), "own clean frame");
-		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-		barrier(r.list, 1, &b);
-		UavBarrier(r.list);
-		frames.written = true;
-	}
-	if (!same || !frames.clean[0] || !(frames.first || n.cleanPair == r.uiPair))
-		return;
-	n.cleanPair = r.uiPair;
-	static std::atomic_bool logged = false;
-	if (!logged.exchange(true))
-		Log::Info("Cleaner UI: XeFG gets the real frames without interface");
-	frames.goes = true;
-	r.uiGame = r.uiBare[1];
-	for (uint32_t i = 0; i < 2; i++)
-		r.uiShown[i] = frames.shown[i], r.uiBare[i] = frames.clean[i];
-}
-
-// XeFG got those and something else than the passes that put the interface back ran, so this generated frame has none
-void CleanMissed(const Recording& r)
-{
-	for (const auto& n : natives)
-		n->cleanWatch.Stop(r.uiPair);
-	static uint32_t times = 0;
-	if (std::has_single_bit(++times))
-		Log::Warn("Cleaner UI: a generated frame was left without interface, {} so far. XeFG gets the shown frames for a while", times);
 }
 
 // Whether the composition is one that the kernels do, after that warp
@@ -1039,20 +924,18 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 		const auto& lists = r.nativeBare ? r.native->lists : r.native->madeLists;
 		const uint32_t own = r.nativeBare ? r.native->BareAt(NativeBareCompositionAt) : at;
 		RecordNative(r.list, *r.native, NativePlain(r.sharp, full, r.ownSplat.shader), pc, handles, own, lists, PlainTiles, "own composition");
-		if (r.nativeBare && r.uiShown[0])
-			for (UINT reg : { 11u, 12u, 20u, 21u })
-				handles[reg] = r.native->Handle(r.native->BareAt(NativeBareShownAt) + (reg == 12 || reg == 21));
 		RecordNative(r.list, *r.native, r.nativeBare ? NativeQuadsBare : NativeQuadsMade, pc, handles, own, lists, LayerTiles,
 			r.nativeBare ? "own composition by HUDless" : "own composition by the frames without UI");
 		if (r.nativeBare)
+		{
+			RecordNative(r.list, *r.native, NativeQuadsDrawn, pc, handles, own, lists, DrawnTiles, "own composition by HUDless, drawn in both");
 			RecordNative(r.list, *r.native, NativeQuadsSway, pc, handles, own, lists, MaskTiles, "own composition by HUDless, swaying");
+		}
 	}
 	else
 		RecordNative(r.list, *r.native, !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.ownSplat.shader, hudless) : NativeQuads, pc,
 			handles, at, quads ? tilesX : blend.groups[0], quads ? tilesY : blend.groups[1], "own composition");
 
-	r.uiDone = hud && r.nativeBare;
-	r.native->bareRan = r.uiDone ? r.uiPair : 0, r.native->bareRanWith = NativeWith(r);
 	Plugin::options.opticalActive = true;
 	Plugin::options.fastWarpActive = 2;
 	Plugin::options.sharpActive = r.sharp ? 2 : 0;
