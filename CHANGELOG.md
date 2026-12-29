@@ -3,6 +3,12 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 34+vlck v23.1 (build 121)
+
+- **Cleaner UI is faster**, with the same image as in v23, in games that give a HUD-less image, in DX12 and on RADV. Finding where the UI
+  that moves went takes much less GPU time. On an RX 6700M at 1440p that is about 0.1 ms less per real frame in a test scene where a
+  little of the UI moves. The more of it moves, the more it saves, and UI that stays in its place takes the same as before.
+
 ## Build 34+vlck v23 (build 120)
 
 - **Cleaner UI has been reworked** for games that give a HUD-less image, in DX12 and on RADV. It takes less GPU time: on an RX 6700M
