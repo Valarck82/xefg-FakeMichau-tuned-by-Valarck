@@ -1,4 +1,5 @@
-# This branch only, not to be merged: compiles it and keeps the zip as an artifact of the run. Nothing is published
+# This branch only, not to be merged: compiles it, keeps the zip as an artifact of the run and leaves it in a draft release, as build.yml
+# does from testing, for release.yml to publish that same zip. Nothing is published here
 name: Build test
 
 on:
@@ -7,7 +8,7 @@ on:
     paths: [.github/workflows/test-artifact.yml, src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -70,3 +71,19 @@ jobs:
           name: test-build
           path: out
 
+      - name: Draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/version.sh
+          releases=repos/$GITHUB_REPOSITORY/releases
+          if [[ $(gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .id") ]]; then
+            echo "::error::$tag is already published"; exit 1
+          fi
+          # A newer build of the same version takes the place of its draft
+          for id in $(gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id"); do
+            gh api -X DELETE "$releases/$id"
+          done
+          gh release create "$tag" "out/$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "$title" --notes "Build $build (${GITHUB_SHA::7}), not published yet"
