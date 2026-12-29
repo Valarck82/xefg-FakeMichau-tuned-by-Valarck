@@ -940,6 +940,7 @@ namespace
 		MatrixTest matrixTest = MatrixTest::NotRun;
 		MatrixLayout matrixLayout = MatrixLayout::Rdna4;
 		uint32_t matrixTestFrames = 0;            // recordings since the test's
+		bool shortIntegers = false;               // SPIR-V kernels with 16-bit integers may run (D3D12OnVk::ShortIntegers)
 		uint32_t dotTable = 0;                    // PortDotConvs' for the device's subgroup size: 0 for 32, 1 for 64
 		// Whether the coarse and the refinement net being recorded take FlowConvs' kernels
 		bool fastCoarse = false, fastRefine = false;
@@ -1465,6 +1466,9 @@ namespace
 		return Plugin::options.fastNetworks && !port.dotTable && !port.fastFailed && (!port.dxilDots || port.wave32);
 	}
 
+	// And the U-Net's among them, or those with fewer products. As SPIR-V some of both take 16-bit integers, the flow nets' don't
+	bool FastUNet() { return FastNetworks() && (port.dxilDots || port.shortIntegers); }
+
 	// The flow nets' convs of TunedNetworks.h: the coarse one's Stride2In112, the refinement one's Stride2In32 and In64
 	std::span<const PortDotConv, 3> FlowConvs()
 	{
@@ -1797,6 +1801,7 @@ namespace
 		port.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		// The dot product kernels: SPIR-V on D3D12OnVk, DXIL on the others, of the device's subgroup or wave size
 		port.dxilDots = !D3D12OnVk::IsDevice(device);
+		port.shortIntegers = D3D12OnVk::ShortIntegers(device);
 		port.dotTable = (port.dxilDots ? WaveMatrix::DotWaveSize() : D3D12OnVk::DotSubgroupSize(device)) == 64;
 		// Only RDNA2, the one it's measured on: waves of 32 may not be the best for other GPUs.
 		// It's where the dot products are preferred, which takes Shader Model 6.6 and waves of 32 too
@@ -2846,7 +2851,7 @@ namespace
 		// Upstream's until the faster one is compiled. Settled once for the whole net: DotConv is asked several times
 		port.fastCoarse = r.path == Path::DotProduct && FastNetworks() &&
 			Ready(device.Get(), { { FlowConvs()[0].blob, FlowConvs()[0].size } });
-		if (r.path == Path::DotProduct && !port.dxilDots && FastNetworks())
+		if (r.path == Path::DotProduct && !port.dxilDots && FastUNet())
 			PrepareProducts(r.list, device.Get());
 		const bool cuda = r.path == Path::Cuda;
 		const bool early = Early(r.path);
@@ -3723,7 +3728,7 @@ namespace
 		// The SPIR-V paths, whose passes D3D12OnVk can hold a warp for
 		const bool vulkan = r.path == Path::CooperativeMatrix || (dot && !port.dxilDots);
 		// Seven layers with fewer products, at any size (RecordCoarse gets them ready)
-		const bool fewer = dot && !port.dxilDots && FastNetworks() && port.products.state == Products::Ready;
+		const bool fewer = dot && !port.dxilDots && FastUNet() && port.products.state == Products::Ready;
 		// Snapshot once per U-Net. The workgroup grid and the selected bytecode must stay together.
 		const bool dedicated = r.allowAco && dot && Plugin::options.fastNetworks && !port.acoUNetFailed && D3D12OnVk::Rdna2Aco(device.Get());
 		const bool acoProducts = dedicated && fewer && ReadyAcoProducts(device.Get());
@@ -3754,7 +3759,7 @@ namespace
 			Ready(device.Get(), { { last.blob, last.size } });
 		// The layers with a faster kernel that writes the same bytes, once they're all compiled
 		// The product kernels already supply all four tuned layers (0, 7, 9, 11).
-		bool fast = !fewer && dot && !scaled && FastNetworks();
+		bool fast = !fewer && dot && !scaled && FastUNet();
 		if (fast)
 		{
 			std::vector<Blob> blobs;

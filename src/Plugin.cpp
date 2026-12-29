@@ -390,7 +390,7 @@ namespace
 			: vulkan
 			? "Which kernels run the network, same output with all of them. The grayed ones can't run here.\n"
 			  "Stock: XeFG's own shaders.\n"
-			  "Auto: Cuda on Nvidia RTX, DP4a on RDNA2, Coop matrix on RDNA3 and RDNA4.\n"
+			  "Auto: Cuda on Nvidia RTX, DP4a on RDNA2, Coop matrix on RDNA3 and RDNA4, DP4a where the driver has none.\n"
 			  "DP4a: INT8 dot products.\n"
 			  "Coop matrix: INT8 matrices, needs VK_EXT_cooperative_matrix_maintenance1.\n"
 			  "Cuda: the tensor cores of Nvidia RTX GPUs, any driver.\n"

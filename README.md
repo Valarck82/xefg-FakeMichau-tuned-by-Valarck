@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 with selected changes from builds 27 through 33, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 with selected changes from builds 27 through 34, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -37,7 +37,8 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 - Compatible models share flow networks across generated frames at 3x and above.
 - RDNA3 and RDNA4 get the biggest boost thanks to reimplementing some shaders on INT8 matrices (WMMA or LinAlg on DX12,
   cooperative matrices on Vulkan) and optimizing the kernels to take advantage of that. LinAlg can be considered WIP.
-- RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan with RADV.
+- RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan, there with RADV and with AMD's Windows
+  driver, the latter by FakeMichau.
 - Nvidia RTX cards run them as CUDA kernels on their tensor cores, on DX12 and Vulkan with any driver, vkd3d-proton
   included. LinAlg takes over on DX12 where the CUDA kernels can't run.
 - vkd3d-proton doesn't expose INT8 WMMA, so on RADV XeFG runs on vkd3d-proton's Vulkan device through its
@@ -107,7 +108,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Variant** (Auto): which kernels run model `18`, the image is the same with all of them. It isn't saved: every start of the game is
   in Auto.
   - `Stock`: XeFG's own shaders.
-  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
+  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2, and in Vulkan games on RDNA3 and RDNA4 where the matrices can't run.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
     **Advanced → Lossy options → U-Net resolution → 1/2** and the half-size side frames work here too.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
@@ -175,5 +176,5 @@ See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 33, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 34, by Valarck in
 December 2026.
