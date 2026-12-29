@@ -257,6 +257,8 @@ namespace
 	{
 		const std::string name = Plugin::HudlessName();
 		const bool matched = Plugin::hudlessColors == Plugin::HudlessColors::Matched;
+		if (active == 2 && Plugin::hudlessHeld)
+			return name + " isn't of this screen, nothing is cleaned until it's gone";
 		if (active == 2)
 			return "Using " + name + (matched ? ", with its colors adapted to the frame's" : "");
 		if (active == 3)
@@ -919,22 +921,29 @@ void Plugin::CleanUiImage(const TunedMap::BareWatch& watch)
 	if (watch.again) // says nothing of the image
 		return;
 	// With colors that aren't the frame's, they may be learnt. With them and no UI to be seen for a while, the image may have it in it
-	if (watch.refused && (watch.matched ? watch.share || refusals >= 8 : watch.differs))
+	// The colors may have changed too while nothing is alike, as when an effect is turned on
+	if ((watch.refused || (watch.holds && !watch.matched)) && (watch.matched ? watch.share || refusals >= 8 : watch.differs))
 		hudlessColors = watch.matched ? Colors::Refused : Colors::Asked;
 	else if (auto asked = Colors::Asked; watch.use && !watch.matched) // it's right as it is, after a loading screen
 		hudlessColors.compare_exchange_strong(asked, Colors::Own);
+	hudlessRough = watch.rough;
+	hudlessHeld = watch.holds;
+	if (watch.matched && watch.known)
+		hudlessTrust = watch.holds ? Trusted - 1 : Trusted;
 	if (watch.use)
 		hudlessUnmatched = false;
 	if (refusals && std::has_single_bit(refusals))
 		FindMods(!watch.lacks && watch.share && refusals >= 4);
 	else if (watch.use)
 		FindMods(false);
-	if ((refusals && !std::has_single_bit(refusals)) || ++times > 40) // each one at first, then less and less often
+	if ((refusals && !std::has_single_bit(refusals)) || ++times > 120) // each one at first, then less and less often
 		return;
 	const char* const then = hudlessNvngx ? "Nothing is cleaned" : "Using UI detection";
 	if (refusals > 1)
 		Log::Info("Cleaner UI: {} was checked again, {} times in a row now", HudlessName(), refusals);
-	if (watch.use && watch.known)
+	if (watch.holds)
+		Log::Info("Cleaner UI: nothing in the frame is as in {}, as with a menu over the scene. It goes on when that is gone", HudlessName());
+	else if (watch.use && watch.known)
 		Log::Info("Cleaner UI: using {}{}, which differs from the frame in {} % of what moves", HudlessName(),
 			watch.matched ? " with its colors adapted" : "", watch.share);
 	else if (watch.same)
