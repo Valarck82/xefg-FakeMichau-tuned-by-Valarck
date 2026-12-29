@@ -120,6 +120,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
 - **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
   Use Quality tweaks and DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
+  It is off by default, because some users have seen damaged images with it and the cause is not known yet.
   It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
   the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.

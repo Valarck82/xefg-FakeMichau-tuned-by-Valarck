@@ -1047,7 +1047,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// As in build 29, saved group switches take priority over the older combined Tweaks key.
 	// New keys avoid inheriting obsolete, pre-v19 individual overrides.
 	preferCleaner = api->GetBool(self, "AdvancedCleanerUI", true);
-	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);
+	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", false);
 	preferSharper = api->GetBool(self, "AdvancedSharperMotion", Plugin::options.sharpBlend);
 	const bool tweaks = api->GetBool(self, "Tweaks", true);
 	const bool quality = api->GetBool(self, "QualityTweaks", tweaks);
