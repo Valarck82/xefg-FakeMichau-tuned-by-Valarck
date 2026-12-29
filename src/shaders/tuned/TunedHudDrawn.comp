@@ -26,7 +26,7 @@ layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
 #define BORDER 0x7FFF7FFFu
 const uint Turns = 16u, Rows = 4u;
 const float Far = 6.0; // pixels: what goes less may look the same
-shared uint has[16], hasnt[16];
+shared uint has[16], hasnt[16], over; // over: the squares with some that the game says
 shared vec4 lights[64]; // of a thread's pixels that stay, in one frame and in the other, and how many, and of all of them
 shared vec4 ranges[64], tints[64]; // and how much redder than blue they are, as light alone doesn't tell a red mark from a blue thing
 shared bool looks[Rows];
@@ -37,6 +37,7 @@ void find(ivec2 tile)
     const ivec2 last = ivec2(tilesOf()) - 1;
     lights[gl_LocalInvocationIndex] = vec4(0.0); ranges[gl_LocalInvocationIndex] = vec4(0.0); tints[gl_LocalInvocationIndex] = vec4(0.0);
     if (gl_LocalInvocationIndex < 16u) { has[gl_LocalInvocationIndex] = 0u; hasnt[gl_LocalInvocationIndex] = 0u; }
+    if (gl_LocalInvocationIndex == 0u) over = 0u;
     barrier();
     const uvec2 q = uvec2(tile) * 16u + gl_LocalInvocationID.xy * 2u;
     const vec2 middle = vec2(q) + 1.0;
@@ -47,6 +48,7 @@ void find(ivec2 tile)
     [[branch]] if (dot(whence, whence) > Far * Far && all(greaterThan(from, vec2(1.0))) && all(lessThan(from, vec2(pc.limit.xy) - 1.0)) && all(lessThan(q, pc.limit.xy - 1u)))
     {
         uint stays = 0u, goes = 0u;
+        bool said = false;
         vec4 light = vec4(0.0), tint = vec4(0.0), rest = vec4(0.0);
         [[unroll]] for (uint i = 0u; i < 4u; i++)
         {
@@ -54,7 +56,7 @@ void find(ivec2 tile)
             const vec3 now = texelFetch(shownB, ivec2(p), 0).xyz, was = texelFetch(shownA, ivec2(p), 0).xyz;
             const vec3 scene = textureLod(sampler2D(shownA, bilinear), (vec2(p) + 0.5 + whence) * pc.size.zw, 0.0).xyz;
             const float still = most(abs(now - was)), moved = most(abs(now - scene));
-            if (apart(now, texelFetch(bareB, ivec2(p), 0).xyz)) continue; // the game says that it's interface
+            if (apart(now, texelFetch(bareB, ivec2(p), 0).xyz)) { said = true; continue; } // the game says that it's interface
             const vec4 of = vec4(dot(now, vec3(0.25, 0.5, 0.25)), dot(was, vec3(0.25, 0.5, 0.25)), now.x - now.z, was.x - was.z);
             bool stay = moved > 0.06 && still < 0.25 * moved;
             // What goes along with the motion, as a rail, looks the same without being still: past what a thing in front covered it would be found
@@ -67,6 +69,7 @@ void find(ivec2 tile)
         }
         const uint square = (gl_LocalInvocationID.y >> 1u) * 4u + (gl_LocalInvocationID.x >> 1u);
         lights[gl_LocalInvocationIndex] = light; ranges[gl_LocalInvocationIndex] = rest; tints[gl_LocalInvocationIndex] = tint;
+        if (said) atomicOr(over, 1u << square);
         if (stays != 0u) atomicAdd(has[square], stays);
         if (goes != 0u) atomicAdd(hasnt[square], goes);
     }
@@ -78,10 +81,12 @@ void find(ivec2 tile)
         const uint have = lists[drawnAt(clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last))];
         around |= have; if (i != 4 && (have & 0xAAAAAAAAu) != 0u) beside++;
     }
+    // Next to interface that the game does tell, it's the faintest of it, as a shadow, which differs too little
+    const uint rim = over | (over & 0x7777u) << 1u | (over & 0xEEEEu) >> 1u, beyond = rim | rim << 4u | rim >> 4u;
     // It isn't of the color of what is next to it, in either frame, or has more than one: what a thing that moves left behind is all alike
     const bool scope = lists[drawnCountAt(1u - BarePair / 2u)] * 300u >= tilesOf().x * tilesOf().y; // as manyDrawn, by the pair before
     uint sure = lists[drawnAt(tile)], found = 0u, many = 0u;
-    for (uint i = 0u; i < 16u; i++) if (has[i] >= 2u)
+    for (uint i = 0u; i < 16u; i++) if (has[i] >= 2u && (beyond >> i & 1u) == 0u)
     {
         const uint k = ((i >> 2u) * 8u + (i & 3u)) * 2u;
         const vec4 stay = (lights[k] + lights[k + 1u] + lights[k + 8u] + lights[k + 9u]) / float(has[i]);
