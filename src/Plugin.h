@@ -206,6 +206,13 @@ namespace Plugin
 	enum class HudlessColors { Own, Asked, Matched, Refused };
 	inline std::atomic<HudlessColors> hudlessColors = HudlessColors::Own;
 	inline std::atomic_bool hudlessUnmatched = false; // it was tried, and it isn't right either
+	// It's in use as the game gives it, but differs in more than the interface would, as with a film grain after it: with the change it's better
+	inline std::atomic_bool hudlessRough = false;
+	inline std::atomic_bool hudlessHeld = false; // another screen, as a menu, is over the scene
+	// How many times more the image with the change may turn out not to be right before what was learnt is thrown away. It starts at Trusted once
+	// it has been right, and what is over the scene for a while, as a menu, says nothing of it
+	constexpr int32_t Trusted = 64;
+	inline std::atomic<int32_t> hudlessTrust = 0;
 	// The mods in the game that may be why the image isn't right, or none, for the tab
 	std::string HudlessMods();
 	// The game's device is vkd3d-proton's and Options::vkd3dVulkan decides where XeFG runs

@@ -59,6 +59,7 @@ static std::mutex creation;
 FrameGenerator::Context::Context()
 {
 	Plugin::hudlessColors = Plugin::HudlessColors::Own; // its first images are the game's
+	Plugin::hudlessTrust = 0, Plugin::hudlessRough = Plugin::hudlessHeld = false;
 }
 
 FrameGenerator::Context::~Context()

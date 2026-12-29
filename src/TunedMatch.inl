@@ -2,7 +2,10 @@
 // FrameGenerator.cpp. Nothing here runs, nor is anything created, until the image has turned out to differ from the shown one in most of
 // what moves and not as another frame would (TunedMap::BareWatch). Then a few pixels of some real frames go to the CPU, a thread learns the
 // change from them (TunedColors.h), and a pass gives the image with it to Cleaner UI's kernels, which know nothing of it. They look at it
-// from the start: if it isn't right with that either, all goes back to the game's own
+// from the start: if it isn't right with that either, all goes back to the game's own. Once it has been right, what was learnt is kept, as
+// what comes over the scene for a while, a menu, is of other colors
+
+static void KeepForGpu(ComPtr<ID3D12Resource>& resource);
 
 struct FrameGenerator::HudlessColors
 {
@@ -10,6 +13,7 @@ struct FrameGenerator::HudlessColors
 	static constexpr uint32_t First = 5, Kept = 8, Every = 32; // frames that it learns from, at first and later on, and real frames between two
 	static constexpr uint32_t Again = 128; // real frames until it's tried again, twice as many each time
 	static constexpr uint32_t Long = 1024; // real frames of a map in use that make it a good one
+	static constexpr uint32_t Resting = 16; // Every, while the map isn't right
 
 	// What a thread learns, which may outlive the context
 	struct Job
@@ -20,12 +24,14 @@ struct FrameGenerator::HudlessColors
 	};
 
 	uint64_t frame = 0, next = 0, due = 0, tryAt = 0, since = 0; // real frames. due: when what was taken last can be read, 0 if nothing was
-	uint32_t failures = 0, unseen = 0, worse = 0; // unseen: times that it was learnt, but no interface was over it
+	uint32_t failures = 0, unseen = 0, worse = 0, tries = 0; // unseen: times that it was learnt, but no interface was over it. tries: with the game's own in use
 	bool learning = false, matching = false, grown = false;
 	std::deque<std::vector<TunedColors::Sample>> frames;
 	std::shared_ptr<Job> job;
-	TunedColors::Map map;
-	ComPtr<ID3D12Resource> taken, back, words; // the pixels, for the CPU, and the map for the kernel
+	TunedColors::Map map, other; // the one in use, and the one before it, which may be right again: a scene and what a menu leaves of it
+	uint32_t right = 0, otherRight = 0; // frames looked at that they were right for
+	bool hasOther = false, instead = false; // instead: what is being learnt is because the one in use wasn't right
+	ComPtr<ID3D12Resource> taken, back, words, otherWords; // the pixels, for the CPU, and the maps for the kernel
 	uint32_t count[2]{}, step = 1;
 
 	// again: it's still needed, and tried again by its own clock, in Again << later real frames. later: by default less and less often, but not
@@ -34,13 +40,21 @@ struct FrameGenerator::HudlessColors
 	void Stop(bool again, int32_t later = -1)
 	{
 		if (matching && frame - since >= Long)
-			failures = unseen = 0;
-		learning = matching = grown = false;
-		job.reset(), frames.clear();
+			failures = unseen = tries = 0;
+		learning = matching = grown = hasOther = false;
+		job.reset(), frames.clear(), KeepForGpu(otherWords), worse = right = 0;
+		Plugin::hudlessTrust = 0;
 		if (again)
-			tryAt = frame + (uint64_t(Again) << (later >= 0 ? later : (std::min)(int32_t(failures++), 3))), Plugin::hudlessUnmatched = true;
-		Plugin::hudlessColors = again ? Plugin::HudlessColors::Asked : Plugin::HudlessColors::Own;
+		{
+			tryAt = frame + (uint64_t(Again) << (later >= 0 ? later : (std::min)(int32_t(failures++), 3)));
+			if (!Plugin::hudlessRough)
+				Plugin::hudlessUnmatched = true;
+		}
+		Plugin::hudlessColors = again && !Plugin::hudlessRough ? Plugin::HudlessColors::Asked : Plugin::HudlessColors::Own;
 	}
+
+	void Swap() { std::swap(map, other), std::swap(words, otherWords), std::swap(right, otherRight); }
+	static bool Right(const TunedColors::Map& map, const std::vector<TunedColors::Sample>& samples) { return map.Fits(samples) >= map.fits - 0.03f; }
 
 	void Learn()
 	{
@@ -141,19 +155,30 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 {
 	using State = Plugin::HudlessColors;
 	const auto told = Plugin::hudlessColors.load();
-	if (!context->colors && told != State::Asked)
+	// In use as it is, but not as good as it could be: a few times, since nothing is cleaned while the other one is looked at
+	const bool rough = told == State::Own && Plugin::hudlessRough;
+	if (!context->colors && told != State::Asked && !rough)
 		return false;
 	if (!context->colors)
 		context->colors = std::make_unique<HudlessColors>();
 	auto& c = *context->colors;
 	c.frame++;
 
+	constexpr int32_t Another = 90; // of what moves that differs, in %: another screen, as in BareWatch
 	if (c.matching && told == State::Refused)
-		c.Stop(true);
-	if (c.learning && told == State::Own)
+	{
+		if (const int32_t trust = Plugin::hudlessTrust; trust > 0)
+		{
+			Plugin::hudlessTrust = Plugin::hudlessShare >= Another ? (std::min)(trust, Plugin::Trusted - 1) : trust - 1;
+			Plugin::hudlessColors = State::Matched; // it's looked at again
+		}
+		else
+			c.Stop(true);
+	}
+	if (c.learning && told == State::Own && !rough)
 		c.Stop(false);
-	if (!c.matching && !c.learning && told == State::Asked && c.frame >= c.tryAt)
-		c.learning = true, c.next = c.frame;
+	if (!c.matching && !c.learning && (told == State::Asked || (rough && c.tries < 3)) && c.frame >= c.tryAt)
+		c.learning = true, c.next = c.frame, c.tries += rough;
 	if (!c.matching && !c.learning)
 		return false;
 
@@ -196,15 +221,25 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 			if (c.frames.size() > HudlessColors::Kept)
 				c.frames.pop_front();
 			if (c.matching)
-				c.worse = c.map.Fits(c.frames.back()) < c.map.fits - 0.03f ? c.worse + 1 : 0;
+			{
+				const bool right = HudlessColors::Right(c.map, c.frames.back());
+				c.worse = right ? 0 : c.worse + 1, c.right += right;
+				if (c.worse && c.hasOther && HudlessColors::Right(c.other, c.frames.back()))
+					c.Swap(), c.worse = 0;
+			}
 		}
 	}
 
 	// Learnt from a few frames, then once from more, and again whenever the game shows colors that there weren't
-	const bool more = c.matching && ((!c.grown && c.frames.size() == HudlessColors::Kept) || c.worse >= 2);
+	const bool rests = c.matching && Plugin::hudlessTrust > 0 && Plugin::hudlessTrust < Plugin::Trusted;
+	const bool more = c.matching && ((!c.grown && !c.worse && c.frames.size() == HudlessColors::Kept) || c.worse >= (rests ? HudlessColors::First : 2));
 	if (!c.job && (more || (c.learning && c.frames.size() >= HudlessColors::First)))
 	{
 		c.grown = c.matching;
+		if (rests) // they're of other colors than the ones before
+			while (c.frames.size() > HudlessColors::First)
+				c.frames.pop_front();
+		c.instead = c.worse > 1;
 		c.Learn();
 		if (!c.job)
 			return failed("a thread");
@@ -220,7 +255,9 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 			if (tells)
 				Log::Info("Cleaner UI: {}, {:.0f} % of the pixels ({} shades enough)", map.Known() ? "the HUDless image's colors are the frame's now" :
 					"the HUDless image isn't the frame with other colors", map.fits * 100.0f, map.varied ? "with" : "without");
-			c.Stop(!map.Known(), map.varied ? -1 : 0);
+			c.Stop(!map.Known(), map.varied && Plugin::hudlessShare < Another ? -1 : 0);
+			if (rough)
+				c.tryAt = c.frame + HudlessColors::Long;
 			return false;
 		}
 		if (c.learning && !map.over && map.Known())
@@ -243,8 +280,12 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 			Barrier(cmdList, words.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
 			cmdList->CopyBufferRegion(words.Get(), 0, upload.Get(), 0, TunedColors::Words * 4);
 			Barrier(cmdList, words.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			KeepForGpu(upload), KeepForGpu(c.words);
-			c.words = std::move(words), c.map = map;
+			KeepForGpu(upload);
+			// The one that was right for longer is kept: it's the scene's
+			if (c.matching && c.instead && (!c.hasOther || c.right >= c.otherRight))
+				c.Swap(), c.hasOther = true;
+			KeepForGpu(c.words);
+			c.words = std::move(words), c.map = map, c.right = 0;
 			if (tells)
 				Log::Info("Cleaner UI: something changes the colors after the HUDless image, by {:.1f} % in the mean. Learnt from {} pixels, {:.0f} % of them "
 					"are as expected within {:.1f} %, and {:.0f} % of the detail around", map.moves * 100.0f, job->samples.size(), map.fits * 100.0f,
@@ -265,7 +306,7 @@ bool FrameGenerator::MatchHudless(ID3D12GraphicsCommandList* cmdList, Frame& fra
 		cmdList->CopyBufferRegion(c.back.Get(), 0, c.taken.Get(), 0, uint64_t(c.count[0]) * c.count[1] * sizeof(TunedColors::Sample));
 		Barrier(cmdList, c.taken.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 		c.due = c.frame + HudlessColors::Latency;
-		c.next = c.learning ? c.due : c.frame + HudlessColors::Every;
+		c.next = c.learning ? c.due : c.frame + (c.worse || rests ? HudlessColors::Resting : HudlessColors::Every);
 	}
 	if (!c.matching)
 		return false;
