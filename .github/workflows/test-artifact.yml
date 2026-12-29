@@ -4,7 +4,7 @@ name: Build test artifact
 on:
   push:
     branches: [claude/project-thread-otrjpo]
-    paths: [src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
+    paths: [.github/workflows/test-artifact.yml, src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
   contents: read
@@ -30,6 +30,9 @@ jobs:
         run: |
           printf '#define VLCK_COMMIT "%s"\n#define VLCK_DATE "%s"\n' "${GITHUB_SHA::7}" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)" > src/BuildCommit.h
           cat src/BuildCommit.h
+          # Only in this build: the menu and the log say what it is. The number stays the release's that it's made from
+          sed -i 's/^#define VLCK_VERSION "\(vlck v[0-9.]*\)"/#define VLCK_VERSION "\1 ACO TEST"/' src/TunedVersion.h
+          grep '^#define VLCK_VERSION "vlck v[0-9.]* ACO TEST"' src/TunedVersion.h
 
       - name: Build
         run: msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m
@@ -63,10 +66,9 @@ jobs:
 
       - name: Package
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          source .github/version.sh
+          zip=dlssg-to-xefg-v22.1-ACO-TEST-${GITHUB_SHA::7}.zip
+          grep -q 'v22.1 ACO TEST' bin/Release/dlssg_to_xefg_intel_is_better.dll
           mkdir -p package/custom/dlssg-to-xefg-vlck/dlssg
           cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg-vlck/dlssg
           cp LICENSE package/custom/dlssg-to-xefg-vlck
