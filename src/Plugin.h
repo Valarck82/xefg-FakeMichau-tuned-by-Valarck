@@ -124,8 +124,10 @@ namespace Plugin
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
+		// This GPU's driver doesn't run the native kernels right (NetworkPort's CollectAcoCheck), they stay off
+		std::atomic_bool acoDxWrong = false;
 		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
-		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled; }
+		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled && !acoDxWrong; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;

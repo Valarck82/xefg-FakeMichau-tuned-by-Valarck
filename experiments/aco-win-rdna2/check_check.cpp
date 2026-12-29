@@ -1,0 +1,137 @@
+// src/aco/Check.h against outputs as a GPU could leave them: no GPU or Windows needed
+#include "../../src/aco/Check.h"
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <functional>
+#include <random>
+#include <vector>
+
+using Aco22::Check;
+using Bytes = std::vector<unsigned char>;
+
+struct Result { bool passed = false, wrong = false; unsigned pieces = 0; Check::Found last; };
+
+// frame: how much is in the images. spoil: what the machine code's output looks like, from the right one
+Result Run(const std::vector<Aco22::Shape>& layers, bool exact, std::function<int(unsigned)> frame,
+    std::function<void(Bytes&, unsigned layer, unsigned piece)> spoil, unsigned most = 4000)
+{
+    Check check;
+    std::mt19937 random(1);
+    Result result;
+    std::vector<std::vector<bool>> seen;
+    for (const auto& s : layers)
+        seen.emplace_back(s.Lines());
+    for (unsigned recording = 0; recording < most; ++recording)
+    {
+        if (check.Configure(77, unsigned(layers.size())))
+        {
+            result.passed = true;
+            for (const auto& lines : seen) // nothing was left out
+                for (const bool line : lines)
+                    assert(line);
+            return result;
+        }
+        const unsigned layer = check.Step();
+        if (!check.Due(layer))
+            continue;
+        const auto& s = layers[layer];
+        const auto window = check.Next(s);
+        assert(window.lines && window.bytes <= Check::Piece && window.offset % s.LineBytes() == 0);
+        // The tensor with its halo at 0, and the other buffer with the fill in the piece alone
+        Bytes regular(size_t(s.Lines() * s.LineBytes())), aco(regular.size());
+        for (unsigned line = 0; line < s.Lines(); ++line)
+            for (unsigned x = 0; x < s.width && line % s.rows && line % s.rows <= s.height; ++x)
+                for (unsigned c = 0; c < 16; ++c)
+                    regular[size_t(line * s.LineBytes()) + (x + 1) * 16 + c] =
+                        static_cast<unsigned char>(frame(recording) ? random() % 255 - 127 : line / s.rows * 16 + c);
+        Bytes right = regular;
+        std::fill_n(aco.begin() + size_t(window.offset), size_t(window.bytes), Check::Unwritten);
+        spoil(right, layer, result.pieces);
+        for (unsigned line = 0; line < s.Lines(); ++line)
+            if (line % s.rows && line % s.rows <= s.height)
+                for (unsigned x = 0; x < s.width; ++x)
+                    if (const size_t at = size_t(line * s.LineBytes()) + (x + 1) * 16; !right.empty())
+                        std::copy_n(right.begin() + at, 16, aco.begin() + at);
+        result.last = Check::Compare(regular.data() + window.offset, aco.data() + window.offset, s, window);
+        ++result.pieces;
+        const auto answer = check.Read(result.last, s, window, exact);
+        if (answer == Check::Answer::Wrong)
+        {
+            result.wrong = true;
+            return result;
+        }
+        if (answer == Check::Answer::Fine)
+            for (unsigned l = 0; l < window.lines; ++l)
+                seen[layer][window.line + l] = true;
+    }
+    return result;
+}
+
+int main()
+{
+    const auto shape = [](unsigned w, unsigned h, unsigned channels, unsigned halo = 2)
+        { return Aco22::Shape{ w, h, channels, (w + 15) / 16 * 16 + 18, h + halo }; };
+    const std::vector<Aco22::Shape> flow(6, shape(160, 90, 64)), odd{ shape(37, 11, 224), shape(1, 1, 16) },
+        unet{ shape(640, 360, 16, 4), shape(320, 180, 32, 4), shape(1280, 720, 16, 4) };
+    const auto game = [](unsigned) { return 1; };
+    const auto fine = [](Bytes&, unsigned, unsigned) {};
+
+    for (const auto* layers : { &flow, &odd, &unet })
+        for (const bool exact : { true, false })
+        {
+            const auto r = Run(*layers, exact, game, fine);
+            assert(r.passed && !r.wrong);
+            std::printf("right: passed after %u pieces\n", r.pieces);
+        }
+
+    // Kernels that end without a word, as when the driver passes other registers
+    auto r = Run(flow, true, game, [](Bytes& b, unsigned, unsigned) { b.clear(); });
+    assert(r.wrong && r.pieces == 2 && r.last.missing == r.last.pixels);
+    r = Run(unet, false, [](unsigned) { return 0; }, [](Bytes& b, unsigned, unsigned) { b.clear(); }); // also on an empty image
+    assert(r.wrong && r.pieces == 2);
+
+    // One wrong byte in the last layer's last row
+    const auto& s = flow.back();
+    r = Run(flow, true, game, [&](Bytes& b, unsigned layer, unsigned)
+        { if (layer == 5) b[size_t(((s.channels / 16 - 1) * s.rows + s.height) * s.LineBytes()) + s.width * 16 + 15] ^= 1; });
+    assert(r.wrong && r.last.wrong + r.last.close == 1 && r.last.x == 159 && r.last.y == 89 && r.last.channel == 63);
+
+    // The output of the frame before
+    r = Run(unet, false, game, [](Bytes& b, unsigned, unsigned) { std::rotate(b.begin(), b.begin() + 16, b.end()); });
+    assert(r.wrong && r.pieces == 2);
+
+    // The U-Net's floats may round a few bytes another way, not many, and the flow nets' integers none
+    const auto near = [](size_t every) { return [every](Bytes& b, unsigned, unsigned)
+        { for (size_t i = 0; i < b.size(); i += every) b[i] = static_cast<unsigned char>(b[i] == 0x7F ? 0x7E : b[i] + 1); }; };
+    assert(Run(unet, false, game, near(5003)).passed);
+    assert(Run(unet, false, game, near(37)).wrong);
+    assert(Run(flow, true, game, near(5003)).wrong);
+
+    // A single bad piece isn't enough, one every now and then is
+    assert(Run(flow, true, game, [](Bytes& b, unsigned, unsigned piece) { if (piece == 3) b.clear(); }).passed);
+    assert(Run(unet, true, game, [](Bytes& b, unsigned, unsigned piece) { if (piece % 3 == 2) b.clear(); }).wrong);
+
+    // Empty images while the game loads don't pass, the ones after them do
+    assert(!Run(flow, true, [](unsigned) { return 0; }, fine).passed);
+    assert(Run(flow, true, [](unsigned i) { return int(i > 500); }, fine).passed);
+
+    // Another size starts over, one that has passed doesn't
+    Check check;
+    const Aco22::Window all{ 0, 1, 0, 16 };
+    const Check::Found good{ 16, 0, 0, 1, 0, 1 };
+    const auto pass = [&](uint64_t key)
+        {
+            const auto one = Aco22::Shape{ 1, 1, 16, 34, 1 };
+            assert(!check.Configure(key, 1) && check.Due(0) && !check.Due(1));
+            assert(check.Read(good, one, all, true) == Check::Answer::Fine && check.Passed() && check.Compared());
+        };
+    pass(1);
+    const auto generation = check.Generation();
+    pass(2);
+    assert(check.Generation() != generation && check.Configure(1, 1) && check.Configure(2, 1) && !check.Configure(3, 1));
+    // Without any kernel there's nothing to compare
+    check.Skip();
+    assert(check.Passed() && !check.Compared());
+    std::puts("PASS");
+}

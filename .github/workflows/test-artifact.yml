@@ -1,0 +1,80 @@
+# This branch only: the zip stays as a workflow artifact, no release or draft is made
+name: Build test artifact
+
+on:
+  push:
+    branches: [claude/project-thread-otrjpo]
+    paths: [src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      # The only ones of dxil-spirv's submodules its C API needs
+      - name: dxil-spirv dependencies
+        run: git -C third_party/dxil-spirv submodule update --init third_party/spirv-headers subprojects/dxbc-spirv
+
+      - uses: microsoft/setup-msbuild@v2
+
+      # What the menu and the log say, and release.yml after them
+      - name: Commit and date for TunedVersion.h
+        shell: bash
+        run: |
+          printf '#define VLCK_COMMIT "%s"\n#define VLCK_DATE "%s"\n' "${GITHUB_SHA::7}" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)" > src/BuildCommit.h
+          cat src/BuildCommit.h
+
+      - name: Build
+        run: msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m
+
+      - name: Create the D3D12 kernels on Windows' D3D12
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc src\shaders\tuned\check_native.cpp d3d12.lib dxgi.lib"
+          if ($LASTEXITCODE) { exit 1 }
+          .\check_native.exe
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Run the padded splat on Windows' D3D12, also under longer root signatures
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc /I src\shaders src\shaders\tuned\check_splat.cpp d3d12.lib dxgi.lib"
+          if ($LASTEXITCODE) { exit 1 }
+          .\check_splat.exe
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: ACO's output check
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc /O2 experiments\aco-win-rdna2\check_check.cpp"
+          if ($LASTEXITCODE) { exit 1 }
+          .\check_check.exe
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/version.sh
+          mkdir -p package/custom/dlssg-to-xefg-vlck/dlssg
+          cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg-vlck/dlssg
+          cp LICENSE package/custom/dlssg-to-xefg-vlck
+          (cd package && find . -type f -exec sha256sum {} + && 7z a "../$zip" custom)
+          sha256sum "$zip"
+          mkdir out && mv "$zip" out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-build
+          path: out

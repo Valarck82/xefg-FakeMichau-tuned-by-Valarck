@@ -225,7 +225,7 @@ function<void(Wave&, const Op&)> Compile(Op& op)
     const bool sdwa = ends("_sdwa");
     if (ends("_e32") || ends("_e64")) n.resize(n.size() - 4);
     if (sdwa) n.resize(n.size() - 5);
-    if (n == "s_waitcnt" || n == "s_nop" || n == "s_clause" || n == "s_inst_prefetch" || n == "s_code_end")
+    if (n == "s_waitcnt" || n == "s_waitcnt_depctr" || n == "s_nop" || n == "s_clause" || n == "s_inst_prefetch" || n == "s_code_end")
         return [](Wave&, const Op&) {};
     if (n == "s_endpgm") return [](Wave& w, const Op&) { w.done = true; };
     if (n == "s_barrier") return [](Wave& w, const Op&) { w.waiting = true; };
@@ -313,7 +313,7 @@ function<void(Wave&, const Op&)> Compile(Op& op)
                     }
                 }
             };
-    if (n.starts_with("ds_"))
+    if (n.starts_with("ds_") && !n.starts_with("ds_write2"))
     {
         const bool store = n.starts_with("ds_write"), two = n.starts_with("ds_read2");
         const U count = ends("b128") ? 4 : ends("b64") ? 2 : 1, stride = n.starts_with("ds_read2st64") ? 256 : 4;
@@ -367,6 +367,22 @@ function<void(Wave&, const Op&)> Compile(Op& op)
                 if (w.s[Exec] >> l & 1)
                     w.v.at(o.args[0].value)[l] = Read(w, o.args[mask >> l & 1 ? 2 : 1], l);
         };
+    if (n == "s_addk_i32") return [](Wave& w, const Op& o) { U a = Read(w, o.args[0], 0), b = U(I(int16_t(Read(w, o.args[1], 0)))); w.scc = (~(a ^ b) & (a ^ (a + b))) >> 31; Scalar(w, o.args[0], a + b); };
+    if (n == "s_bitset0_b32") return [](Wave& w, const Op& o) { Scalar(w, o.args[0], Read(w, o.args[0], 0) & ~(1u << (Read(w, o.args[1], 0) & 31))); };
+    if (n == "v_mad_u16") {
+        array<bool,4> hi{}; if (op.mods.contains("op_sel")) for (U i = 0; i < 4; i++) hi[i] = op.mods["op_sel"].at(1 + 2 * i) == '1';
+        return [hi](Wave& w, const Op& o) { for (U l = 0; l < Lanes; l++) if (w.s[Exec] >> l & 1) {
+            U x[3]; for (U i = 0; i < 3; i++) { x[i] = Read(w, o.args[1 + i], l); x[i] = hi[i] ? x[i] >> 16 : x[i] & 0xFFFF; }
+            U q = (x[0] * x[1] + x[2]) & 0xFFFF; auto& d = w.v.at(o.args[0].value)[l];
+            d = hi[3] ? (d & 0xFFFF) | q << 16 : (d & 0xFFFF0000) | q; } }; }
+    if (n == "v_mad_u32_u16") return [](Wave& w, const Op& o) { if (o.mods.size()) Fail(o.text); for (U l = 0; l < Lanes; l++) if (w.s[Exec] >> l & 1)
+            w.v.at(o.args[0].value)[l] = (Read(w, o.args[1], l) & 0xFFFF) * (Read(w, o.args[2], l) & 0xFFFF) + Read(w, o.args[3], l); };
+    if (n == "v_subrev_co_u32" || n == "v_subrev_co_ci_u32" || n == "v_add_co_ci_u32") return [sub = n[2] == 's', ci = n.find("_ci_") != string::npos](Wave& w, const Op& o) {
+            U in = ci ? Read(w, o.args[4], 0) : 0, out = 0; for (U l = 0; l < Lanes; l++) if (w.s[Exec] >> l & 1) {
+                uint64_t a = Read(w, o.args[2], l), b = Read(w, o.args[3], l), c = in >> l & 1; uint64_t q = sub ? b - a - c : a + b + c;
+                out |= U(sub ? b < a + c : q >> 32 != 0) << l; w.v.at(o.args[0].value)[l] = U(q); } Scalar(w, o.args[1], out); };
+    if (n.starts_with("ds_write2")) return [st = n.starts_with("ds_write2st64") ? 256u : 4u](Wave& w, const Op& o) { for (U l = 0; l < Lanes; l++) if (w.s[Exec] >> l & 1) for (U i = 0; i < 2; i++) {
+            U at = Read(w, o.args[0], l) + Mod(o, i ? "offset1" : "offset0") * st; if (at & 3 || at / 4 >= w.lds->size()) Fail("lds " + o.text); (*w.lds)[at / 4] = Read(w, o.args[1 + i], l); } };
     if (n == "v_readfirstlane_b32") return [](Wave& w, const Op& o)
         { Scalar(w, o.args[0], Read(w, o.args[1], w.s[Exec] ? U(countr_zero(w.s[Exec])) : 0)); };
     if (n == "v_lshrrev_b64") return [](Wave& w, const Op& o)
@@ -502,6 +518,11 @@ vector<Op> Decode(const Aco22::Binary& object)
             if (!l.text.starts_with(".long")) continue;
             U word;
             memcpy(&word, &bytes[text + l.address], 4);
+            // a third operand that the instruction hasn't, given as the constant 0: LLVM wants its field empty
+            if ((word >> 16 == 0xD56A) || (word >> 16 == 0xD719) || (word >> 16 == 0xD569) || (word >> 16 == 0xD700)) {
+                U w2; memcpy(&w2, &bytes[text + l.address + 4], 4);
+                if ((w2 >> 18 & 511) != 128) Fail("third operand");
+                w2 &= ~(511u << 18); memcpy(&bytes[text + l.address + 4], &w2, 4); again = true; break; }
             if ((word & 0xFFFFFFC0u & ~(127u << 6)) != 0xF4300000u || (word >> 6 & 127) + 15 > Vcc + 1) Fail("unknown instruction " + l.text);
             loads[l.address] = word >> 6 & 127;
             word &= ~(127u << 6);
@@ -523,7 +544,7 @@ vector<Op> Decode(const Aco22::Binary& object)
         op.name = l.text.substr(0, space);
         string rest = space == string::npos ? "" : l.text.substr(space + 1);
         // Operands are apart by ", ", the modifiers follow the last one
-        if (op.name != "s_waitcnt" && op.name != "s_clause" && op.name != "s_nop")
+        if (op.name != "s_waitcnt" && op.name != "s_waitcnt_depctr" && op.name != "s_clause" && op.name != "s_nop")
             while (!rest.empty())
             {
                 const auto comma = rest.find(", ");
@@ -539,7 +560,7 @@ vector<Op> Decode(const Aco22::Binary& object)
                     mods = next == string::npos ? "" : mods.substr(next + 1);
                     const auto colon = m.find(':');
                     const string key = m.substr(0, colon);
-                    static const vector<string> known{ "offset", "offset0", "offset1", "offen", "op_sel_hi", "dst_sel", "dst_unused", "src0_sel", "src1_sel" };
+                    static const vector<string> known{ "offset", "offset0", "offset1", "offen", "op_sel", "op_sel_hi", "dst_sel", "dst_unused", "src0_sel", "src1_sel" };
                     if (ranges::find(known, key) == known.end()) Fail("modifier " + m + " of " + l.text);
                     op.mods[key] = colon == string::npos ? "1" : m.substr(colon + 1);
                 }
