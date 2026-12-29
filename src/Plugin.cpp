@@ -636,7 +636,7 @@ namespace
 				api->SetBool(self, "AdvancedACO", aco);
 			}
 			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
-				"Check that dedicated RDNA 2 kernels give the same result with DP4a, measure them and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
+				"Can improve performance, but some games showed broken or doubled images with it, so it's off by default. Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones.");
 			api->Disabled(false);
 		}
 

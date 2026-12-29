@@ -3,6 +3,16 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 34+vlck v23 (build 119)
+
+- **Cleaner UI**, in DX12 games and on RADV, now also cleans the lines of scopes and binoculars that a game draws in its HUD-less
+  image too: they leave fewer broken pieces and copies while the camera turns.
+- **ACO (RDNA 2, Windows DX12) is now off by default.** It can improve performance, but some games showed broken or doubled images
+  with it. You can turn it on in **Advanced**. While it's on, the plugin compares it with the regular shaders and turns it off if they differ.
+- **Vulkan games on Windows with AMD**, by FakeMichau from his Build 34: Auto now picks DP4a on RDNA 2, and on RDNA 3 and RDNA 4 where
+  the matrices can't run.
+- **Faster splat** now also works together with FakeMichau's Sharper motion, in Vulkan games outside RADV.
+
 ## Build 33+vlck v22.1 (build 118)
 
 - **RDNA 3 and RDNA 4**: **U-Net resolution** in **Lossy options** now offers 1/2 with the WMMA and Coop matrix variants,
