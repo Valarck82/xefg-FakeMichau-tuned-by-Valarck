@@ -133,5 +133,58 @@ int main()
     // Without any kernel there's nothing to compare
     check.Skip();
     assert(check.Passed() && !check.Compared());
+
+    // What the machine code runs into: the halo and what is past the image stay at 0, or the next layer would read them
+    const auto t = shape(37, 11, 32);
+    const Aco22::Window some{ 9, 14, 9 * t.LineBytes(), 14 * t.LineBytes() };
+    Bytes piece(size_t(some.bytes), 0x11);
+    Check::Fill(piece.data(), t, some);
+    for (unsigned l = 0; l < some.lines; ++l)
+        for (unsigned x = 0; x < t.padded * 16; ++x)
+        {
+            const unsigned row = (some.line + l) % t.rows, pixel = x / 16;
+            const bool image = row >= 1 && row <= t.height && pixel >= 1 && pixel <= t.width;
+            assert(piece[size_t(l * t.LineBytes()) + x] == (image ? Check::Unwritten : 0));
+        }
+
+    // In use: nothing before it has passed, then every piece of every layer comes up, more seldom after a while
+    {
+        Check watched;
+        assert(!watched.Configure(5, 1) && !watched.Watch());
+        watched.Skip();
+        const Check::Found bad{ 1 << 16, 300, 0, 1 << 12, 0, 1 << 12 }, close{ 1 << 16, 0, 200, 1 << 12, 0, 1 << 12 },
+            right{ 1 << 16, 0, 0, 1 << 12, 0, 1 << 12 };
+        std::vector<std::vector<bool>> seen(6, std::vector<bool>(s.Lines()));
+        unsigned pieces = 0, early = 0;
+        for (unsigned recording = 0; recording < 400000; ++recording)
+        {
+            if (!watched.Watch())
+                continue;
+            const unsigned layer = watched.WatchLayer(6);
+            const auto window = watched.WatchPiece(s);
+            assert(layer < 6 && window.lines && window.line + window.lines <= s.Lines() && window.bytes <= Check::Piece);
+            for (unsigned l = 0; l < window.lines; ++l)
+                seen[layer][window.line + l] = true;
+            assert(watched.ReadWatched(right, true) == Check::Answer::Fine);
+            early += recording < 4096;
+            ++pieces;
+        }
+        for (const auto& lines : seen)
+            for (const bool line : lines)
+                assert(line);
+        assert(early == 256 && pieces > 6000 && pieces < 6800);
+
+        // A wrong one: the same layer and piece in the very next recording. The second one ever ends it
+        while (!watched.Watch()) {}
+        const unsigned layer = watched.WatchLayer(6);
+        const auto window = watched.WatchPiece(s);
+        assert(watched.ReadWatched(bad, false) == Check::Answer::Repeat);
+        assert(watched.Watch() && watched.WatchLayer(6) == layer && watched.WatchPiece(s).line == window.line);
+        for (unsigned i = 0; i < 1000; ++i)
+            assert(watched.ReadWatched(right, true) == Check::Answer::Fine);
+        assert(!watched.Watch());
+        assert(watched.ReadWatched(close, false) == Check::Answer::Fine); // the U-Net's rounding
+        assert(watched.ReadWatched(close, true) == Check::Answer::Wrong);
+    }
     std::puts("PASS");
 }

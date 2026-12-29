@@ -2,8 +2,10 @@
 // The driver loads the objects without looking into them: one that passes registers another way leaves kernels that end
 // without a word or write something else, and the timing alone would take those for the fastest ones.
 // The game's own frames are the test. A regular pass runs as always, and the machine code runs once more on the same
-// input into a buffer that nothing else reads. A piece of both outputs is compared on the CPU some recordings later, one
+// input where nothing that is shown reads it. A piece of both outputs is compared on the CPU some recordings later, one
 // piece at a time, until every byte of every layer has been seen.
+// A fault that only comes now and then may still get past that. So once the machine code is in use the check goes on the
+// other way round: every few recordings the regular kernel runs one of its layers again and a piece of both is compared.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -33,6 +35,8 @@ namespace Aco22
         static constexpr uint32_t Piece = 512 * 1024;  // of a tensor, compared at once
         static constexpr unsigned char Unwritten = 0xA5; // what the machine code's buffer holds before it runs
         static constexpr uint32_t Pause = 60;          // recordings until the frames may have more in them
+        static constexpr uint32_t Often = 16, Rarely = 64; // recordings between two pieces while the machine code is in use
+        static constexpr uint32_t Trusted = 256;       // right pieces until it's Rarely
 
         struct Found
         {
@@ -41,6 +45,15 @@ namespace Aco22
             uint32_t x = 0, y = 0, channel = 0;            // the first difference
             int regular = 0, aco = 0;
         };
+
+        // What the layer's own tensor holds in a piece before the machine code runs into it: the halo stays at 0
+        static void Fill(unsigned char* piece, const Shape& shape, const Window& window)
+        {
+            std::memset(piece, 0, size_t(window.bytes));
+            for (uint32_t l = 0; l < window.lines; ++l)
+                if (const uint32_t row = (window.line + l) % shape.rows; row && row <= shape.height)
+                    std::memset(piece + l * shape.LineBytes() + 16, Unwritten, size_t(shape.width) * 16);
+        }
 
         static Found Compare(const unsigned char* regular, const unsigned char* aco, const Shape& shape, const Window& window)
         {
@@ -130,7 +143,7 @@ namespace Aco22
         // and a sum once or twice: there a few may be 1 apart
         Answer Read(const Found& found, const Shape& shape, const Window& window, bool exact)
         {
-            if (found.wrong || found.close * (exact ? 1 : 256) > (exact ? 0 : found.bytes))
+            if (Bad(found, exact))
             {
                 if (doubted || ++doubts > 3) // twice in a row, on other frames, or every now and then
                     return Answer::Wrong;
@@ -146,7 +159,56 @@ namespace Aco22
             return Answer::Fine;
         }
 
+        // Once per recording whose frame the machine code made: whether a piece of it is compared
+        bool Watch()
+        {
+            if (!done || ++since < (suspect ? 1 : watched < Trusted ? Often : Rarely))
+                return false;
+            since = 0;
+            return true;
+        }
+
+        // Which of count layers, and which of its pieces. The same layer again after a wrong one
+        uint32_t WatchLayer(uint32_t count)
+        {
+            if (!suspect)
+                layer = Random() % count;
+            return layer;
+        }
+        Window WatchPiece(const Shape& shape)
+        {
+            const uint32_t lines = std::min(uint32_t(std::max<uint64_t>(Piece / shape.LineBytes(), 1)), shape.Lines());
+            const uint32_t first = suspect ? std::min(line, shape.Lines() - lines) : Random() % (shape.Lines() - lines + 1);
+            line = first;
+            return { first, lines, first * shape.LineBytes(), lines * shape.LineBytes() };
+        }
+
+        // Of a watched piece. What was shown was already wrong: the second one ever is enough, whenever it comes
+        Answer ReadWatched(const Found& found, bool exact)
+        {
+            if (Bad(found, exact))
+            {
+                suspect = 8;
+                return ++faults >= 2 ? Answer::Wrong : Answer::Repeat;
+            }
+            suspect -= suspect != 0;
+            ++watched;
+            return Answer::Fine;
+        }
+        uint32_t Watched() const { return watched; }
+
     private:
+        static bool Bad(const Found& found, bool exact)
+        {
+            return found.wrong || found.close * (exact ? 1 : 256) > (exact ? 0 : found.bytes);
+        }
+
+        uint32_t Random()
+        {
+            seed = seed * 1664525 + 1013904223;
+            return seed >> 8;
+        }
+
         void Start()
         {
             step = line = wait = 0;
@@ -172,6 +234,7 @@ namespace Aco22
 
         uint64_t key = 0, pixels = 0, varied = 0;
         uint32_t steps = 0, step = 0, line = 0, wait = 0, generation = 0, next = 0, doubts = 0;
+        uint32_t since = 0, watched = 0, faults = 0, suspect = 0, layer = 0, seed = 1; // in use
         bool doubted = false, done = false;
         std::array<uint64_t, 8> known{}; // keys aren't 0
     };

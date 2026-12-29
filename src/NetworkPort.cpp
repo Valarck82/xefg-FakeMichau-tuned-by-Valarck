@@ -900,6 +900,10 @@ namespace
 		}
 	};
 
+	// Times that every layer of a flow net's is compared before it's used. The whole net runs on ACO each time, and a fault in one
+	// layer goes on through those after it
+	constexpr uint32_t AcoRounds = 3;
+
 	// The networks whose ACO kernels are checked on their own (aco/Check.h)
 	enum AcoNet : uint32_t { AcoCoarseNet, AcoRefineNet, AcoUNetNet, AcoSideUNetNet, AcoNets };
 
@@ -910,7 +914,7 @@ namespace
 		// The piece that the GPU is still at, one at a time
 		struct Flight
 		{
-			bool on = false;
+			bool on = false, watch = false; // watch: of what is shown, after the check has passed
 			uint32_t net = 0, generation = 0, layer = 0, ticket = 0, recordings = 0;
 			const char* kernel = "";
 			Aco22::Shape shape;
@@ -918,8 +922,8 @@ namespace
 			std::function<bool()> done;
 		} flight;
 
-		ComPtr<ID3D12Resource> target; // what the machine code writes instead of the layer's tensor
-		ComPtr<ID3D12Resource> fill;   // Check::Unwritten for a piece of it, then the ticket
+		ComPtr<ID3D12Resource> target; // what the second kernel of a layer writes instead of its tensor
+		ComPtr<ID3D12Resource> fill;   // Check::Fill's piece, then the ticket
 		ComPtr<ID3D12Resource> readback; // the regular kernel's piece, ACO's, the ticket
 		std::shared_ptr<Aco22::Direct> direct;
 		uint64_t targetBytes = 0;
@@ -2163,14 +2167,17 @@ namespace
 		checks.readback->Unmap(0, &nothing);
 
 		const auto& s = flight.shape;
-		const auto answer = check.Read(found, s, flight.window, flight.net < AcoUNetNet);
+		const bool exact = flight.net < AcoUNetNet;
+		const auto answer = flight.watch ? check.ReadWatched(found, exact) : check.Read(found, s, flight.window, exact);
 		if (answer == Aco22::Check::Answer::Fine)
 		{
-			LogAcoPassed(flight.net);
+			if (!flight.watch)
+				LogAcoPassed(flight.net);
 			return;
 		}
-		const auto what = std::format("{} layer {} ({}), {}x{}: {} of {} bytes differ, {} of {} pixels weren't written; the first at {},{} "
-			"channel {}: {} instead of {}", AcoNetNames[flight.net], flight.layer, flight.kernel, s.width, s.height, found.wrong + found.close,
+		const auto what = std::format("{} layer {} ({}), {}x{}{}: {} of {} bytes differ, {} of {} pixels weren't written; the first at {},{} "
+			"channel {}: {} instead of {}", AcoNetNames[flight.net], flight.layer, flight.kernel, s.width, s.height,
+			flight.watch ? std::format(", in use, after {} right pieces", check.Watched()) : std::string(), found.wrong + found.close,
 			found.bytes, found.missing, found.pixels, found.x, found.y, found.channel, found.aco, found.regular);
 		if (answer == Aco22::Check::Answer::Repeat)
 		{
@@ -2192,26 +2199,20 @@ namespace
 		ReleaseAcoChecks();
 	}
 
-	// The buffer that a checked layer's machine code writes, for tensors of up to bytes. Null: not in this recording
-	ID3D12Resource* AcoCheckTarget(AcoNet net, uint32_t step, uint64_t bytes)
+	// Whether a piece can be compared in this recording: one at a time, and the times that are being taken are of the network alone
+	bool AcoCheckReady()
+	{
+		constexpr uint64_t Piece = Aco22::Check::Piece;
+		auto& checks = port.acoChecks;
+		return !checks.flight.on && !Plugin::options.profile && !Timing::MeasureState().running &&
+			(checks.fill || (checks.fill = CreateBuffer(Piece + 256, D3D12_HEAP_TYPE_UPLOAD))) &&
+			(checks.readback || (checks.readback = CreateBuffer(2 * Piece + 256, D3D12_HEAP_TYPE_READBACK)));
+	}
+
+	// The buffer that takes a layer's second output, for tensors of up to bytes
+	ID3D12Resource* AcoCheckTarget(uint64_t bytes)
 	{
 		auto& checks = port.acoChecks;
-		// The times that are being taken are of the network alone
-		if (checks.flight.on || Plugin::options.profile || Timing::MeasureState().running || !checks.nets[net].Due(step))
-			return nullptr;
-		constexpr uint64_t Piece = Aco22::Check::Piece;
-		if (!checks.fill)
-		{
-			uint8_t* data = nullptr;
-			auto fill = CreateBuffer(Piece + 256, D3D12_HEAP_TYPE_UPLOAD);
-			if (!fill || FAILED(fill->Map(0, nullptr, reinterpret_cast<void**>(&data))))
-				return nullptr;
-			std::memset(data, Aco22::Check::Unwritten, Piece);
-			fill->Unmap(0, nullptr);
-			checks.fill = std::move(fill);
-		}
-		if (!checks.readback && !(checks.readback = CreateBuffer(2 * Piece + 256, D3D12_HEAP_TYPE_READBACK)))
-			return nullptr;
 		if (!checks.target || checks.targetBytes < bytes)
 		{
 			if (checks.target)
@@ -2226,70 +2227,85 @@ namespace
 
 	uint64_t TensorBytes(const Tensor& t) { return t.buffer ? t.buffer->GetDesc().Width : 0; }
 
-	// The machine code once more on what a regular kernel has just made tensor from, and a piece of both to where the CPU reads it.
-	// tensor is left as it was, and nothing that follows reads the other one
-	void RecordAcoCheck(ID3D12GraphicsCommandList* list, AcoNet net, uint32_t layer, const char* kernel, const Tensor& tensor)
-	{
-		constexpr uint64_t Piece = Aco22::Check::Piece;
-		auto& checks = port.acoChecks;
-		auto& check = checks.nets[net];
-		const Aco22::Shape shape{ tensor.width, tensor.height, tensor.channels, tensor.padded, tensor.rows };
-		const auto window = check.Next(shape);
-		if (!window.lines || window.bytes > Piece)
-			return;
-		const uint32_t ticket = ++checks.ticket;
-		uint8_t* data = nullptr;
-		constexpr D3D12_RANGE nothing{};
-		if (FAILED(checks.fill->Map(0, &nothing, reinterpret_cast<void**>(&data))))
-			return;
-		std::memcpy(data + Piece, &ticket, sizeof(ticket));
-		checks.fill->Unmap(0, nullptr);
+	Aco22::Shape ShapeOf(const Tensor& t) { return { t.width, t.height, t.channels, t.padded, t.rows }; }
 
-		const auto turn = [&](ID3D12Resource* buffer, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
-			{
-				D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
-				b.Transition = { buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
-				barrier(list, 1, &b);
-			};
-		constexpr auto Write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, From = D3D12_RESOURCE_STATE_COPY_SOURCE,
-			To = D3D12_RESOURCE_STATE_COPY_DEST;
-		auto* const target = checks.target.Get();
-		const auto& native = *checks.direct;
-		list->CopyBufferRegion(target, window.offset, checks.fill.Get(), 0, window.bytes);
-		turn(target, To, Write);
+	void Turn(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+	{
+		D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
+		b.Transition = { buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
+		barrier(list, 1, &b);
+	}
+
+	// One of ACO's kernels, and what makes the next one wait for it. It reaches its buffers through a table that the driver knows nothing
+	// of. So that no driver takes it for one that writes nothing, whose UAV barrier could be left out, what it wrote also changes state
+	void RunNative(ID3D12GraphicsCommandList* list, const Aco22::Direct& native, ID3D12Resource* out)
+	{
 		setRootSignature(list, native.pipeline.root.Get());
 		setPipelineState(list, native.pipeline.pso.Get());
 		setConstants(list, 0, 48, native.args.words, 0);
 		dispatch(list, native.grid.x, native.grid.y, 1);
 		UavBarrier(list);
-		turn(target, Write, From);
-		turn(tensor.buffer.Get(), Write, From);
-		list->CopyBufferRegion(checks.readback.Get(), 0, tensor.buffer.Get(), window.offset, window.bytes);
-		list->CopyBufferRegion(checks.readback.Get(), Piece, target, window.offset, window.bytes);
-		turn(tensor.buffer.Get(), From, Write);
-		turn(target, From, To); // as the next piece in the same list would find it
-		list->CopyBufferRegion(checks.readback.Get(), 2 * Piece, checks.fill.Get(), Piece, sizeof(ticket));
+		Turn(list, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		Turn(list, out, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	}
 
-		checks.flight = { true, uint32_t(net), check.Generation(), layer, ticket, 0, kernel, shape, window, DeferredDestroy::currentDone };
+	// Check::Fill's piece and the next ticket, for the GPU to copy. False: not in this recording
+	bool FillAcoPiece(const Aco22::Shape& shape, const Aco22::Window& window)
+	{
+		constexpr uint64_t Piece = Aco22::Check::Piece;
+		constexpr D3D12_RANGE nothing{};
+		auto& checks = port.acoChecks;
+		uint8_t* data = nullptr;
+		if (!window.lines || window.bytes > Piece || FAILED(checks.fill->Map(0, &nothing, reinterpret_cast<void**>(&data))))
+			return false;
+		Aco22::Check::Fill(data, shape, window);
+		const uint32_t ticket = ++checks.ticket;
+		std::memcpy(data + Piece, &ticket, sizeof(ticket));
+		checks.fill->Unmap(0, nullptr);
+		return true;
+	}
+
+	// A piece of a buffer that is written as a UAV, to where the CPU reads the regular kernel's or ACO's
+	void CopyAcoPiece(ID3D12GraphicsCommandList* list, ID3D12Resource* from, const Aco22::Window& window, bool aco)
+	{
+		Turn(list, from, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		list->CopyBufferRegion(port.acoChecks.readback.Get(), aco ? Aco22::Check::Piece : 0, from, window.offset, window.bytes);
+		Turn(list, from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	}
+
+	// Both pieces are recorded: the ticket after them
+	void SendAcoPiece(ID3D12GraphicsCommandList* list, AcoNet net, uint32_t layer, const char* kernel, const Aco22::Shape& shape,
+		const Aco22::Window& window, bool watch)
+	{
+		constexpr uint64_t Piece = Aco22::Check::Piece;
+		auto& checks = port.acoChecks;
+		list->CopyBufferRegion(checks.readback.Get(), 2 * Piece, checks.fill.Get(), Piece, sizeof(uint32_t));
+		checks.flight = { true, watch, uint32_t(net), checks.nets[net].Generation(), layer, checks.ticket, 0, kernel, shape, window,
+			DeferredDestroy::currentDone };
 		checks.idle = 0;
 	}
 
-	// After a flow net's layer i on the regular kernel
-	void CheckFlow(ID3D12GraphicsCommandList* list, AcoNet net, uint32_t step, Aco22::Flow kind, Part& part,
-		const std::vector<uint32_t>* const k[Layers], const std::vector<Capture>& c, uint32_t i)
+	// The machine code once more on what a regular kernel has just made tensor from, into the target, and a piece of both to where the
+	// CPU reads it. tensor is left as it was, and nothing that follows reads the other one
+	void RecordAcoCheck(ID3D12GraphicsCommandList* list, AcoNet net, uint32_t layer, const char* kernel, const Tensor& tensor)
 	{
-		const auto& t = part.tensors;
-		auto* const target = AcoCheckTarget(net, step, TensorBytes(t[i]));
-		if (!target)
+		auto& checks = port.acoChecks;
+		const auto shape = ShapeOf(tensor);
+		const auto window = checks.nets[net].Next(shape);
+		if (!FillAcoPiece(shape, window))
 			return;
-		UINT words[12];
-		std::ranges::copy(FlowWords(part, k, c, i), words);
-		const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), target, nullptr };
-		const auto state = PrepareDirect(port.acoChecks.direct, i, words, Aco22::DispatchGrid(kind, t[i].width, t[i].height), buffers);
-		if (state == NativeState::Failed)
-			port.acoRejected |= 1u << unsigned(kind);
-		if (state == NativeState::Ready)
-			RecordAcoCheck(list, net, i, kind == Aco22::Flow::Legacy ? "ACO256" : kind == Aco22::Flow::Refine ? "ACO64" : "ACO", t[i]);
+		auto* const target = checks.target.Get();
+		list->CopyBufferRegion(target, window.offset, checks.fill.Get(), 0, window.bytes);
+		Turn(list, target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		RunNative(list, *checks.direct, target);
+		CopyAcoPiece(list, target, window, true);
+		CopyAcoPiece(list, tensor.buffer.Get(), window, false);
+		SendAcoPiece(list, net, layer, kernel, shape, window, false);
+	}
+
+	const char* FlowName(Aco22::Flow kind)
+	{
+		return kind == Aco22::Flow::Legacy ? "ACO256" : kind == Aco22::Flow::Refine ? "ACO64" : "ACO";
 	}
 
 	// One of the port's 3x3 convs (PortConv.hlsl, PortConvDot.comp / .hlsl) from tensor src to dst, UAV barrier after it
@@ -2298,14 +2314,7 @@ namespace
 		uint32_t shifts, uint32_t clamp, const Aco22::Direct* native = nullptr)
 	{
 		if (native)
-		{
-			setRootSignature(list, native->pipeline.root.Get());
-			setPipelineState(list, native->pipeline.pso.Get());
-			setConstants(list, 0, 48, native->args.words, 0);
-			dispatch(list, native->grid.x, native->grid.y, 1);
-			UavBarrier(list);
-			return;
-		}
+			return RunNative(list, *native, dst.buffer.Get());
 		Use(list, kernel);
 		const bool dot = path == Path::DotProduct;
 		const uint32_t unitsX = dot ? 0 : ((dst.width + 15) / 16 + cfg.MT - 1) / cfg.MT;
@@ -2332,6 +2341,68 @@ namespace
 			dispatch(list, (unitsX * dst.height + perGroup - 1) / perGroup, dst.channels / 16 / cfg.NT, 1);
 		}
 		UavBarrier(list);
+	}
+
+	// After a flow net that ran on the regular kernels, which hasn't passed yet. All its layers run once more on ACO, with the objects, the
+	// tensors and the barriers that they'd be shown with, and a piece of layer i is compared. Nothing reads what they write: the
+	// first tensor isn't written, and the last one, which a later evaluation may take again, gets back what it had
+	void RehearseFlow(ID3D12GraphicsCommandList* list, AcoNet net, uint32_t i, uint32_t base, Aco22::Flow kind, Part& part,
+		const std::vector<uint32_t>* const k[Layers], const std::vector<Capture>& c)
+	{
+		constexpr auto Write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, From = D3D12_RESOURCE_STATE_COPY_SOURCE,
+			To = D3D12_RESOURCE_STATE_COPY_DEST;
+		auto& checks = port.acoChecks;
+		auto& check = checks.nets[net];
+		const auto& t = part.tensors;
+		auto *const last = t[7].buffer.Get(), *const buffer = t[i].buffer.Get();
+		const uint64_t bytes = TensorBytes(t[7]);
+		bool later = false;
+		if (!check.Due(check.Step()) || !AcoCheckReady() || !PrepareFlow(kind, part, k, c, later))
+			return;
+		auto* const saved = AcoCheckTarget(bytes);
+		const auto shape = ShapeOf(t[i]);
+		const auto window = check.Next(shape);
+		if (!saved || !FillAcoPiece(shape, window))
+			return;
+
+		CopyAcoPiece(list, buffer, window, false);
+		Turn(list, last, Write, From);
+		list->CopyBufferRegion(saved, 0, last, 0, bytes);
+		Turn(list, last, From, Write);
+		Turn(list, buffer, Write, To);
+		list->CopyBufferRegion(buffer, window.offset, checks.fill.Get(), 0, window.bytes);
+		Turn(list, buffer, To, Write);
+		for (uint32_t l = 2; l < 8; l++)
+			RunNative(list, *port.aco[base + l - 2], t[l].buffer.Get());
+		CopyAcoPiece(list, buffer, window, true);
+		Turn(list, saved, To, From);
+		Turn(list, last, Write, To);
+		list->CopyBufferRegion(last, 0, saved, 0, bytes);
+		Turn(list, last, To, Write);
+		SendAcoPiece(list, net, i, FlowName(kind), shape, window, false);
+	}
+
+	// After a flow net that ran on ACO: now and then the regular kernel makes one of its layers again from the same input, into the
+	// target, and a piece of it is compared with the one that was shown
+	void WatchFlow(ID3D12GraphicsCommandList* list, AcoNet net, Aco22::Flow kind, const Part& part, Path path, const Kernel& kernel,
+		const ConvConfig& cfg, const std::vector<uint32_t>* const k[Layers], const std::vector<Capture>& c)
+	{
+		auto& check = port.acoChecks.nets[net];
+		if (!AcoCheckReady() || !check.Watch())
+			return;
+		const uint32_t i = 2 + check.WatchLayer(6);
+		const auto& t = part.tensors;
+		Tensor again = t[i];
+		again.buffer = AcoCheckTarget(TensorBytes(t[i]));
+		const auto shape = ShapeOf(t[i]);
+		const auto window = check.WatchPiece(shape);
+		if (!again.buffer || !FillAcoPiece(shape, window)) // for its ticket
+			return;
+		RecordConv(list, path, kernel, cfg, t[i - 1], again, part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10],
+			c[i].shader->clamp);
+		CopyAcoPiece(list, again.buffer.Get(), window, false);
+		CopyAcoPiece(list, t[i].buffer.Get(), window, true);
+		SendAcoPiece(list, net, i, FlowName(kind), shape, window, true);
 	}
 
 	// What recording a part gave. Failed: nothing recorded that matters, XeFG's dispatches run and the part is off.
@@ -2900,6 +2971,7 @@ namespace
 				aco = nullptr;
 		}
 
+		std::function<void()> compare; // ACO's kernels with the regular ones, once the frame has all it needs
 		if (!reuse)
 		{
 		// 6468: features + t -> 128 channels
@@ -2922,7 +2994,7 @@ namespace
 		const bool offered = r.allowAco && port.newAco && port.acoTarget.object && port.dxilDots && port.fastCoarse && !AcoRejected(kind);
 		// Neither measured nor used until it has written the same bytes here
 		const bool checked = offered && port.acoChecks.nets[AcoCoarseNet].Configure(
-			uint64_t(w1) << 32 | uint64_t(h1) << 8 | (uint64_t(kind) + 1), 6);
+			uint64_t(w1) << 32 | uint64_t(h1) << 8 | (uint64_t(kind) + 1), 6 * AcoRounds);
 		bool later = false;
 		const bool native = checked && (!test.Settled(w1, h1) || test.selected) && PrepareFlow(kind, part, k, c, later);
 		unsigned pick = 0;
@@ -2934,9 +3006,14 @@ namespace
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In112 : ConvKind::In224, sizeClass), t[i - 1], t[i],
 				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp,
 				pick ? port.aco[6 + i - 2].get() : nullptr);
-			if (offered && !checked && i >= 2)
-				CheckFlow(list, AcoCoarseNet, i - 2, kind, part, k, c, i);
 		}
+		if (offered && !checked && !cuda)
+			compare = [&, kind] { RehearseFlow(list, AcoCoarseNet, 2 + port.acoChecks.nets[AcoCoarseNet].Step() % 6, 6, kind, part, k, c); };
+		else if (pick)
+			compare = [&, kind]
+				{
+					WatchFlow(list, AcoCoarseNet, kind, part, r.path, K(conv.data), Config(r.path, ConvKind::In224, sizeClass), k, c);
+				};
 		if (native)
 			port.coarseTest.timer.End(list);
 		port.acoCoarse = native && port.coarseTest.trial.selected != 0;
@@ -2955,6 +3032,8 @@ namespace
 		setTable(list, 5, flow);
 		dispatch(list, kh[2] / 2 * t[7].height, 1, 1);
 		UavBarrier(list);
+		if (compare)
+			compare();
 		if (radv)
 		{
 			port.coarseTest.timer.End(list);
@@ -3113,9 +3192,10 @@ namespace
 		// Neither is measured nor used until both have written the same bytes here. Steps: ACO64's six layers, then ACO256's
 		auto& check = port.acoChecks.nets[AcoRefineNet];
 		const auto offers = [](Aco22::Flow kind) { return !AcoRejected(kind) && (kind != Aco22::Flow::Refine || port.newAco); };
-		bool checked = eligible && check.Configure(uint64_t(w1) << 32 | uint64_t(h1) << 8 | 1, 12);
-		while (eligible && !check.Passed() && check.Step() < 12 && !offers(check.Step() < 6 ? Aco22::Flow::Refine : Aco22::Flow::Legacy))
-			if (check.Skip(); check.Passed() || !check.Step())
+		const bool checked = eligible && check.Configure(uint64_t(w1) << 32 | uint64_t(h1) << 8 | 1, 12 * AcoRounds);
+		const auto checking = [&] { return check.Step() % 12 < 6 ? Aco22::Flow::Refine : Aco22::Flow::Legacy; };
+		for (uint32_t n = 0; eligible && !check.Passed() && n < 12 * AcoRounds && !offers(checking()); n++)
+			if (check.Skip(); check.Passed())
 				LogAcoPassed(AcoRefineNet);
 		// Separate immutable sets. After calibration, only refresh the selected tables.
 		bool later = false;
@@ -3135,9 +3215,6 @@ namespace
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
 				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp,
 				pick ? port.aco[(pick == 2 ? 12 : 0) + i - 2].get() : nullptr);
-			for (uint32_t set = 0; set < 2 && eligible && !checked && i >= 2; set++)
-				if (const auto kind = set ? Aco22::Flow::Legacy : Aco22::Flow::Refine; offers(kind))
-					CheckFlow(list, AcoRefineNet, set * 6 + i - 2, kind, part, k, c, i);
 		}
 		if (tuned)
 			port.refineTest.timer.End(list);
@@ -3164,6 +3241,12 @@ namespace
 		setTable(list, 5, out);
 		dispatch(list, (gx * (std::min)(kh[5] / 2, gy) * 4 + 63) / 64, 1, 1);
 		UavBarrier(list);
+		// The frame has all it needs
+		if (eligible && !check.Passed() && !cuda)
+			RehearseFlow(list, AcoRefineNet, 2 + check.Step() % 6, checking() == Aco22::Flow::Legacy ? 12 : 0, checking(), part, k, c);
+		else if (pick)
+			WatchFlow(list, AcoRefineNet, pick == 2 ? Aco22::Flow::Legacy : Aco22::Flow::Refine, part, r.path, K(conv.data),
+				Config(r.path, ConvKind::In64, sizeClass), k, c);
 		if (radv)
 		{
 			port.refineTest.timer.End(list);
@@ -3985,15 +4068,13 @@ namespace
 			UavBarrier(list);
 		}
 
-		for (uint32_t i = 0; i < UNetLayers; i++)
+		// out: where layer i's output goes, null: XeFG's texture
+		const auto record = [&](uint32_t i, const Aco22::Direct* direct, const Tensor* out)
 		{
-			if (reuse && i >= DeepFirst && i <= DeepLast)
-				continue;
 			const auto& d = UNetDefs[i];
 			const auto& v = variantOf(i);
 			const Tensor* in = inputOf(i);
 			const Tensor* skip = skipOf(i);
-			const auto* direct = nativeOf(i);
 
 			if (d.kind == UNetKind::Up && !(direct ? Aco22::UNetVariant(i, sizeClass, scaled)->fused : fused(i)))
 			{
@@ -4017,12 +4098,8 @@ namespace
 
 			if (direct)
 			{
-				setRootSignature(list, direct->pipeline.root.Get());
-				setPipelineState(list, direct->pipeline.pso.Get());
-				setConstants(list, 0, 48, direct->args.words, 0);
-				dispatch(list, direct->grid.x, direct->grid.y, 1);
-				UavBarrier(list);
-				continue;
+				RunNative(list, *direct, out->buffer.Get()); // a layer that writes XeFG's texture has none
+				return;
 			}
 
 			// Conv positions in units of MT x 16 pixels of a row, or (pooling, fused up) 16 pixels x MT rows; the dot
@@ -4033,7 +4110,6 @@ namespace
 			const uint32_t tilesX = (convW + 15) / 16;
 			const uint32_t unitsX = dot ? 0 : vertical ? tilesX : (tilesX + v.MT - 1) / v.MT;
 			const uint32_t unitsY = dot ? 0 : pool ? outH : vertical ? (convH + v.MT - 1) / v.MT : convH;
-			const Tensor* out = outputOf(i);
 			const auto kc = constantsOf(i, in, out, skip, unitsX, unitsY);
 			const auto* products = productsOf(i);
 			const auto params = products ? port.products.params->GetGPUVirtualAddress() + products->params :
@@ -4075,17 +4151,28 @@ namespace
 			else
 				run(blobOf(i).data, (unitsX * unitsY + v.WAVES - 1) / v.WAVES, d.cout / 16 / v.NT);
 			UavBarrier(list);
+		};
 
-			if (checking && out && Aco22::UNetVariant(i, sizeClass, scaled) && port.acoUNetRejected[side] != workload)
+		// One buffer for all the layers' second outputs
+		const auto secondOutput = [&]
 			{
-				uint64_t most = 0; // one buffer for all the layers
+				uint64_t most = 0;
 				for (uint32_t l = 0; l < UNetLayers; l++)
 					if (const auto* o = outputOf(l))
 						most = (std::max)(most, TensorBytes(*o));
-				if (auto* target = AcoCheckTarget(checkNet, i, most);
-					target && prepareNative(i, port.acoChecks.direct, target) == NativeState::Ready)
+				return AcoCheckTarget(most);
+			};
+		for (uint32_t i = 0; i < UNetLayers; i++)
+		{
+			if (reuse && i >= DeepFirst && i <= DeepLast)
+				continue;
+			const Tensor* out = outputOf(i);
+			record(i, nativeOf(i), out);
+
+			if (checking && out && Aco22::UNetVariant(i, sizeClass, scaled) && port.acoUNetRejected[side] != workload && check.Due(i) &&
+				AcoCheckReady())
+				if (auto* target = secondOutput(); target && prepareNative(i, port.acoChecks.direct, target) == NativeState::Ready)
 					RecordAcoCheck(list, checkNet, i, "ACO", *out);
-			}
 		}
 
 		// valarck: the last layer's output -> XeFG's output texture at its size (TunedUNetUpscale.comp). Its root
@@ -4108,6 +4195,23 @@ namespace
 		}
 		if ((compare || native) && !reuse)
 			test.timer.End(list);
+		// Now and then a layer that has just been shown from ACO once more on the regular kernels, as in WatchFlow
+		if (nativeRoute && !reuse && AcoCheckReady() && check.Watch())
+			if (const uint32_t i = check.WatchLayer(UNetLayers); nativeOf(i))
+			{
+				const Tensor& shown = *outputOf(i);
+				Tensor again = shown;
+				again.buffer = secondOutput();
+				const auto shape = ShapeOf(shown);
+				const auto window = check.WatchPiece(shape);
+				if (again.buffer && FillAcoPiece(shape, window))
+				{
+					record(i, nullptr, &again);
+					CopyAcoPiece(list, again.buffer.Get(), window, false);
+					CopyAcoPiece(list, shown.buffer.Get(), window, true);
+					SendAcoPiece(list, checkNet, i, "ACO", shape, window, true);
+				}
+			}
 		if (port.dxilDots && !reuse && !side)
 			Plugin::acoUNet = native && test.trial.selected ? 3u : 0u;
 		if (dedicated && !reuse && !side)
