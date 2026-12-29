@@ -30,6 +30,7 @@ namespace
 	OptiPlugin* self = nullptr;
 
 	std::mutex mutex;
+	std::string acoFault; // with mutex held
 	Plugin::Status status;
 	std::string mods; // FindMods
 	ULONGLONG reportedAt = 0;
@@ -638,6 +639,15 @@ namespace
 			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
 				"Can improve performance, but some games showed broken or doubled images with it, so it's off by default. Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones.");
 			api->Disabled(false);
+			if (o.acoDxWrong)
+			{
+				std::string found;
+				{
+					std::scoped_lock lock(mutex);
+					found = acoFault;
+				}
+				api->TextDisabled(("ACO is off: its result was wrong on this GPU and driver\n" + found).c_str());
+			}
 		}
 
 		if (api->Checkbox("Lossy options", &lossyEnabled))
@@ -771,6 +781,12 @@ void Plugin::Report(const Status& reported)
 	std::scoped_lock lock(mutex);
 	status = reported;
 	reportedAt = GetTickCount64();
+}
+
+void Plugin::ReportAcoFault(std::string found)
+{
+	std::scoped_lock lock(mutex);
+	acoFault = std::move(found);
 }
 
 void Plugin::LogOptions(uint32_t generatedFrames)

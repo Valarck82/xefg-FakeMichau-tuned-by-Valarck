@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 namespace Plugin
 {
@@ -259,6 +260,9 @@ namespace Plugin
 	};
 
 	void Report(const Status& status);
+
+	// What the check of ACO's kernels found when it turned them off (NetworkPort's CollectAcoCheck), for the menu: a screenshot then has it
+	void ReportAcoFault(std::string found);
 
 	// Once per real frame: the options and the generated frames in the log, when they have changed, for the ones that people send
 	void LogOptions(uint32_t generatedFrames);

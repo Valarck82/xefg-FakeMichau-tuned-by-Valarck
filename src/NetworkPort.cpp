@@ -2197,6 +2197,10 @@ namespace
 		Log::Warn("ACO check: {}. ACO stays off, the regular kernels run: {} with driver {} doesn't run its machine code as it should. "
 			"Another driver version may", what, port.acoTarget.name, DriverVersion(port.device));
 		port.acoWrong = true;
+		Plugin::ReportAcoFault(std::format("{} layer {} ({}), {}x{}{}\n{} of {} bytes differ, {} of {} pixels not written\n"
+			"First at {},{} channel {}: {} instead of {}\nDriver {}", AcoNetNames[flight.net], flight.layer, flight.kernel, s.width, s.height,
+			flight.watch ? ", in use" : "", found.wrong + found.close, found.bytes, found.missing, found.pixels, found.x, found.y,
+			found.channel, found.aco, found.regular, DriverVersion(port.device)));
 		Plugin::options.acoDxWrong = true;
 		Plugin::options.acoDxStatus = 0;
 		Plugin::acoUNet = 0;
