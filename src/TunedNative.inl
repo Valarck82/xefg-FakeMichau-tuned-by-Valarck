@@ -36,7 +36,7 @@ constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBare
 constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
-enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, MarkTiles, NativeLists };
+enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, MarkTiles, ReadTiles, NativeLists };
 constexpr uint32_t NativeListStart[4] = { 64, 0, 1, 0 };
 
 // An image of the dll's own, or the buffer of the lists, which has no format: written by a kernel and then read by others
@@ -158,14 +158,14 @@ const char* NativeKernelFailed(const uint8_t* blob)
 		port.nativeFailed |= OwnCleanUiQuads;
 		return "Cleaner UI while Sharper motion is off";
 	}
-	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsSway,
+	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsReads, &NativeQuadsSway,
 		&NativeHudDrawn, &NativeQuadsDrawn, &NativeQuadsMarks }))
 	{
 		port.nativeFailed |= OwnCleanUiBare;
 		return "Cleaner UI by the game's HUDless image";
 	}
 	if (among({ &NativeHudMask, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeHudMadeRaw, &NativeHudMade, &NativeHudMadeOlder,
-		&NativeHudBareMade, &NativeHudTilesBare, &NativeQuadsMade }))
+		&NativeHudBareMade, &NativeHudTilesBare, &NativeQuadsMade, &NativeQuadsReadsMade }))
 	{
 		port.nativeFailed |= OwnCleanUi;
 		return "Cleaner UI";
@@ -695,7 +695,7 @@ bool RecordNativeStem(Recording& r)
 		return false;
 	if (hud)
 		hud = Ready(device.Get(), { NativeHudMask.blob, NativeHudGrow.blob, NativeHudNear.blob, NativeHudLayer.blob, NativeHudMadeRaw.blob,
-			NativeHudMade.blob, NativeHudMadeOlder.blob, NativeHudBareMade.blob, NativeHudTilesBare.blob, NativeQuadsMade.blob,
+			NativeHudMade.blob, NativeHudMadeOlder.blob, NativeHudBareMade.blob, NativeHudTilesBare.blob, NativeQuadsMade.blob, NativeQuadsReadsMade.blob,
 			NativePlain(r.sharp, full, columns).blob }) && !port.failed;
 	// By the game's image without interface, or only a look at it if it hasn't been of use
 	const auto whole = [&](ID3D12Resource* image)
@@ -705,7 +705,7 @@ bool RecordNativeStem(Recording& r)
 	};
 	bool bare = hud && r.uiBare[0] && whole(r.uiBare[0]) && whole(r.uiBare[1]) && !(port.nativeFailed & OwnCleanUiBare);
 	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
-		NativeQuadsBare.blob, NativeQuadsSway.blob, NativeHudDrawn.blob, NativeQuadsDrawn.blob, NativeQuadsMarks.blob }))
+		NativeQuadsBare.blob, NativeQuadsReads.blob, NativeQuadsSway.blob, NativeHudDrawn.blob, NativeQuadsDrawn.blob, NativeQuadsMarks.blob }))
 		hud = bare = false; // while they're created, not the other way for a few pairs, whose images take a lot more memory
 	const bool only = Plugin::hudlessNvngx; // by it or not at all
 	bool look = false;
@@ -926,6 +926,8 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 		RecordNative(r.list, *r.native, NativePlain(r.sharp, full, r.ownSplat.shader), pc, handles, own, lists, PlainTiles, "own composition");
 		RecordNative(r.list, *r.native, r.nativeBare ? NativeQuadsBare : NativeQuadsMade, pc, handles, own, lists, LayerTiles,
 			r.nativeBare ? "own composition by HUDless" : "own composition by the frames without UI");
+		RecordNative(r.list, *r.native, r.nativeBare ? NativeQuadsReads : NativeQuadsReadsMade, pc, handles, own, lists, ReadTiles,
+			r.nativeBare ? "own composition by HUDless, next to UI" : "own composition by the frames without UI, next to it");
 		if (r.nativeBare)
 		{
 			RecordNative(r.list, *r.native, NativeQuadsDrawn, pc, handles, own, lists, DrawnTiles, "own composition by HUDless, drawn in both");

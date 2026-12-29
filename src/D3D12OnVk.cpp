@@ -1226,6 +1226,8 @@ namespace
 		// composition that takes the scene from it. The lists, the tiles of this pair and of the one before, what the first counts, where the
 		// CPU reads it, and whether the image is of any use
 		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE;
+		// The composition of the tiles that have no interface but read from others with it, by the game's images and by the ones made here
+		VkPipeline quadReads = VK_NULL_HANDLE, quadReadsMade = VK_NULL_HANDLE;
 		// And for what the game draws in those images too, over the scene: the pass that finds it, and the compositions of the tiles with it, next to
 		// interface or without any
 		VkPipeline hudDrawn = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE, quadMarks = VK_NULL_HANDLE;
@@ -1271,7 +1273,7 @@ namespace
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
 				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
 				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
-				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, hudDrawn, quadDrawn, quadMarks, swayCoarse, swayFine, swaySpread, quadSway })
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, quadReads, quadReadsMade, hudDrawn, quadDrawn, quadMarks, swayCoarse, swayFine, swaySpread, quadSway })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })

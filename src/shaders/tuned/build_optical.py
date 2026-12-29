@@ -52,11 +52,12 @@ def write(kernel, arrays):
 write("TunedOptical", [("OpticalComposition", ()), ("MapComposition", ("MAP",)), ("OpticalComposition8", ("BITS8",))])
 # LIST: which of TunedHudLists.glsl's a composition goes through
 PLAIN, MASK, LAYER = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles"
-DRAWN = "LIST=DrawnTiles"
+DRAWN, READ = "LIST=DrawnTiles", "LIST=ReadTiles"
 write("TunedCompositionQuads", [("QuadComposition", ()), ("QuadCompositionList", (PLAIN,)), ("QuadCompositionBare", ("BARE", LAYER)),
                                 ("QuadCompositionSway", ("BARE", "SWAY", MASK)), ("QuadCompositionDrawn", ("BARE", "DRAWN", DRAWN)),
                                 ("QuadCompositionMarks", ("BARE", "DRAWN", "MARKS", "LIST=MarkTiles")),
-                                ("QuadCompositionMade", ("BARE", "MADE", LAYER))])
+                                ("QuadCompositionMade", ("BARE", "MADE", LAYER)),
+                                ("QuadCompositionReads", ("BARE", "READS", READ)), ("QuadCompositionReadsMade", ("BARE", "MADE", "READS", READ))])
 write("TunedHud", [("HudMask", ()), ("HudMaskSmall", ("SMALL",))])
 write("TunedHudTiles", [("HudTilesBare", ("BARE",))])
 write("TunedHudGrow", [("HudGrow", ())])

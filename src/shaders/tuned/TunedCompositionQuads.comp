@@ -12,7 +12,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // told apart from the scene. BARE: of the tiles with interface where the game gives an image without it (TunedHudBare.glsl). SWAY, with
 // BARE: of the ones where it goes from one place to another. MADE, with BARE: where that image is one of TunedHudMade.comp's. DRAWN, with
 // BARE: of the ones that have what the game draws in both images over the scene, or read from ones with it (TunedHudDrawn.comp). MARKS, with DRAWN:
-// of the ones with that and no interface.
+// of the ones with that and no interface. READS, with BARE: of the ones without interface that read from ones with it
 layout(push_constant) uniform Params
 {
     uvec4 unused;
@@ -104,6 +104,16 @@ void main()
     }
     EACH sA[i] = texelFetch(stillA, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
     EACH sB[i] = texelFetch(stillB, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+#ifdef READS
+    uint come = 0u; // the pixels
+#ifndef MADE
+    [[branch]] if (light) EACH
+    {
+        const ivec2 at = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw);
+        if (apart(sA[i], texelFetch(bareA, at, 0).xyz) || apart(sB[i], texelFetch(bareB, at, 0).xyz)) come |= 1u << i;
+    }
+#endif
+#endif
     EACH
     {
         const vec2 l = vec2(PIXEL(f, i)), g = 1.0 - l;
@@ -282,7 +292,9 @@ void main()
 #else
 #ifdef BARE
     vec3 hA[4], hB[4];
-#ifdef MADE
+#ifdef READS
+    hA = sA; hB = sB;
+#elif defined(MADE)
     float has[4];
     EACH
     {
@@ -297,7 +309,7 @@ void main()
     hA = sA; hB = sB;
 #endif
 #endif
-#ifdef MARKS
+#if defined(MARKS) || defined(READS)
     const vec3 fine = vec3(0.0); const vec4 detail = vec4(0.0);
 #else
     const vec3 fine = fineOf(sA, sB, hA, hB);
@@ -313,7 +325,9 @@ void main()
 #ifdef BARE
         const vec2 at = vec2(PIXEL(here, i));
         const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
-#ifdef MADE
+#ifdef READS
+        comes = (come >> i & 1u) != 0u;
+#elif defined(MADE)
         behindHas = has[i];
 #endif
 #ifdef DRAWN
