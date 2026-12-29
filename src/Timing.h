@@ -99,6 +99,9 @@ public:
 	// where nothing is recorded and once the device is gone
 	std::function<bool()> Reached(bool current);
 
+	// Whether that is known at all: the GPU's writes can be read
+	bool Known() const { return finished.load() != nullptr; }
+
 private:
 	bool Passed(uint32_t evaluation) const;
 

@@ -36,6 +36,8 @@ namespace DeferredDestroy
 	inline uint64_t evaluations = 0;
 	// For what an evaluation on this thread adds
 	inline thread_local std::function<bool()> currentDone;
+	// Whether it goes by the GPU: it's always true where the GPU's progress can't be read
+	inline thread_local bool currentKnown = false;
 
 	inline void Add(std::shared_ptr<void> object, std::function<bool()> done = currentDone)
 	{

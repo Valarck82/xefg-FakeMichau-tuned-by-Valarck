@@ -929,6 +929,7 @@ namespace
 		std::shared_ptr<Aco22::Direct> direct;
 		uint64_t targetBytes = 0;
 		uint32_t ticket = 0, idle = 0;
+		uint32_t unknown = 0; // recordings in a row that couldn't tell when the GPU is through them
 	};
 
 	struct Port
@@ -2145,7 +2146,9 @@ namespace
 		}
 		constexpr uint64_t Piece = Aco22::Check::Piece;
 		const uint8_t* data = nullptr;
-		const bool due = ++flight.recordings > 2 && (!flight.done || flight.done());
+		// The ticket alone doesn't say that the pieces are there: the GPU may copy it before them. AcoCheckReady has seen to it that
+		// done goes by the GPU
+		const bool due = ++flight.recordings > 2 && flight.done && flight.done();
 		// The list may never have run: its buffers go, and the piece is recorded again
 		if (due && FAILED(checks.readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data)))))
 			data = nullptr;
@@ -2210,6 +2213,15 @@ namespace
 	{
 		constexpr uint64_t Piece = Aco22::Check::Piece;
 		auto& checks = port.acoChecks;
+		// Without the GPU's progress a piece could be read before it's all there, and pass or fail for what an earlier one left. No
+		// piece is compared then, so ACO isn't taken. The first evaluation never knows
+		if (!DeferredDestroy::currentKnown)
+		{
+			if (++checks.unknown == 120)
+				Log::Info("ACO check: the GPU's progress can't be read here, so nothing can be compared: the regular kernels run");
+			return false;
+		}
+		checks.unknown = 0;
 		return !checks.flight.on && !Plugin::options.profile && !Timing::MeasureState().running &&
 			(checks.fill || (checks.fill = CreateBuffer(Piece + 256, D3D12_HEAP_TYPE_UPLOAD))) &&
 			(checks.readback || (checks.readback = CreateBuffer(2 * Piece + 256, D3D12_HEAP_TYPE_READBACK)));
@@ -2243,7 +2255,9 @@ namespace
 	}
 
 	// One of ACO's kernels, and what makes the next one wait for it. It reaches its buffers through a table that the driver knows nothing
-	// of. So that no driver takes it for one that writes nothing, whose UAV barrier could be left out, what it wrote also changes state
+	// of. So that no driver takes it for one that writes nothing, whose UAV barrier could be left out, what it wrote also changes state.
+	// Also where nothing else has used the buffer in these lists, so that it's in COMMON: for a buffer in COMMON a barrier may name
+	// any state that it can be promoted to as the one before (Microsoft's "Using Resource Barriers", Performance implications)
 	void RunNative(ID3D12GraphicsCommandList* list, const Aco22::Direct& native, ID3D12Resource* out)
 	{
 		setRootSignature(list, native.pipeline.root.Get());
@@ -4203,7 +4217,7 @@ namespace
 			test.timer.End(list);
 		// Now and then a layer that has just been shown from ACO once more on the regular kernels, as in WatchFlow
 		if (nativeRoute && !reuse && AcoCheckReady() && check.Watch())
-			if (const uint32_t i = check.WatchLayer(UNetLayers); nativeOf(i))
+			if (const uint32_t i = check.WatchLayer(UNetLayers, [&](uint32_t l) { return nativeOf(l) != nullptr; }); i < UNetLayers)
 			{
 				const Tensor& shown = *outputOf(i);
 				Tensor again = shown;
@@ -5387,6 +5401,7 @@ void NetworkPort::Release(ID3D12Device* device)
 		{
 			port = Port{};
 			Plugin::options.acoDxAvailable = false;
+			Plugin::options.acoDxWrong = false;
 			Plugin::options.acoDxStatus = 0;
 			Plugin::acoStatus = 0;
 			Plugin::acoUNet = 0;
@@ -5426,14 +5441,19 @@ void NetworkPort::LogDevice(ID3D12Device* device, ID3D12Resource* input)
 
 void NetworkPort::Trim()
 {
-	Part parts[3];
-	std::vector<ComPtr<ID3D12Resource>> retired;
-	std::vector<std::unique_ptr<Native>> images;
+	struct Held
+	{
+		Part parts[3];
+		std::vector<ComPtr<ID3D12Resource>> retired;
+		std::vector<std::unique_ptr<Native>> images;
+	};
+	auto held = std::make_shared<Held>();
 	{
 		std::scoped_lock guard(lock);
 		if (!port.dxilDots) // no device yet, or it's D3D12OnVk's
 			return;
-		parts[0] = std::exchange(port.coarse, {}), parts[1] = std::exchange(port.refine, {}), parts[2] = std::exchange(port.unet, {});
+		held->parts[0] = std::exchange(port.coarse, {}), held->parts[1] = std::exchange(port.refine, {});
+		held->parts[2] = std::exchange(port.unet, {});
 		for (auto& entry : port.aco)
 			if (entry)
 				DeferredDestroy::Add(std::move(entry), port.lastUse);
@@ -5448,9 +5468,13 @@ void NetworkPort::Trim()
 		if (port.acoChecks.direct)
 			DeferredDestroy::Add(std::move(port.acoChecks.direct), port.lastUse);
 		ReleaseAcoChecks();
-		retired = std::exchange(port.retired, {});
-		images = std::exchange(natives, {});
+		held->retired = std::exchange(port.retired, {});
+		held->images = std::exchange(natives, {});
+		// At Shutdown the GPU may still be at the last evaluation
+		if (port.lastUse && !port.lastUse())
+			DeferredDestroy::Add(std::move(held), port.lastUse);
 	}
+	held.reset(); // outside the lock
 	ResetReuse();
 	Log::Info("Network port: not in use, its memory is given back");
 }

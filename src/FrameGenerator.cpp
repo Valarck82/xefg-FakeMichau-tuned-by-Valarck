@@ -2172,10 +2172,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		~Progressed()
 		{
 			DeferredDestroy::currentDone = nullptr;
+			DeferredDestroy::currentKnown = false;
 			generator.progress->Record(generator.device.Get(), list);
 		}
 	} progressed{ *this, cmdList };
 	DeferredDestroy::currentDone = progress->Reached(true);
+	DeferredDestroy::currentKnown = progress->Known();
 
 	// Everything recorded from here on, whichever way out
 	struct Timed

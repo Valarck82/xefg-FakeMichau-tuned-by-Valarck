@@ -382,6 +382,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 {
 	DeferredDestroy::Collect(true);
 	Idle::Shutdown();
+	DeferredDestroy::Collect(true); // what that couldn't free yet
 	FrameGenerator::LeaveDriver();
 	ReleaseVulkanDevice();
 	return NGX_SUCCESS;
