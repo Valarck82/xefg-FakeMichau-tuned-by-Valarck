@@ -4,7 +4,7 @@
 
 #define VLCK_BASE "Build 34"
 #define VLCK_VERSION "vlck v23"
-#define VLCK_BUILD 119
+#define VLCK_BUILD 120
 
 // The commit and the day: written by the workflow that compiles it, never committed
 #if __has_include("BuildCommit.h")
