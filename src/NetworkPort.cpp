@@ -50,6 +50,7 @@
 #include "shaders/PortUNetUp.h"
 #include "shaders/tuned/TunedSharpBlend.h"
 #include "shaders/michau/Kernels.h"
+#include "shaders/tuned/TunedMichauColumns.h"
 #include "shaders/XeFGFlowScale.h"
 #include "shaders/XeFGFlowUp.h"
 #include "shaders/XeFGSplatPadded.h"
@@ -928,6 +929,7 @@ namespace
 		std::shared_ptr<Aco22::Direct> direct;
 		uint64_t targetBytes = 0;
 		uint32_t ticket = 0, idle = 0;
+		uint32_t unknown = 0; // recordings in a row that couldn't tell when the GPU is through them
 	};
 
 	struct Port
@@ -943,6 +945,7 @@ namespace
 		MatrixTest matrixTest = MatrixTest::NotRun;
 		MatrixLayout matrixLayout = MatrixLayout::Rdna4;
 		uint32_t matrixTestFrames = 0;            // recordings since the test's
+		bool shortIntegers = false;               // SPIR-V kernels with 16-bit integers may run (D3D12OnVk::ShortIntegers)
 		uint32_t dotTable = 0;                    // PortDotConvs' for the device's subgroup size: 0 for 32, 1 for 64
 		// Whether the coarse and the refinement net being recorded take FlowConvs' kernels
 		bool fastCoarse = false, fastRefine = false;
@@ -987,7 +990,7 @@ namespace
 		bool stillMade = false, centreMade = false;
 		uint32_t stillTurn = 0; // which of its two states is the last pair's
 		uint32_t centreFormat = 0;
-		bool mapFailed = false, stillFailed = false, centreFailed = false; // a kernel of theirs couldn't be created
+		bool mapFailed = false, columnMapFailed = false, stillFailed = false, centreFailed = false; // a kernel of theirs couldn't be created
 	};
 
 	// Never destroyed: at process exit the device may be gone before static destructors run
@@ -1468,6 +1471,9 @@ namespace
 		return Plugin::options.fastNetworks && !port.dotTable && !port.fastFailed && (!port.dxilDots || port.wave32);
 	}
 
+	// And the U-Net's among them, or those with fewer products. As SPIR-V some of both take 16-bit integers, the flow nets' don't
+	bool FastUNet() { return FastNetworks() && (port.dxilDots || port.shortIntegers); }
+
 	// The flow nets' convs of TunedNetworks.h: the coarse one's Stride2In112, the refinement one's Stride2In32 and In64
 	std::span<const PortDotConv, 3> FlowConvs()
 	{
@@ -1800,6 +1806,7 @@ namespace
 		port.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		// The dot product kernels: SPIR-V on D3D12OnVk, DXIL on the others, of the device's subgroup or wave size
 		port.dxilDots = !D3D12OnVk::IsDevice(device);
+		port.shortIntegers = D3D12OnVk::ShortIntegers(device);
 		port.dotTable = (port.dxilDots ? WaveMatrix::DotWaveSize() : D3D12OnVk::DotSubgroupSize(device)) == 64;
 		// Only RDNA2, the one it's measured on: waves of 32 may not be the best for other GPUs.
 		// It's where the dot products are preferred, which takes Shader Model 6.6 and waves of 32 too
@@ -2139,7 +2146,9 @@ namespace
 		}
 		constexpr uint64_t Piece = Aco22::Check::Piece;
 		const uint8_t* data = nullptr;
-		const bool due = ++flight.recordings > 2 && (!flight.done || flight.done());
+		// The ticket alone doesn't say that the pieces are there: the GPU may copy it before them. AcoCheckReady has seen to it that
+		// done goes by the GPU
+		const bool due = ++flight.recordings > 2 && flight.done && flight.done();
 		// The list may never have run: its buffers go, and the piece is recorded again
 		if (due && FAILED(checks.readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data)))))
 			data = nullptr;
@@ -2204,6 +2213,15 @@ namespace
 	{
 		constexpr uint64_t Piece = Aco22::Check::Piece;
 		auto& checks = port.acoChecks;
+		// Without the GPU's progress a piece could be read before it's all there, and pass or fail for what an earlier one left. No
+		// piece is compared then, so ACO isn't taken. The first evaluation never knows
+		if (!DeferredDestroy::currentKnown)
+		{
+			if (++checks.unknown == 120)
+				Log::Info("ACO check: the GPU's progress can't be read here, so nothing can be compared: the regular kernels run");
+			return false;
+		}
+		checks.unknown = 0;
 		return !checks.flight.on && !Plugin::options.profile && !Timing::MeasureState().running &&
 			(checks.fill || (checks.fill = CreateBuffer(Piece + 256, D3D12_HEAP_TYPE_UPLOAD))) &&
 			(checks.readback || (checks.readback = CreateBuffer(2 * Piece + 256, D3D12_HEAP_TYPE_READBACK)));
@@ -2237,7 +2255,9 @@ namespace
 	}
 
 	// One of ACO's kernels, and what makes the next one wait for it. It reaches its buffers through a table that the driver knows nothing
-	// of. So that no driver takes it for one that writes nothing, whose UAV barrier could be left out, what it wrote also changes state
+	// of. So that no driver takes it for one that writes nothing, whose UAV barrier could be left out, what it wrote also changes state.
+	// Also where nothing else has used the buffer in these lists, so that it's in COMMON: for a buffer in COMMON a barrier may name
+	// any state that it can be promoted to as the one before (Microsoft's "Using Resource Barriers", Performance implications)
 	void RunNative(ID3D12GraphicsCommandList* list, const Aco22::Direct& native, ID3D12Resource* out)
 	{
 		setRootSignature(list, native.pipeline.root.Get());
@@ -2916,7 +2936,7 @@ namespace
 		// Upstream's until the faster one is compiled. Settled once for the whole net: DotConv is asked several times
 		port.fastCoarse = r.path == Path::DotProduct && FastNetworks() &&
 			Ready(device.Get(), { { FlowConvs()[0].blob, FlowConvs()[0].size } });
-		if (r.path == Path::DotProduct && !port.dxilDots && FastNetworks())
+		if (r.path == Path::DotProduct && !port.dxilDots && FastUNet())
 			PrepareProducts(r.list, device.Get());
 		const bool cuda = r.path == Path::Cuda;
 		const bool early = Early(r.path);
@@ -3805,7 +3825,7 @@ namespace
 		// The SPIR-V paths, whose passes D3D12OnVk can hold a warp for
 		const bool vulkan = r.path == Path::CooperativeMatrix || (dot && !port.dxilDots);
 		// Seven layers with fewer products, at any size (RecordCoarse gets them ready)
-		const bool fewer = dot && !port.dxilDots && FastNetworks() && port.products.state == Products::Ready;
+		const bool fewer = dot && !port.dxilDots && FastUNet() && port.products.state == Products::Ready;
 		// Snapshot once per U-Net. The workgroup grid and the selected bytecode must stay together.
 		const bool dedicated = r.allowAco && dot && Plugin::options.fastNetworks && !port.acoUNetFailed && D3D12OnVk::Rdna2Aco(device.Get());
 		const bool acoProducts = dedicated && fewer && ReadyAcoProducts(device.Get());
@@ -3836,7 +3856,7 @@ namespace
 			Ready(device.Get(), { { last.blob, last.size } });
 		// The layers with a faster kernel that writes the same bytes, once they're all compiled
 		// The product kernels already supply all four tuned layers (0, 7, 9, 11).
-		bool fast = !fewer && dot && !scaled && FastNetworks();
+		bool fast = !fewer && dot && !scaled && FastUNet();
 		if (fast)
 		{
 			std::vector<Blob> blobs;
@@ -4197,7 +4217,7 @@ namespace
 			test.timer.End(list);
 		// Now and then a layer that has just been shown from ACO once more on the regular kernels, as in WatchFlow
 		if (nativeRoute && !reuse && AcoCheckReady() && check.Watch())
-			if (const uint32_t i = check.WatchLayer(UNetLayers); nativeOf(i))
+			if (const uint32_t i = check.WatchLayer(UNetLayers, [&](uint32_t l) { return nativeOf(l) != nullptr; }); i < UNetLayers)
 			{
 				const Tensor& shown = *outputOf(i);
 				Tensor again = shown;
@@ -5381,6 +5401,7 @@ void NetworkPort::Release(ID3D12Device* device)
 		{
 			port = Port{};
 			Plugin::options.acoDxAvailable = false;
+			Plugin::options.acoDxWrong = false;
 			Plugin::options.acoDxStatus = 0;
 			Plugin::acoStatus = 0;
 			Plugin::acoUNet = 0;
@@ -5420,14 +5441,19 @@ void NetworkPort::LogDevice(ID3D12Device* device, ID3D12Resource* input)
 
 void NetworkPort::Trim()
 {
-	Part parts[3];
-	std::vector<ComPtr<ID3D12Resource>> retired;
-	std::vector<std::unique_ptr<Native>> images;
+	struct Held
+	{
+		Part parts[3];
+		std::vector<ComPtr<ID3D12Resource>> retired;
+		std::vector<std::unique_ptr<Native>> images;
+	};
+	auto held = std::make_shared<Held>();
 	{
 		std::scoped_lock guard(lock);
 		if (!port.dxilDots) // no device yet, or it's D3D12OnVk's
 			return;
-		parts[0] = std::exchange(port.coarse, {}), parts[1] = std::exchange(port.refine, {}), parts[2] = std::exchange(port.unet, {});
+		held->parts[0] = std::exchange(port.coarse, {}), held->parts[1] = std::exchange(port.refine, {});
+		held->parts[2] = std::exchange(port.unet, {});
 		for (auto& entry : port.aco)
 			if (entry)
 				DeferredDestroy::Add(std::move(entry), port.lastUse);
@@ -5442,9 +5468,13 @@ void NetworkPort::Trim()
 		if (port.acoChecks.direct)
 			DeferredDestroy::Add(std::move(port.acoChecks.direct), port.lastUse);
 		ReleaseAcoChecks();
-		retired = std::exchange(port.retired, {});
-		images = std::exchange(natives, {});
+		held->retired = std::exchange(port.retired, {});
+		held->images = std::exchange(natives, {});
+		// At Shutdown the GPU may still be at the last evaluation
+		if (port.lastUse && !port.lastUse())
+			DeferredDestroy::Add(std::move(held), port.lastUse);
 	}
+	held.reset(); // outside the lock
 	ResetReuse();
 	Log::Info("Network port: not in use, its memory is given back");
 }

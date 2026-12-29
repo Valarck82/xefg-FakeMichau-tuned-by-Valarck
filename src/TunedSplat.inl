@@ -1,6 +1,7 @@
 // Included inside D3D12OnVk.cpp after TunedWarp.inl. XeFG's motion vector splat for games with inverted depth (4004B) with half the
 // writes (shaders/tuned/TunedSplat.comp): one column of cells per vector instead of two, in rows a cell longer, and whoever reads a cell takes
-// the maximum of it and the next one. The result is XeFG's, to the bit, but only the motion map (TunedWarp.inl) knows how to read it.
+// the maximum of it and the next one. The result is XeFG's, to the bit, but only the motion maps (TunedWarp.inl, and FakeMichau's by
+// D3D12OnVk::ColumnsForMap) know how to read it.
 // So it goes ahead once a warp has gone by the map all the way to the composition, reading the same buffer, and XeFG's splat runs after
 // all, on a buffer cleared again, as soon as anything else reads or writes there: another warp, a shader of XeFG's that isn't known, a
 // copy. While the network's kernels are being created no warp gets there, and that doesn't count.
@@ -45,8 +46,9 @@ bool CommandList::ColumnSplat(const DispatchInfo& info, std::span<const VkWriteD
 		capturing || Plugin::options.profile || !Plugin::options.opticalCompose || !Plugin::options.fastWarp || rootWords.size() < SplatWords ||
 		rootWords.size() > std::size(columns.xefg.words))
 		return false;
-	// The sharp blend in a pass of its own reads XeFG's splat every frame: ours would be redone each time, and turn itself off
-	if (Plugin::options.sharpBlend && Plugin::options.sharpActive == 1)
+	// The sharp blend in a pass of its own reads XeFG's splat every frame: ours would be redone each time, and turn itself off. FakeMichau's goes
+	// by his motion map, which has a kernel for ours
+	if (Plugin::options.sharpBlend && Plugin::options.sharpActive == 1 && !(device->sharpAlone && columns.sharpMapped))
 		return false;
 	const auto* w = rootWords.data();
 	const auto [width, height] = device->grid;
@@ -101,7 +103,7 @@ void CommandList::UndoColumns()
 	const Resource* buffer = std::exchange(columns.splatted, nullptr);
 	if (!buffer)
 		return;
-	columns.mapped = false;
+	columns.mapped = columns.sharpMapped = false;
 	Plugin::options.columnSplatActive = false;
 	Barrier(device, cmd);
 	device->vk.vkCmdFillBuffer(cmd, buffer->buffer, columns.offset, columns.Bytes(columns.width, columns.height), 0);

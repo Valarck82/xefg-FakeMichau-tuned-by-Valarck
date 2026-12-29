@@ -1,9 +1,9 @@
-# This branch only: the zip stays as a workflow artifact, no release or draft is made
-name: Build test artifact
+# This branch only, not to be merged: compiles it and keeps the zip as an artifact of the run. Nothing is published
+name: Build test
 
 on:
   push:
-    branches: [claude/project-thread-otrjpo]
+    branches: [claude/project-thread-50ofd9]
     paths: [.github/workflows/test-artifact.yml, src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
@@ -30,9 +30,6 @@ jobs:
         run: |
           printf '#define VLCK_COMMIT "%s"\n#define VLCK_DATE "%s"\n' "${GITHUB_SHA::7}" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)" > src/BuildCommit.h
           cat src/BuildCommit.h
-          # Only in this build: the menu and the log say what it is. The number stays the release's that it's made from
-          sed -i 's/^#define VLCK_VERSION "\(vlck v[0-9.]*\)"/#define VLCK_VERSION "\1 ACO TEST"/' src/TunedVersion.h
-          grep '^#define VLCK_VERSION "vlck v[0-9.]* ACO TEST"' src/TunedVersion.h
 
       - name: Build
         run: msbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m
@@ -55,20 +52,12 @@ jobs:
           .\check_splat.exe
           if ($LASTEXITCODE) { exit 1 }
 
-      - name: ACO's output check
-        shell: pwsh
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc /O2 experiments\aco-win-rdna2\check_check.cpp"
-          if ($LASTEXITCODE) { exit 1 }
-          .\check_check.exe
-          if ($LASTEXITCODE) { exit 1 }
-
       - name: Package
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          zip=dlssg-to-xefg-v22.1-ACO-TEST-${GITHUB_SHA::7}.zip
-          grep -q 'v22.1 ACO TEST' bin/Release/dlssg_to_xefg_intel_is_better.dll
+          source .github/version.sh
           mkdir -p package/custom/dlssg-to-xefg-vlck/dlssg
           cp bin/Release/dlssg_to_xefg_intel_is_better.dll package/custom/dlssg-to-xefg-vlck/dlssg
           cp LICENSE package/custom/dlssg-to-xefg-vlck
@@ -80,3 +69,4 @@ jobs:
         with:
           name: test-build
           path: out
+

@@ -64,10 +64,10 @@ namespace D3D12OnVk
 
 	// Whether the network port's int8 dot product kernels run on the device: packed 4x8-bit signed dot products the GPU
 	// accelerates (VK_KHR_shader_integer_dot_product) and compute subgroups of DotSubgroupSize. Preferred: they are
-	// what the port runs unless told otherwise, on RDNA2 (GFX10.3) on RADV, where they were made for; other GPUs only
+	// what the port runs unless told otherwise, on RDNA2 (GFX10.3), where they were made for; other GPUs only
 	// run them when picked. DLSSG_TO_XEFG_DOT=1 prefers them wherever they run, over cooperative matrices and CUDA kernels too, =0 says
 	// they don't
-	// Fallback on RADV GFX11+ comes after matrix kernels in Auto.
+	// Fallback on GFX11+ comes after matrix kernels in Auto. Both on RADV and on AMD's Windows driver, where nobody has timed them.
 	enum class DotProducts { None, Usable, Preferred, Fallback };
 	DotProducts IntegerDotProducts(ID3D12Device* device);
 
@@ -77,6 +77,10 @@ namespace D3D12OnVk
 	uint32_t DotSubgroupSize(ID3D12Device* device);
 	// Vulkan DP4a on RADV RDNA 2 only, independent of a forced preference for dot products.
 	bool Rdna2Aco(ID3D12Device* device);
+
+	// Kernels with 16-bit integers (shaderInt16) may run on the device: three layers of TunedNetworks.h and three of TunedUNetProducts.h.
+	// Only on vkd3d-proton's device and on RADV, on others the game may not have enabled them
+	bool ShortIntegers(ID3D12Device* device);
 
 	// The device can run this fork's warp, splat and composition (TunedOptical.inl, TunedWarp.inl, TunedSplat.inl)
 	bool OwnPasses(ID3D12Device* device);
@@ -162,6 +166,14 @@ namespace D3D12OnVk
 
 	// Whether that's never so on device, but always FakeMichau's own passes (MichauVulkan.inl)
 	bool SharpAlone(ID3D12Device* device);
+
+	// Faster splat with FakeMichau's motion map, on a wrapped list just before the map's dispatch. splat: the view that the map reads, of width x
+	// height cells. True: this fork's splat by columns is there (TunedSplat.inl), and the dispatch has to be the map that knows it. able: that
+	// one can run. False: XeFG's is there, also if it had to be put back, and the next ones can be by columns if able
+	bool ColumnsForMap(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE splat, uint32_t width, uint32_t height, bool able);
+
+	// Whether that map can take the next frame's splat by columns, by the last evaluation
+	bool ColumnsReady(ID3D12Device* device);
 
 	// Around XeFG's evaluation, on a wrapped list: the size of the grid its motion vectors are splatted to, their own, and 0 after it.
 	// columnSplat: the splat with half the writes (TunedSplat.inl). The caller has already checked IsDevice.

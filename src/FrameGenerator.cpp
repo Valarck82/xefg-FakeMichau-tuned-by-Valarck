@@ -1761,9 +1761,15 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				data.motionVectors.size.x, data.motionVectors.size.y,
 				now == Reduce::Scaled ? "80 % of the upscaler's" : "half");
 	}
-	// Faster splat is XeFG's own splat for inverted depth with half the writes, so where it runs there's no padding
+	// Faster splat is XeFG's own splat for inverted depth with half the writes, so where it runs there's no padding. A sharp blend in a pass of
+	// its own needs XeFG's, but for FakeMichau's by his motion map
 	const bool columns = depthInverted && Plugin::offers.columnSplat && Plugin::options.columnSplat && Plugin::options.opticalCompose &&
-		Plugin::options.fastWarp && !(Plugin::options.sharpBlend && Plugin::options.sharpActive == 1) && !Timing::CurrentShot().number;
+		Plugin::options.fastWarp && !(Plugin::options.sharpBlend && Plugin::options.sharpActive == 1 && !D3D12OnVk::ColumnsReady(device.Get())) &&
+		!Timing::CurrentShot().number;
+	// Without a splat of XeFG's that it knows, or anything that reads its own, the tab shows it off. Motion vectors of the output's size only go
+	// by this fork's composition on D3D12OnVk
+	const bool sharpAlone = D3D12OnVk::SharpAlone(device.Get());
+	Plugin::offers.columnSplatFits = depthInverted && (smallInputs() || (D3D12OnVk::IsDevice(device.Get()) && !(sharpAlone && Plugin::options.sharpBlend)));
 	frame.padSplat = inputPasses && smallInputs() && !columns;
 
 	if (!frame.halved)
@@ -2166,10 +2172,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		~Progressed()
 		{
 			DeferredDestroy::currentDone = nullptr;
+			DeferredDestroy::currentKnown = false;
 			generator.progress->Record(generator.device.Get(), list);
 		}
 	} progressed{ *this, cmdList };
 	DeferredDestroy::currentDone = progress->Reached(true);
+	DeferredDestroy::currentKnown = progress->Known();
 
 	// Everything recorded from here on, whichever way out
 	struct Timed

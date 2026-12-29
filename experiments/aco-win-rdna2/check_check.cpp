@@ -186,5 +186,54 @@ int main()
         assert(watched.ReadWatched(close, false) == Check::Answer::Fine); // the U-Net's rounding
         assert(watched.ReadWatched(close, true) == Check::Answer::Wrong);
     }
+    {
+        // A wrong piece of a layer that ACO then stops running, as when the U-Net's timing leaves it the layers 3 to 8 alone: the
+        // others are watched on, and the fault still counts
+        const auto s = shape(320, 180, 32, 4);
+        const Check::Found bad{ 1 << 16, 300, 0, 1 << 12, 0, 1 << 12 }, right{ 1 << 16, 0, 0, 1 << 12, 0, 1 << 12 };
+        const auto all = [](unsigned) { return true; };
+        const auto deep = [](unsigned l) { return l >= 3 && l <= 8; };
+        const auto start = [&](Check& check)
+            {
+                check.Configure(5, 1);
+                check.Skip();
+                for (unsigned layer = 12;;)
+                {
+                    while (!check.Watch()) {}
+                    layer = check.WatchLayer(12, all);
+                    check.WatchPiece(s);
+                    if (!deep(layer))
+                        break;
+                    assert(check.ReadWatched(right, false) == Check::Answer::Fine);
+                }
+                assert(check.ReadWatched(bad, false) == Check::Answer::Repeat);
+            };
+        Check route;
+        start(route);
+        std::vector<bool> seen(12);
+        for (unsigned recording = 0; recording < 40000; ++recording)
+            if (route.Watch())
+            {
+                const unsigned layer = route.WatchLayer(12, deep);
+                assert(layer < 12 && deep(layer));
+                seen[layer] = true;
+                route.WatchPiece(s);
+                assert(route.ReadWatched(right, false) == Check::Answer::Fine);
+            }
+        for (unsigned l = 0; l < 12; ++l)
+            assert(seen[l] == deep(l));
+        assert(route.WatchLayer(12, [](unsigned) { return false; }) == 12);
+        assert(route.ReadWatched(bad, false) == Check::Answer::Wrong);
+
+        // The same with another size, whose check comes first
+        Check size;
+        start(size);
+        assert(!size.Configure(6, 1) && !size.Watch());
+        size.Skip();
+        assert(size.Passed() && !size.Watch()); // no longer in every recording
+        while (!size.Watch()) {}
+        assert(size.WatchLayer(12, deep) < 12);
+        assert(size.ReadWatched(bad, false) == Check::Answer::Wrong);
+    }
     std::puts("PASS");
 }

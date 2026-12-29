@@ -101,7 +101,7 @@ namespace Aco22
                 key = workload;
                 steps = count;
                 ++generation;
-                doubts = 0;
+                doubts = suspect = 0; // the piece in doubt was of the other size
                 Start();
                 done = std::find(known.begin(), known.end(), workload) != known.end();
             }
@@ -168,13 +168,21 @@ namespace Aco22
             return true;
         }
 
-        // Which of count layers, and which of its pieces. The same layer again after a wrong one
-        uint32_t WatchLayer(uint32_t count)
+        // Which of count layers, of those that the machine code runs now, and which of its pieces. The same layer again after a
+        // wrong one, unless the regular kernel has it by now: then any, and the fault still counts. count: it runs none
+        template <class Runs>
+        uint32_t WatchLayer(uint32_t count, Runs&& runs)
         {
-            if (!suspect)
-                layer = Random() % count;
-            return layer;
+            if (suspect && layer < count && runs(layer))
+                return layer;
+            suspect = 0;
+            const uint32_t first = Random() % count;
+            for (uint32_t i = 0; i < count; ++i)
+                if (layer = (first + i) % count; runs(layer))
+                    return layer;
+            return count;
         }
+        uint32_t WatchLayer(uint32_t count) { return WatchLayer(count, [](uint32_t) { return true; }); }
         Window WatchPiece(const Shape& shape)
         {
             const uint32_t lines = std::min(uint32_t(std::max<uint64_t>(Piece / shape.LineBytes(), 1)), shape.Lines());

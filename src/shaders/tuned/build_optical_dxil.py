@@ -38,6 +38,8 @@ kernels = {
     "QuadsMade": ("TunedCompositionQuads", ("BARE", "MADE", TOLD), (), 48, BARE),
     "QuadsBare": ("TunedCompositionQuads", ("BARE", TOLD), (), 48, BARE),
     "QuadsSway": ("TunedCompositionQuads", ("BARE", "SWAY", MASK), (), 48, SWAY),
+    "QuadsDrawn": ("TunedCompositionQuads", ("BARE", "DRAWN", "LIST=DrawnTiles"), (), 48, BARE),
+    "QuadsMarks": ("TunedCompositionQuads", ("BARE", "DRAWN", "MARKS", "LIST=MarkTiles"), (), 48, LIST),
     "Sharp": ("TunedSharpQuads", (), (), 48, MAPS),
     "SharpList": ("TunedSharpQuads", (PLAIN,), (), 48, LIST),
     "SharpColumns": ("TunedSharpQuads", ("COLUMNS",), (), 48, MAPS),
@@ -52,6 +54,7 @@ kernels = {
     "HudMask": ("TunedHud", ("SMALL",), (), 48, [8, 13, 14, 16, 32]),
     "HudTilesBare": ("TunedHudTiles", ("BARE",), (), 48, [8, 9, 13, 15, 27, 28, 32]),
     "HudBare": ("TunedHudBare", (), (), 48, [3, 4, 11, 14, 16, 32]),
+    "HudDrawn": ("TunedHudDrawn", (), (), 48, [27, 28, 32, 4]),
     "SwayCoarse": ("TunedHudSway", ("COARSE",), (), 48, [8, 9, 14, 27, 28, 32]),
     "SwayFine": ("TunedHudSway", ("FINE",), (), 48, [3, 4, 8, 9, 13, 14, 15, 32]),
     "SwaySpread": ("TunedHudSway", ("SPREAD",), (), 48, [13, 14, 15, 32]),
@@ -64,7 +67,7 @@ kernels = {
     "HudBareMade": ("TunedHudBare", ("MADE",), (), 48, [2, 3, 4, 11, 14, 16, 32]),
 }
 # The ones that RDNA2 draws in waves of 32, faster there: another blob each, of Shader Model 6.6, which is the first one that can ask
-WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsSway", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
+WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsSway", "QuadsDrawn", "QuadsMarks", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
                "SharpHudless", "SharpColumnsHudless", "SharpFullHudless"}
 # The ones that take only the root constants that they read, one after another. A root signature may be of 64 DWORDs, but on an RTX 3080 a
 # game (STALKER 2) had a device that refused MapComposition's, with all of them, and took these others' of 61 and 62

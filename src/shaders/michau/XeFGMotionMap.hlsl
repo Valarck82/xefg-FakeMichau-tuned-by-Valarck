@@ -17,6 +17,12 @@
 #define GROUPED 0
 #endif
 
+// valarck: COLUMNS 1: the splat is this fork's with half the writes (tuned/TunedSplat.comp): a cell more in each row, and what XeFG's has in a
+// cell is the maximum of it and the next one
+#ifndef COLUMNS
+#define COLUMNS 0
+#endif
+
 #include "XeFGStemConstants.hlsli"
 
 Texture2D<float2> vectors : register(t4);
@@ -100,14 +106,24 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
 	{
 		const int2 own = int2(index % 3 * 6, index / 3);
 		const int y = clamp(origin.y + own.y, 0, splatSize.y - 1);
+#if COLUMNS
+		const uint row = (splatSize.x + 1) * y, plane = (splatSize.x + 1) * splatSize.y;
+#else
 		const uint row = splatSize.x * y, plane = splatSize.x * splatSize.y;
+#endif
 		uint xs[6], ys[6];
 
 		[unroll] for (i = 0; i < 6; i++)
 		{
 			const uint at = row + clamp(origin.x + own.x + int(i), 0, splatSize.x - 1);
+#if COLUMNS
+			const uint2 x = splat.Load2(at << 2), y = splat.Load2((at + plane) << 2);
+			xs[i] = max(x.x, x.y);
+			ys[i] = max(y.x, y.y);
+#else
 			xs[i] = splat.Load(at << 2);
 			ys[i] = splat.Load((at + plane) << 2);
+#endif
 		}
 
 		[unroll] for (i = 0; i < 6; i++)

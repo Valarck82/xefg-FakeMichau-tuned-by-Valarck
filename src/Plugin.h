@@ -221,6 +221,7 @@ namespace Plugin
 		std::atomic_bool defaultNetwork = true; // not the XMX one: Sharper motion
 		std::atomic_bool ownPasses = true;      // Optical warp in composition, Rewritten warp
 		std::atomic_bool columnSplat = true;    // Faster splat, which needs them
+		std::atomic_bool columnSplatFits = true; // and the game's depth and motion vectors are ones that it's for
 		std::atomic_bool cleanUi = true;        // and Cleaner UI
 		std::atomic_bool sharpAlone = false;    // it and Sharper motion are FakeMichau's passes (D3D12OnVk::SharpAlone), which go together
 		// What isn't there because its shaders couldn't be created: of these four, which the tab leaves out, and Faster networks
