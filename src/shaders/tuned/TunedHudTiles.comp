@@ -119,8 +119,16 @@ void main()
     bool drawn = false;
     [[branch]] if (manyDrawn())
     {
-        [[unroll]] for (int i = 0; i < 22; i++) drawn = drawn || any(lessThan(abs(found[i] - Drawn), vec4(0.05)));
-        drawn = drawn || isDrawn(lists[drawnAt(ivec2(gl_GlobalInvocationID.xy))]);
+        uint where = isDrawn(lists[drawnAt(ivec2(gl_GlobalInvocationID.xy))]) ? 1u : 0u;
+        [[unroll]] for (int i = 0; i < 22; i++) if (any(lessThan(abs(found[i] - Drawn), vec4(0.05)))) where |= i < 2 ? 1u : 1u << i;
+        // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without
+        while (where != 0u && !drawn)
+        {
+            const int i = findLSB(where);
+            where &= where - 1u;
+            const vec2 q = i == 0 ? p : to[i];
+            drawn = drawnIn(q - 9.0, q + 9.0);
+        }
     }
     // Interface that goes from one place to another is in between, where neither of the frames may have any
     const vec2 has = texelFetch(tiles, ivec2(gl_GlobalInvocationID.xy), 0).xy;
@@ -192,7 +200,7 @@ void main()
     }
     // While it isn't known whether the image is of use, nothing goes by it
     const bool over = (some > 0.5 || sways || drawn) && moves && byBare && BareKnown && !(lost && !stays);
-    addTile(over ? (sways ? MaskTiles : drawn ? DrawnTiles : LayerTiles) : PlainTiles, gl_GlobalInvocationID.xy,
+    addTile(over ? (sways ? MaskTiles : !drawn ? LayerTiles : some > 0.5 ? DrawnTiles : MarkTiles) : PlainTiles, gl_GlobalInvocationID.xy,
         (stays ? Moves : 0u) | (has.x < 0.9 && has.y < 0.9 ? Hold : 0u) | (blurs ? Blurs : 0u));
 #else
     const float stamp = float(pc.flowLast.w & 255u) / 255.0;

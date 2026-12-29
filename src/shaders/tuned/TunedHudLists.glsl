@@ -1,6 +1,6 @@
 // "Cleaner UI": the tiles of 16 x 16 pixels that each pass goes through, so that none does anything where there's nothing for it. A list
-// for each: the compositions of a generated frame, without interface, by the mask, by the layer and with what the game
-// draws in both images (TunedHudTiles.comp), and TunedHudLayer.comp, once per pair (TunedHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
+// for each: the compositions of a generated frame, without interface, by the mask, by the layer, and with what the game
+// draws in both images, next to interface or without any (TunedHudTiles.comp), and TunedHudLayer.comp, once per pair (TunedHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
 // uints with, for each list, what an indirect dispatch takes, as rows of groups since there can be more than 65535 tiles, and how many
 // tiles it has. The dll leaves them at Row, 0, 1, 0 before they are written. Then the tiles of each list in turn, x | y << 16, and last a
 // uint for every tile: the stamp of the last pair whose mask (TunedHud.comp) had anything in it, and two rows more that nobody writes. Then
@@ -13,7 +13,7 @@
 // be in between of them (TunedHudTiles.comp). Then how much of the scene shows through, three uints for each tile,
 // twice. And last the stamp of the last pair that had something that only an interface can be (TunedHud.comp), or 0: anywhere, and near each
 // square of 4 x 4 tiles
-const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, DrawnTiles = 4u, ListsAll = 5u;
+const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, DrawnTiles = 4u, MarkTiles = 5u, ListsAll = 6u;
 const uint Row = 64u, Header = 4u * ListsAll;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
 // With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
@@ -51,6 +51,18 @@ uint drawnAt(ivec2 tile) { const ivec2 all = squaresOf(); return ProvenAny + 1u 
 uint drawnCountAt(uint which) { return drawnAt(ivec2(0, int(tilesOf().y))) + which; }
 #define manyDrawn() (max(lists[drawnCountAt(0u)], lists[drawnCountAt(1u)]) * 300u >= tilesOf().x * tilesOf().y)
 bool isDrawn(uint squares) { return (squares & squares >> 1u & 0x55555555u) != 0u; } // any of them at 3
+// Whether any square has some from one place to another, in pixels: it's sure there, or almost, next to a sure one of its tile
+bool drawnIn(vec2 from, vec2 to)
+{
+    const ivec2 all = ivec2(pc.limit.xy) - 1, lo = clamp(ivec2(floor(from)), ivec2(0), all) >> 2, hi = clamp(ivec2(floor(to)), ivec2(0), all) >> 2;
+    for (int y = lo.y >> 2; y <= hi.y >> 2; y++) for (int x = lo.x >> 2; x <= hi.x >> 2; x++)
+    {
+        const uvec2 a = uvec2(max(lo - ivec2(x, y) * 4, ivec2(0))), b = uvec2(3 - min(hi - ivec2(x, y) * 4, ivec2(3)));
+        const uint squares = lists[drawnAt(ivec2(x, y))], row = 0xAAu >> b.x * 2u & 0xAAu << a.x * 2u; // of each square, the bit of 2 and of 3
+        if ((squares & row * 0x01010101u & 0xFFFFFFFFu >> b.y * 8u & 0xFFFFFFFFu << a.y * 8u) != 0u && isDrawn(squares)) return true;
+    }
+    return false;
+}
 // Whether one of those is recent. known: there was a pair before
 const uint Proven = 120u;
 bool isProven(uint had, uint stamp, bool known) { return had != 0u && had < 256u && (had == stamp || known && (stamp + 255u - had) % 255u < Proven); }

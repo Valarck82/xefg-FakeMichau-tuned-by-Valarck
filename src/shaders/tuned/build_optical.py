@@ -55,6 +55,7 @@ PLAIN, MASK, LAYER = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles"
 DRAWN = "LIST=DrawnTiles"
 write("TunedCompositionQuads", [("QuadComposition", ()), ("QuadCompositionList", (PLAIN,)), ("QuadCompositionBare", ("BARE", LAYER)),
                                 ("QuadCompositionSway", ("BARE", "SWAY", MASK)), ("QuadCompositionDrawn", ("BARE", "DRAWN", DRAWN)),
+                                ("QuadCompositionMarks", ("BARE", "DRAWN", "MARKS", "LIST=MarkTiles")),
                                 ("QuadCompositionMade", ("BARE", "MADE", LAYER))])
 write("TunedHud", [("HudMask", ()), ("HudMaskSmall", ("SMALL",))])
 write("TunedHudTiles", [("HudTilesBare", ("BARE",))])

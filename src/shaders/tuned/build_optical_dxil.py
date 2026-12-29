@@ -39,6 +39,7 @@ kernels = {
     "QuadsBare": ("TunedCompositionQuads", ("BARE", TOLD), (), 48, BARE),
     "QuadsSway": ("TunedCompositionQuads", ("BARE", "SWAY", MASK), (), 48, SWAY),
     "QuadsDrawn": ("TunedCompositionQuads", ("BARE", "DRAWN", "LIST=DrawnTiles"), (), 48, BARE),
+    "QuadsMarks": ("TunedCompositionQuads", ("BARE", "DRAWN", "MARKS", "LIST=MarkTiles"), (), 48, LIST),
     "Sharp": ("TunedSharpQuads", (), (), 48, MAPS),
     "SharpList": ("TunedSharpQuads", (PLAIN,), (), 48, LIST),
     "SharpColumns": ("TunedSharpQuads", ("COLUMNS",), (), 48, MAPS),
@@ -66,7 +67,7 @@ kernels = {
     "HudBareMade": ("TunedHudBare", ("MADE",), (), 48, [2, 3, 4, 11, 14, 16, 32]),
 }
 # The ones that RDNA2 draws in waves of 32, faster there: another blob each, of Shader Model 6.6, which is the first one that can ask
-WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsSway", "QuadsDrawn", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
+WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsSway", "QuadsDrawn", "QuadsMarks", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
                "SharpHudless", "SharpColumnsHudless", "SharpFullHudless"}
 # The ones that take only the root constants that they read, one after another. A root signature may be of 64 DWORDs, but on an RTX 3080 a
 # game (STALKER 2) had a device that refused MapComposition's, with all of them, and took these others' of 61 and 62

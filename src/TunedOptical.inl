@@ -17,7 +17,7 @@ constexpr uint32_t OpticalWords = 40, MapWords = TunedMap::CompositionWords; // 
 constexpr VkFormat OpticalFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, how each starts and where its
 // groups are in the buffer
-enum HudList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, HudLists };
+enum HudList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, MarkTiles, HudLists };
 constexpr uint32_t HudListStart[4] = { 64, 0, 1, 0 };
 constexpr UINT HudListAt(HudList list) { return list * sizeof(HudListStart); }
 
@@ -236,7 +236,7 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 				: CreateVariant(pso, layout, HudMaskSmall, pso.hudMask))))
 			Log::Warn("Cleaner UI: not available");
 		if (pso.hudMask && (!createSharp(QuadCompositionBare, pso.quadBare) || !createSharp(QuadCompositionSway, pso.quadSway) ||
-			!createSharp(QuadCompositionDrawn, pso.quadDrawn) || !CreateVariant(pso, layout, HudDrawn, pso.hudDrawn) ||
+			!createSharp(QuadCompositionDrawn, pso.quadDrawn) || !createSharp(QuadCompositionMarks, pso.quadMarks) || !CreateVariant(pso, layout, HudDrawn, pso.hudDrawn) ||
 			!CreateVariant(pso, layout, SwayCoarse, pso.swayCoarse) || !CreateVariant(pso, layout, SwayFine, pso.swayFine) ||
 			!CreateVariant(pso, layout, SwaySpread, pso.swaySpread) || !CreateVariant(pso, layout, HudBare, pso.hudBare)))
 			Log::Warn("Cleaner UI: not by the game's HUDless image");
@@ -1032,6 +1032,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		if (images.byBare)
 		{
 			tiles(pipeline->quadDrawn, DrawnTiles);
+			tiles(pipeline->quadMarks, MarkTiles);
 			tiles(pipeline->quadSway, MaskTiles);
 		}
 	}

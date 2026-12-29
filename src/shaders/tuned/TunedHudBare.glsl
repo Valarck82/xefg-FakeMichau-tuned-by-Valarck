@@ -4,8 +4,14 @@
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
 // frames. The includer declares what TunedCompositionQuads.comp does
 // MADE: by the images that TunedHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
+// DRAWN: with what the game draws in both images (TunedHudDrawn.comp). MARKS: with only that and no interface, where both images are the same
+#ifdef MARKS
+#define bareA warpA
+#define bareB warpB
+#else
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
+#endif
 #include "TunedHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -132,19 +138,25 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
 #ifdef DRAWN
 // Of what the game draws in both images and stays in its place, instead of the scene: the other frame has the same there
 vec2 place; // the pixel's
-// Whether the square of 4 x 4 pixels at a place has some: it's sure, or almost, next to a sure one
-bool drawnAround(vec2 at)
+uint marks = 0u; // where the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a bit for each warp, and here
+// Whether there's any in a square of 4 x 4 pixels around some places. In two reads, as they are close to each other: at their first and last
+// corners, whose tiles have the other two but where four tiles meet
+bool drawnAround(vec2 first, vec2 last)
 {
-    const ivec2 p = clamp(ivec2(at), ivec2(0), ivec2(pc.limit.xy) - 1);
-    const uint squares = lists[drawnAt(p >> 4)];
-    return (squares >> uint((p.y >> 2 & 3) * 8 + (p.x >> 2 & 3) * 2) & 2u) != 0u && isDrawn(squares);
+    const ivec2 most = ivec2(pc.limit.xy) - 1, a = clamp(ivec2(first - 1.0), ivec2(0), most), b = clamp(ivec2(last + 1.0), ivec2(0), most);
+    const uint from = lists[drawnAt(a >> 4)], to = lists[drawnAt(b >> 4)];
+#define SQUARE(x, y) (2u << uint(((y) >> 2 & 3) * 8 + ((x) >> 2 & 3) * 2))
+    const uint others = SQUARE(b.x, a.y) | SQUARE(a.x, b.y);
+    const bvec2 same = equal(a >> 4, b >> 4);
+    const uint one = SQUARE(a.x, a.y) | (all(same) ? others : same.x ? SQUARE(b.x, a.y) : same.y ? SQUARE(a.x, b.y) : 0u);
+    const uint other = SQUARE(b.x, b.y) | (all(same) ? 0u : same.x ? SQUARE(a.x, b.y) : same.y ? SQUARE(b.x, a.y) : 0u);
+    return (from & one) != 0u && isDrawn(from) || (to & other) != 0u && isDrawn(to);
 }
-// Or next to it: the rim of a line may be in the next square
-bool drawnBeside(vec2 at) { return drawnAround(at - 1.0) || drawnAround(at + 1.0); }
 // How much of what a warp found is the scene. scene: what the other warp found
-float knownOf(vec2 at, vec3 seen, texture2D other, vec3 scene)
+float knownOf(uint warp, vec2 at, vec3 seen, texture2D other, vec3 scene)
 {
-    if (!drawnBeside(at * vec2(pc.limit.xy))) return 1.0;
+    const vec2 p = at * vec2(pc.limit.xy);
+    if ((marks >> warp & 1u) == 0u || !drawnAround(p, p)) return 1.0;
     const float moved = most(abs(seen - scene));
     return moved < 0.01 ? 1.0 : 0.5 + 0.5 * LINEAR(0.3, 0.8, most(abs(seen - textureLod(sampler2D(other, bilinear), at, 0.0).xyz)) / moved);
 }
@@ -180,19 +192,25 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec4 othersA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0), othersB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0);
     const vec3 sceneA = scenesA.xyz, sceneB = scenesB.xyz, otherA = othersA.xyz, otherB = othersB.xyz;
     const float unknown = byKnown(w, vec4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+#elif defined(MARKS)
+    const vec3 sceneA = seenA, sceneB = seenB, otherA = flowA, otherB = flowB;
 #else
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
 #endif
 #ifdef DRAWN
     // Where one of the warps found some, by the other ones
-    const vec4 known = vec4(knownOf(moved.xy, sceneA, bareB, sceneB), knownOf(moved.zw, sceneB, bareA, sceneA), knownOf(flow.xy, otherA, bareB, otherB), knownOf(flow.zw, otherB, bareA, otherA));
-    const bool some = any(lessThan(known, vec4(0.99))), here = drawnBeside(place);
+    const vec4 known = vec4(knownOf(0u, moved.xy, sceneA, bareB, sceneB), knownOf(1u, moved.zw, sceneB, bareA, sceneA), knownOf(2u, flow.xy, otherA, bareB, otherB), knownOf(3u, flow.zw, otherB, bareA, otherA));
+    const bool some = any(lessThan(known, vec4(0.99))), here = (marks & 16u) != 0u && drawnAround(place, place);
     // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
     const vec4 share = vec4(w[1] * w[0], w[1] * (1.0 - w[0]), (1.0 - w[1]) * w[2], (1.0 - w[1]) * (1.0 - w[2])), used = share * clamp((known - 0.5) * 2.0, 0.0, 1.0);
     const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, left);
 #endif
+#ifdef MARKS
+    const bool hasA = false, hasB = false;
+#else
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
+#endif
     if (!(
 #ifdef DRAWN
         some || here ||
@@ -226,7 +244,11 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     scene = mix(scene, fill, unknown);
 #endif
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
+#ifdef MARKS
+    const float along = 0.0;
+#else
     const float along = mix(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
+#endif
 #ifdef MADE
     if (!(hasA || hasB)) return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), hole(scene, own, stillA, stillB))));
 #elif defined(DRAWN)

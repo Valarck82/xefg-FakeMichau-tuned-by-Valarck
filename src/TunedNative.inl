@@ -36,7 +36,7 @@ constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBare
 constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
-enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, NativeLists };
+enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, MarkTiles, NativeLists };
 constexpr uint32_t NativeListStart[4] = { 64, 0, 1, 0 };
 
 // An image of the dll's own, or the buffer of the lists, which has no format: written by a kernel and then read by others
@@ -159,7 +159,7 @@ const char* NativeKernelFailed(const uint8_t* blob)
 		return "Cleaner UI while Sharper motion is off";
 	}
 	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsSway,
-		&NativeHudDrawn, &NativeQuadsDrawn }))
+		&NativeHudDrawn, &NativeQuadsDrawn, &NativeQuadsMarks }))
 	{
 		port.nativeFailed |= OwnCleanUiBare;
 		return "Cleaner UI by the game's HUDless image";
@@ -705,7 +705,7 @@ bool RecordNativeStem(Recording& r)
 	};
 	bool bare = hud && r.uiBare[0] && whole(r.uiBare[0]) && whole(r.uiBare[1]) && !(port.nativeFailed & OwnCleanUiBare);
 	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
-		NativeQuadsBare.blob, NativeQuadsSway.blob, NativeHudDrawn.blob, NativeQuadsDrawn.blob }))
+		NativeQuadsBare.blob, NativeQuadsSway.blob, NativeHudDrawn.blob, NativeQuadsDrawn.blob, NativeQuadsMarks.blob }))
 		hud = bare = false; // while they're created, not the other way for a few pairs, whose images take a lot more memory
 	const bool only = Plugin::hudlessNvngx; // by it or not at all
 	bool look = false;
@@ -929,6 +929,7 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 		if (r.nativeBare)
 		{
 			RecordNative(r.list, *r.native, NativeQuadsDrawn, pc, handles, own, lists, DrawnTiles, "own composition by HUDless, drawn in both");
+			RecordNative(r.list, *r.native, NativeQuadsMarks, pc, handles, own, lists, MarkTiles, "own composition, drawn in both");
 			RecordNative(r.list, *r.native, NativeQuadsSway, pc, handles, own, lists, MaskTiles, "own composition by HUDless, swaying");
 		}
 	}
