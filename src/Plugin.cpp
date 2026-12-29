@@ -622,7 +622,7 @@ namespace
 
 		if (o.acoDxAvailable)
 		{
-			const bool canAco = quality && o.fastNetworks && offers.fastNetworks;
+			const bool canAco = quality && o.fastNetworks && offers.fastNetworks && !o.acoDxWrong;
 			api->Disabled(!canAco);
 			bool aco = canAco && o.acoEnabled;
 			if (api->Checkbox("ACO", &aco))
@@ -635,7 +635,8 @@ namespace
 				Timing::ResetWindow();
 				api->SetBool(self, "AdvancedACO", aco);
 			}
-			api->ItemTooltip("Measure dedicated RDNA 2 kernels with DP4a and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
+			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
+				"Check that dedicated RDNA 2 kernels give the same result with DP4a, measure them and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
 			api->Disabled(false);
 		}
 
