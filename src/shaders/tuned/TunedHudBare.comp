@@ -98,18 +98,25 @@ void main()
     vec3 a[4], b[4], c[4];
     [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
     [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
     const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
     atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
-    // What isn't in the image, what isn't as it was in the older frame, and what is both
     uint here = 0u;
-    [[unroll]] for (uint i = 0u; i < 4u; i++)
-    {
-        const bool other = apart(a[i], b[i]), changed = apart(a[i], c[i]);
-        here |= (other ? 1u : 0u) | (changed ? 2u : 0u) | (other && changed ? 4u : 0u);
-    }
+    [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], b[i])) here |= 1u; // what isn't in the image
     // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
     const bool follows = pc.flowLast.w > 255u, last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
+    // What isn't as it was in the older frame, and of it what isn't in the image either. One of every four squares of 4 x 4 pixels is enough to
+    // count the tiles by, each time others: most of what this pass takes is reading the frames, and that one says nothing else without interface
+#ifdef MADE
+    const bool counts = false; // the image is known to be of use
+#else
+    const uvec2 square = gl_LocalInvocationID.xy >> 1u;
+    const bool counts = ((square.x + 2u * square.y + pc.flowLast.w) & 3u) == 0u;
+#endif
+    [[branch]] if (counts || last || (here & 1u) != 0u)
+    {
+        [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+        if (counts) [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], c[i])) here |= apart(a[i], b[i]) ? 6u : 2u;
+    }
     // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (TunedHudSway.comp)
     float sum = 0.0;
     [[branch]] if (last || (here & 1u) != 0u)
@@ -151,12 +158,14 @@ void main()
     }
     if (gl_LocalInvocationIndex != 0u) return;
     lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / 65472.0);
-    bool still = false; // what the game draws in both images was found to stay there, whatever is taken for it in each frame
 #ifndef MADE
     if (!follows || !BareSways) lists[drawnAt(ivec2(gl_WorkGroupID.xy))] = 0u; // TunedHudDrawn.comp goes after it with TunedHudSway.comp
-    else if (isDrawn(lists[drawnAt(ivec2(gl_WorkGroupID.xy))])) { atomicAdd(lists[drawnCountAt(BarePair / 2u)], 1u); still = manyDrawn(); }
 #endif
-    const bool now = (found & 1u) != 0u, moves = follows && BareSways && now && (found & 8u) != 0u && !still;
+    const bool now = (found & 1u) != 0u; bool moves = follows && BareSways && now && (found & 8u) != 0u;
+#ifndef MADE
+    // What the game draws in both images was found to stay there, whatever is taken for it in each frame
+    if (moves && manyDrawn() && isDrawn(lists[drawnAt(ivec2(gl_WorkGroupID.xy))])) moves = false;
+#endif
     const bool blurs = blursIt(follows, now && last);
     imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4((now && last ? 1.0 : now ? 0.8 : last ? 0.6 : 0.0) - (blurs ? 0.04 : 0.0),
         moves ? 0.75 : follows && (found & 264u) == 256u ? 0.92 : float(now), 0.0, 0.0));
@@ -175,6 +184,7 @@ void main()
     if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)
     {
         atomicAdd(lists[seen + 1u], 1u);
+        lists[drawnCountAt(BarePair / 2u)] = 0u; // TunedHudDrawn.comp's, for this pair
         lists[BareTurn] = BarePair;
         const uint next = seen + 4u + (2u - BarePair);
         lists[BareWasOff] = follows && !BareFits(next) ? 1u : 0u; // still the pair before's

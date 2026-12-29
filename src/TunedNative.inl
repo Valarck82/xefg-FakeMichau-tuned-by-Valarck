@@ -507,7 +507,7 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2], ID3D12R
 	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &given } });
 }
 
-// What TunedHudBare.comp has counted, and last TunedCleanFrame.comp, to where the CPU reads it. The lists are left as they were
+// What TunedHudBare.comp has counted, and last what TunedMap::CleanWatch goes by, to where the CPU reads it. The lists are left as they were
 void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
 {
 	D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
@@ -517,7 +517,7 @@ void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
 	list->CopyBufferRegion(native.bareCounts.Get(), 0, native.lists.texture.Get(), NativeCountsAt(native.tilesX, native.tilesY),
 		TunedMap::BareWatch::Counts * 4);
 	list->CopyBufferRegion(native.bareCounts.Get(), TunedMap::BareWatch::Counts * 4, native.lists.texture.Get(),
-		NativeCountsAt(native.tilesX, native.tilesY) + TunedMap::BareWatch::Bytes(native.tilesX, native.tilesY) - 4, 4);
+		NativeCountsAt(native.tilesX, native.tilesY) + TunedMap::BareWatch::Bytes(native.tilesX, native.tilesY) - TunedMap::CleanWatch::Counts * 4, TunedMap::CleanWatch::Counts * 4);
 	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
 	barrier(list, 1, &b);
 }
@@ -924,7 +924,7 @@ bool WantsClean(Native& n, uint64_t uiPair, uint32_t width, uint32_t height)
 	return !n.failed && !n.hudFailed && !port.failed && !(port.nativeFailed & OwnCleanUiBare) && n.bareCounted && n.bareWatch.known &&
 		n.bareWatch.use && n.tilesX == TunedMap::Groups(width, 16) && n.tilesY == TunedMap::Groups(height, 16) &&
 		(n.bareRan == uiPair || TunedMap::Remembered(n.bareRan, uiPair)) &&
-		n.cleanWatch.Goes(static_cast<const volatile uint32_t*>(n.bareCounted)[TunedMap::BareWatch::Counts], uiPair);
+		n.cleanWatch.Goes(n.bareCounted + TunedMap::BareWatch::Counts, uiPair, n.tilesX * n.tilesY);
 }
 
 // NetworkPort::CleanFrames, before XeFG records anything: the newer frame, by what the pairs before found that the game draws in both images

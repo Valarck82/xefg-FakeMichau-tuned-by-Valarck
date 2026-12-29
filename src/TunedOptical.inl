@@ -421,7 +421,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		for (auto*& image : pso.hudSways)
 			create(image, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
 		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
-		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4 + 4, D3D12_HEAP_TYPE_READBACK));
+		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, (TunedMap::BareWatch::Counts + TunedMap::CleanWatch::Counts) * 4, D3D12_HEAP_TYPE_READBACK));
 		pso.hudPair = pso.barePair = 0; // nothing in them yet
 		pso.bareWatch = {};
 		return ready();
@@ -429,7 +429,7 @@ bool CommandList::PrepareHud(HudImages& images)
 	images.bareLists = { pso.hudLists->buffer, 0, VK_WHOLE_SIZE };
 	images.counts = pso.hudCounts->buffer;
 	images.counted[0] = { counted, 0, TunedMap::BareWatch::Counts * 4 };
-	images.counted[1] = { bytes - 4, TunedMap::BareWatch::Counts * 4, 4 }; // TunedCleanFrame.comp's last one
+	images.counted[1] = { bytes - TunedMap::CleanWatch::Counts * 4, TunedMap::BareWatch::Counts * 4, TunedMap::CleanWatch::Counts * 4 };
 	for (uint32_t i = 0; i < 2; ++i)
 		if (images.sways[i] = view(pso.hudSways[i]); !images.sways[i].imageView)
 			return false;
@@ -532,7 +532,8 @@ bool WantsClean(Device& device, uint64_t pair, uint32_t width, uint32_t height)
 	auto& pso = *ran.pso;
 	return !pso.hudFailed && pso.hudCounts && pso.bareWatch.known && pso.bareWatch.use && pso.hudBareTiles[0]->desc.Width == Groups(width, 16) &&
 		pso.hudBareTiles[0]->desc.Height == Groups(height, 16) &&
-		pso.cleanWatch.Goes(reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped)[TunedMap::BareWatch::Counts], pair);
+		pso.cleanWatch.Goes(reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped) + TunedMap::BareWatch::Counts, pair,
+			Groups(width, 16) * Groups(height, 16));
 }
 
 // XeFG got those and something else than the composition that puts the interface back ran, so this generated frame has none

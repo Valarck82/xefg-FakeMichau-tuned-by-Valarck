@@ -48,10 +48,10 @@ namespace TunedMap
 
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
 		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, one for each
-		// square of 4 x 4 tiles, another one for each tile, two, and TunedCleanFrame.comp's seven (shaders/tuned/TunedHudLists.glsl)
+		// square of 4 x 4 tiles, another one for each tile, two, and TunedCleanFrame.comp's seven: CleanWatch's Counts (shaders/tuned/TunedHudLists.glsl)
 		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY)
 		{
-			return (Counts + 2 + uint64_t(tilesX) * tilesY * 10 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4) + 2 + 7) * 4;
+			return (Counts + 2 + uint64_t(tilesX) * tilesY * 10 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4) + 9) * 4;
 		}
 
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
@@ -182,27 +182,36 @@ namespace TunedMap
 	};
 
 	// The real frames as XeFG gets them with Cleaner UI where the game gives an image without interface: that image's scene, so that XeFG has no
-	// interface to drag along (shaders/tuned/TunedCleanFrame.comp). It looks at each image on its own, and where one is another frame's it
-	// leaves the shown one, which BareWatch can't tell from one without interface. If that goes on, XeFG gets the shown ones for a while, and
-	// BareWatch looks at the game's images as they are
+	// interface to drag along (shaders/tuned/TunedCleanFrame.comp). Only while the game draws something in that image too that stays in its
+	// place, as the lines of a scope (TunedHudDrawn.comp): nothing else takes those off, and without any it isn't worth what it takes. It looks
+	// at each image on its own, and where one is another frame's it leaves the shown one, which BareWatch can't tell from one without interface.
+	// If that goes on, XeFG gets the shown ones for a while, and BareWatch looks at the game's images as they are
 	class CleanWatch
 	{
 	public:
-		// off: how many images weren't of their frame since ever, which gets here some frames later
-		bool Goes(uint32_t off, uint64_t pair)
+		static constexpr uint32_t Counts = 9; // the last ones of the lists' buffer (shaders/tuned/TunedHudLists.glsl)
+
+		// counts: those, which get here some frames later. In how many tiles the game draws something in both, for the last two pairs, and last
+		// how many images weren't of their frame since ever. tiles: the ones of an image. The same for all of a pair
+		bool Goes(const volatile uint32_t* counts, uint64_t pair, uint32_t tiles)
 		{
 			if (std::exchange(lastPair, pair) != pair)
+			{
+				const uint32_t first = counts[0], second = counts[1], off = counts[Counts - 1];
+				if (uint64_t(first > second ? first : second) * 300 >= tiles) // as manyDrawn there
+					drawnUntil = pair + After;
 				run = off > lastOff && pair >= until ? run + (off - lastOff) : 0, lastOff = off;
+			}
 			if (run >= Long)
 				Stop(pair);
-			return pair >= until;
+			return pair >= until && pair < drawnUntil;
 		}
 
 		void Stop(uint64_t pair) { run = 0, until = pair + Rest; }
 
 	private:
-		static constexpr uint32_t Long = 16, Rest = 256; // pairs
-		uint64_t lastPair = 0, until = 0;
+		static constexpr uint32_t Long = 16, Rest = 256, After = 32; // pairs
+		uint64_t lastPair = 0, until = 0, drawnUntil = 0;
 		uint32_t lastOff = 0, run = 0;
 	};
 

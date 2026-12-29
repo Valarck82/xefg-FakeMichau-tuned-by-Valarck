@@ -46,7 +46,8 @@ uint provenAt(ivec2 square) { const ivec2 all = squaresOf(); square = clamp(squa
 // What the game draws in both images and stays where it is while the scene moves, as the lines of a scope: neither tells it from the scene. How
 // sure it is in each of the 16 squares of 4 x 4 pixels of a tile, two bits for each, and at 3 it is (TunedHudDrawn.comp, TunedCleanFrame.comp)
 uint drawnAt(ivec2 tile) { const ivec2 all = squaresOf(); return ProvenAny + 1u + uint(all.x * all.y + tile.y * int(tilesOf().x) + tile.x); }
-// In how many tiles it was, for the last two pairs by turns, after all of those. In a few it's by chance, and nothing goes by it
+// In how many tiles it was, for the last two pairs by turns, after all of those. In a few it's by chance, and nothing goes by it. While one of
+// them is counted there's the other's, and what goes by them takes the most
 uint drawnCountAt(uint which) { return drawnAt(ivec2(0, int(tilesOf().y))) + which; }
 // And last what TunedCleanFrame.comp counts, two for each of three real frames by turns, and in how many since ever the image wasn't the frame's
 uint cleanCountAt(uint which) { return drawnCountAt(2u) + 2u * which; }
