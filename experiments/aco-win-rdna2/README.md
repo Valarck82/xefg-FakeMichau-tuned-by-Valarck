@@ -67,6 +67,12 @@ A fault that only comes now and then can get past that. So while ACO is in use a
 the same layer at once, and the second wrong one ever turns ACO off. What is shown until then is wrong: this limits a fault, it doesn't
 prevent it. `check_check.cpp` has the cases that need no GPU.
 
+Its first result came from an RX 6600: the coarse net's layer 2 was right and layer 3 wasn't written at all. A layer's object has its
+table's address in the code, and `Binary::Bind` marked that in the first word of the object's internal hash only. The second word is
+the one for pipeline caches (LLVM's AMDGPUUsage, AMDPAL metadata), and all layers of a kernel had the same: a driver that goes by it
+takes layer 2's object for all six. Now all four words of the hashes differ for every table, which `check_flow.cpp` checks. That this was the
+cause fits all that was seen, but only a run on the GPU can show it.
+
 At XeFG's resolution layers 0 and 11 stay on DXIL, since they use XeFG's textures. At 3/4 and 1/2 all twelve have one.
 
 The PAL argument layout and network root signature come from
