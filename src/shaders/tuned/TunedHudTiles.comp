@@ -115,34 +115,31 @@ void main()
     const bool byBare = BareFits(pair) && lists[BareWasOff] == 0u;
     float some = 0.0;
     [[unroll]] for (int i = 0; i < 22; i++) some = max(some, max(max(found[i].x, found[i].y), max(found[i].z, found[i].w)));
+    // And whether any has what the game draws in both images, or this one, with interface too
+    bool drawn = false;
+    [[branch]] if (manyDrawn())
+    {
+        uint where = isDrawn(lists[drawnAt(ivec2(gl_GlobalInvocationID.xy))]) ? 1u : 0u;
+        [[unroll]] for (int i = 0; i < 22; i++) if (any(lessThan(abs(found[i] - Drawn), vec4(0.05)))) where |= i < 2 ? 1u : 1u << i;
+        // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without. In an array
+        // of its own: one that is read by a number goes to memory, which for the other one would be for every tile, also without any of this
+        vec2 at[22] = to;
+        at[0] = p;
+        while (where != 0u && !drawn)
+        {
+            const vec2 q = at[findLSB(where)];
+            where &= where - 1u;
+            drawn = drawnIn(q - 9.0, q + 9.0);
+        }
+    }
     // Interface that goes from one place to another is in between, where neither of the frames may have any
     const vec2 has = texelFetch(tiles, ivec2(gl_GlobalInvocationID.xy), 0).xy;
     bool sways = false, lost = false;
     [[branch]] if (lists[SwayingAt] != 0u)
     {
-        vec2 ways[5];
-        [[unroll]] for (int i = 0; i < 5; i++) ways[i] = swayAt(p + Around[i] * Tile);
-        [[unroll]] for (int i = 0; i < 5; i++) sways = sways || goes(ways[i]);
+        [[unroll]] for (int i = 0; i < 5; i++) sways = sways || goes(swayAt(p + Around[i] * Tile));
         // What isn't as in the older frame, and isn't found there, may not be interface: it's left as it is without this option
-        lost = has.x > 0.5 && has.y < 0.9 && ways[0].x == Nowhere;
-    }
-    // And whether any has what the game draws in both images, or this one, with interface too. Only where that says which list it's in
-    bool drawn = false;
-    [[branch]] if (moves && byBare && BareKnown && !sways && manyDrawn())
-    {
-        uint where = isDrawn(lists[drawnAt(ivec2(gl_GlobalInvocationID.xy))]) ? 1u : 0u;
-        [[unroll]] for (int i = 0; i < 22; i++) if (any(lessThan(abs(found[i] - Drawn), vec4(0.05)))) where |= i < 2 ? 1u : 1u << i;
-        // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without. Here and by
-        // the tile's own vectors first, and then by the ones around, each time all that it takes at once
-        [[unroll]] for (int from = 0; from < 5; from++) [[branch]] if (!drawn && (where & (from == 0 ? 0x3Du : 0x3Cu << 4 * from)) != 0u)
-        {
-            uint those[5 * 9], squares[5 * 9];
-#define EACH [[unroll]] for (int i = 0; i < (from == 0 ? 5 : 4) * 9; i++)
-            EACH squares[i] = drawnAt(squaresBy(i / 9 == 4 ? p : to[4 * from + 2 + (i / 9 & 3)], i % 9, those[i]));
-            EACH squares[i] = lists[squares[i]];
-            EACH drawn = drawn || inSquares(squares[i], those[i]) && (where >> (i / 9 == 4 ? 0 : 4 * from + 2 + i / 9) & 1u) != 0u;
-#undef EACH
-        }
+        lost = has.x > 0.5 && has.y < 0.9 && swayAt(p).x == Nowhere;
     }
     // Interface stays where it is, or goes a bit with the camera. If what isn't in the image goes with the scene, tile by tile, it's of the
     // scene: the image lacks something else, as what is brightest, and it can't be told from the interface here. For the dll, that goes by
