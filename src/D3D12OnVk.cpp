@@ -5,6 +5,7 @@
 #include "Log.h"
 #include "NetworkPort.h"
 #include "Plugin.h"
+#include "WaveMatrix.h"
 
 #include "shaders/PortCudaCopy.h"
 #include "shaders/PortCudaHalf.h"
@@ -402,6 +403,7 @@ namespace
 		bool sharpFailed = false;
 		// Or never is: FakeMichau's pass does it (CreateDevice)
 		bool sharpAlone = false;
+		bool shortIntegers = false; // D3D12OnVk::ShortIntegers
 		uint32_t withoutOptical = 0; // XeFG's compositions in a row with "Optical warp in composition" on
 
 		// Faster splat (TunedSplat.inl): the buffer the motion map last read XeFG's splat from, and how much of it, whether all of it
@@ -3556,7 +3558,8 @@ namespace
 
 // AMD's GPUs are told apart by what their ISA has, not by name: GFX11 on (RDNA3, RDNA4) accelerates mixed-signedness
 // dot products, the older ones don't; of those, RADV has ray tracing from GFX10.3 (RDNA2) on, and the one other GPU
-// with its instructions (GFX1013) has no dot products
+// with its instructions (GFX1013) has no dot products. On AMD's Windows driver RDNA2 goes by PCI device id, like on
+// D3D12 there. Both of these by FakeMichau (his build 34, 3e12da8)
 D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getInstanceProcAddr, VkInstance instance,
 	VkPhysicalDevice physicalDevice)
 {
@@ -3578,14 +3581,15 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 
 	const bool amd = properties.properties.vendorID == 0x1002;
 	const bool gfx11 = amd && properties13.integerDotProduct4x8BitPackedMixedSignednessAccelerated;
-	const bool rdna2 = amd && !gfx11 && driver.driverID == VK_DRIVER_ID_MESA_RADV &&
-		HasExtension(vk, physicalDevice, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+	const bool radv = driver.driverID == VK_DRIVER_ID_MESA_RADV, windows = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+	const bool radvRdna2 = amd && !gfx11 && radv && HasExtension(vk, physicalDevice, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+	const bool rdna2 = radvRdna2 || (amd && !gfx11 && windows && WaveMatrix::IsRdna2(properties.properties.deviceID));
 	const bool usable = properties13.integerDotProduct4x8BitPackedSignedAccelerated && features13.subgroupSizeControl &&
 		features13.computeFullSubgroups && (properties13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
 		(properties11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
 	auto support = DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
-	support.radvRdna2 = rdna2;
-	if (support.dots == DotProducts::Usable && gfx11 && driver.driverID == VK_DRIVER_ID_MESA_RADV)
+	support.radvRdna2 = radvRdna2;
+	if (support.dots == DotProducts::Usable && gfx11 && (radv || windows))
 		support.dots = DotProducts::Fallback;
 	return support;
 }
@@ -3660,6 +3664,9 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	// ponytail: like integer dot products, assumes the device enabled the subgroup size control the GPU has
 	if (device->integerDotProduct)
 		device->dots = GpuDotProducts(info.getInstanceProcAddr, info.instance, info.physicalDevice);
+	// vkd3d-proton enables shaderInt16. Whether a game's device did can't be asked: RADV has run them so far, on other
+	// drivers nobody has tried
+	device->shortIntegers = features.features.shaderInt16 && (info.vkd3d || driver.driverID == VK_DRIVER_ID_MESA_RADV);
 	// Nothing in these kernels goes by the GPU or by its subgroups' size
 	// ponytail: like integer dot products, assumes the device enabled the features the GPU has
 	VkPhysicalDeviceVulkan13Properties sizes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES };
@@ -3726,6 +3733,8 @@ D3D12OnVk::DotProducts D3D12OnVk::IntegerDotProducts(ID3D12Device* device)
 {
 	return IsDevice(device) ? As<Device>(device)->dots.dots : DotProducts::None;
 }
+
+bool D3D12OnVk::ShortIntegers(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->shortIntegers; }
 
 bool D3D12OnVk::OwnPasses(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->fastWarpSupported; }
 
