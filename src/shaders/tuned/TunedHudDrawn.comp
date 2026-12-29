@@ -1,0 +1,99 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// "Cleaner UI" where the game gives an image without the interface: what it draws in that one too, over the scene, as the lines of a scope.
+// It's what is the same in the same place of both real frames, where the scene's motion says that something else should be. Once per pair,
+// a group per tile of 16 x 16 pixels, but only one of every Turns, by turns, and more often the ones next to something found
+layout(push_constant) uniform Params
+{
+    uvec4 unused[3], limit, unused2;
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as TunedHud.comp's
+} pc;
+layout(set = 0, binding = 3) uniform texture2D bareA;
+layout(set = 0, binding = 4) uniform texture2D bareB;
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 27) uniform utexture2D map0;
+layout(set = 0, binding = 28) uniform utexture2D map1;
+layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
+#include "TunedHudLists.glsl"
+#define HOLE 0x7FFE7FFFu // as TunedMotionMap.comp's
+#define BORDER 0x7FFF7FFFu
+const uint Turns = 8u, Near = 2u;
+const float Far = 6.0; // pixels: what goes less may look the same
+shared uint around, beside; // what the tiles around have, and how many of the ones next to it have some
+shared uint has[16], hasnt[16];
+shared vec4 lights[64]; // of a thread's pixels that stay, in one frame and in the other, and how many, and of all of them
+shared vec2 ranges[64];
+float most(vec3 v) { return max(max(v.x, v.y), v.z); }
+
+void main()
+{
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy), last = ivec2(tilesOf()) - 1;
+    const uint turn = pc.flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u;
+    if (pc.flowLast.w <= 255u || turn % Near != 0u) return;
+    // Other groups write these at the same time, and all of the threads have to go on or none: one reads them
+    if (gl_LocalInvocationIndex == 0u)
+    {
+        uint all_ = 0u, some = 0u;
+        [[unroll]] for (int i = 0; i < 9; i++)
+        {
+            const uint have = lists[drawnAt(clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last))];
+            all_ |= have; if (i != 4 && (have & 0xAAAAAAAAu) != 0u) some++;
+        }
+        around = all_; beside = some;
+    }
+    memoryBarrierShared(); barrier();
+    if (around == 0u && turn % Turns != 0u) return;
+    lights[gl_LocalInvocationIndex] = vec4(0.0); ranges[gl_LocalInvocationIndex] = vec2(0.0);
+    if (gl_LocalInvocationIndex < 16u) { has[gl_LocalInvocationIndex] = 0u; hasnt[gl_LocalInvocationIndex] = 0u; }
+    barrier();
+    const uvec2 q = gl_GlobalInvocationID.xy * 2u;
+    const vec2 middle = vec2(q) + 1.0;
+    const ivec2 cell = clamp(ivec2(middle * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1;
+    const uint near = texelFetch(map0, cell, 0).x; const uvec2 more = texelFetch(map1, cell, 0).xy;
+    const vec2 whence = (near == HOLE ? uintBitsToFloat(more) : unpackHalf2x16(near == BORDER ? more.x : near)) * pc.cells.zw * (1.0 + pc.flowStep.w);
+    const vec2 from = middle + whence;
+    [[branch]] if (dot(whence, whence) > Far * Far && all(greaterThan(from, vec2(1.0))) && all(lessThan(from, vec2(pc.limit.xy) - 1.0)) && all(lessThan(q, pc.limit.xy - 1u)))
+    {
+        uint stays = 0u, goes = 0u;
+        vec4 light = vec4(0.0); vec2 rest = vec2(0.0);
+        [[unroll]] for (uint i = 0u; i < 4u; i++)
+        {
+            const uvec2 p = q + uvec2(i & 1u, i >> 1u);
+            const vec3 now = texelFetch(bareB, ivec2(p), 0).xyz, was = texelFetch(bareA, ivec2(p), 0).xyz;
+            const vec3 scene = textureLod(sampler2D(bareA, bilinear), (vec2(p) + 0.5 + whence) * pc.size.zw, 0.0).xyz;
+            const float still = most(abs(now - was)), moved = most(abs(now - scene));
+            // What goes along with the motion, as a rail, looks the same without being still: past what a thing in front covered it would be found
+            const float along = most(abs(now - textureLod(sampler2D(bareB, bilinear), (vec2(p) + 0.5 - whence) * pc.size.zw, 0.0).xyz));
+            const vec2 of = vec2(dot(now, vec3(0.25, 0.5, 0.25)), dot(was, vec3(0.25, 0.5, 0.25)));
+            if (moved > 0.06 && still < 0.25 * min(moved, along) && along > 0.04) { stays++; light += vec4(of, 1.0, of.x * of.x); } else { rest += of; if (still > 0.04 && moved < still) goes++; }
+        }
+        const uint square = (gl_LocalInvocationID.y >> 1u) * 4u + (gl_LocalInvocationID.x >> 1u);
+        lights[gl_LocalInvocationIndex] = light; ranges[gl_LocalInvocationIndex] = rest;
+        if (stays != 0u) atomicAdd(has[square], stays);
+        if (goes != 0u) atomicAdd(hasnt[square], goes);
+    }
+    barrier();
+    if (gl_LocalInvocationIndex != 0u) return;
+    // It isn't of the color of what is next to it, in either frame, or has more than one: what a thing that moves left behind is all alike
+    uint sure = lists[drawnAt(tile)], found = 0u, many = 0u;
+    for (uint i = 0u; i < 16u; i++) if (has[i] >= 2u)
+    {
+        const uint k = ((i >> 2u) * 8u + (i & 3u)) * 2u;
+        const vec4 stay = (lights[k] + lights[k + 1u] + lights[k + 8u] + lights[k + 9u]) / float(has[i]);
+        const vec2 off = stay.xy - (ranges[k] + ranges[k + 1u] + ranges[k + 8u] + ranges[k + 9u]) / max(16.0 - float(has[i]), 1.0);
+        const bool apart = has[i] < 15u && off.x * off.y > 0.0 && min(abs(off.x), abs(off.y)) > 0.05;
+        if (apart || stay.w - stay.x * stay.x > 0.002) { found |= 1u << i; many++; }
+    }
+    // One alone is by chance. And a line goes on in the next tiles, so it's sure only with some in two of them
+    for (uint i = 0u; i < 16u; i++)
+    {
+        const uint was = sure >> (i * 2u) & 3u; const bool here = (found >> i & 1u) != 0u;
+        const uint now = here && (many >= ((around & 0xAAAAAAAAu) != 0u ? 1u : 3u) || was >= 2u) ? min(was + 1u, beside >= 2u ? 3u : 2u) : !here && hasnt[i] + has[i] >= 4u && was > 0u ? was - 1u : was;
+        sure = sure & ~(3u << (i * 2u)) | now << (i * 2u);
+    }
+    lists[drawnAt(tile)] = sure;
+}

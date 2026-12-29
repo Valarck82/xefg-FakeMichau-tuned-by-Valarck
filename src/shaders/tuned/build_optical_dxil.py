@@ -18,7 +18,7 @@ spirv_cross, dxc = sys.argv[1], sys.argv[2:]
 
 # name: source, defines, specialization constants, root constants, the dll's own images and buffers
 MAPS, LIST, BARE, SWAY = [27, 28], [27, 28, 32], [27, 28, 32, 3, 4], [27, 28, 32, 3, 4, 13] # each starts as the one before
-PLAIN, MASK, TOLD, BESIDE = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles", "LIST=NextTiles"
+PLAIN, MASK, TOLD, BESIDE, DRAWN = "LIST=PlainTiles", "LIST=MaskTiles", "LIST=LayerTiles", "LIST=NextTiles", "LIST=DrawnTiles"
 kernels = {
     "MotionMap": ("TunedMotionMap", ("OTHERS",), (0, 0, 0), 51, [31, 32]),
     "MotionMapNormal": ("TunedMotionMap", ("OTHERS",), (1, 0, 0), 51, [31, 32]),
@@ -38,6 +38,7 @@ kernels = {
     "QuadsMade": ("TunedCompositionQuads", ("BARE", "MADE", TOLD), (), 48, BARE),
     "QuadsBare": ("TunedCompositionQuads", ("BARE", TOLD), (), 48, BARE),
     "QuadsNext": ("TunedCompositionQuads", ("BARE", "NEXT", BESIDE), (), 48, BARE),
+    "QuadsDrawn": ("TunedCompositionQuads", ("BARE", "NEXT", "DRAWN", DRAWN), (), 48, BARE),
     "QuadsMadeNext": ("TunedCompositionQuads", ("BARE", "MADE", "NEXT", BESIDE), (), 48, BARE),
     "QuadsSway": ("TunedCompositionQuads", ("BARE", "SWAY", MASK), (), 48, SWAY),
     "Sharp": ("TunedSharpQuads", (), (), 48, MAPS),
@@ -54,6 +55,7 @@ kernels = {
     "HudMask": ("TunedHud", ("SMALL",), (), 48, [8, 13, 14, 16, 32]),
     "HudTilesBare": ("TunedHudTiles", ("BARE",), (), 48, [8, 9, 13, 15, 27, 28, 32]),
     "HudBare": ("TunedHudBare", (), (), 48, [3, 4, 11, 14, 16, 32]),
+    "HudDrawn": ("TunedHudDrawn", (), (), 48, BARE),
     "SwayCoarse": ("TunedHudSway", ("COARSE",), (), 48, [8, 9, 14, 27, 28, 32]),
     "SwayFine": ("TunedHudSway", ("FINE",), (), 48, [3, 4, 8, 9, 13, 14, 15, 32]),
     "SwaySpread": ("TunedHudSway", ("SPREAD",), (), 48, [13, 14, 15, 32]),
@@ -66,7 +68,7 @@ kernels = {
     "HudBareMade": ("TunedHudBare", ("MADE",), (), 48, [2, 3, 4, 11, 14, 16, 32]),
 }
 # The ones that RDNA2 draws in waves of 32, faster there: another blob each, of Shader Model 6.6, which is the first one that can ask
-WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsNext", "QuadsMadeNext", "QuadsSway", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
+WAVES_OF_32 = {"QuadsMade", "QuadsBare", "QuadsNext", "QuadsDrawn", "QuadsMadeNext", "QuadsSway", "Sharp", "SharpList", "SharpColumns", "SharpColumnsList", "SharpFull", "SharpFullList",
                "SharpHudless", "SharpColumnsHudless", "SharpFullHudless"}
 # The ones that take only the root constants that they read, one after another. A root signature may be of 64 DWORDs, but on an RTX 3080 a
 # game (STALKER 2) had a device that refused MapComposition's, with all of them, and took these others' of 61 and 62

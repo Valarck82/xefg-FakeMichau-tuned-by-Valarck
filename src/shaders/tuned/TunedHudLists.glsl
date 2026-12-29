@@ -1,6 +1,6 @@
 // "Cleaner UI": the tiles of 16 x 16 pixels that each pass goes through, so that none does anything where there's nothing for it. A list
-// for each: the compositions of a generated frame, without interface, by the mask, by the layer and next to interface
-// (TunedHudTiles.comp), and TunedHudLayer.comp, once per pair (TunedHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
+// for each: the compositions of a generated frame, without interface, by the mask, by the layer, next to interface and with something that the
+// game draws over the scene (TunedHudTiles.comp), and TunedHudLayer.comp, once per pair (TunedHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
 // uints with, for each list, what an indirect dispatch takes, as rows of groups since there can be more than 65535 tiles, and how many
 // tiles it has. The dll leaves them at Row, 0, 1, 0 before they are written. Then the tiles of each list in turn, x | y << 16, and last a
 // uint for every tile: the stamp of the last pair whose mask (TunedHud.comp) had anything in it, and two rows more that nobody writes. Then
@@ -13,7 +13,7 @@
 // be in between of them (TunedHudTiles.comp). Then how much of the scene shows through, three uints for each tile,
 // twice. And last the stamp of the last pair that had something that only an interface can be (TunedHud.comp), or 0: anywhere, and near each
 // square of 4 x 4 tiles
-const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, NextTiles = 4u, ListsAll = 5u;
+const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, NextTiles = 4u, DrawnTiles = 5u, ListsAll = 6u;
 const uint Row = 64u, Header = 4u * ListsAll;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
 // With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
@@ -42,6 +42,11 @@ Through throughOf(uvec3 t) { const vec2 last = unpackHalf2x16(t.z); return Throu
 ivec2 squaresOf() { return ivec2((tilesOf() + 3u) / 4u); }
 #define ProvenAny throughAt(2u, ivec2(0))
 uint provenAt(ivec2 square) { const ivec2 all = squaresOf(); square = clamp(square, ivec2(0), all - 1); return ProvenAny + 1u + uint(square.y * all.x + square.x); }
+// What the game draws in both images and stays where it is while the scene moves, as the lines of a scope: neither tells it from the scene. How
+// sure it is in each of the 16 squares of 4 x 4 pixels of a tile, two bits for each, and at 3 it is (TunedHudDrawn.comp)
+uint drawnAt(ivec2 tile) { const ivec2 all = squaresOf(); return ProvenAny + 1u + uint(all.x * all.y + tile.y * int(tilesOf().x) + tile.x); }
+bool isDrawn(uint squares) { return (squares & squares >> 1u & 0x55555555u) != 0u; } // any of them at 3
+const float Drawn = 0.3; // in the tiles' image, for one with some
 // Whether one of those is recent. known: there was a pair before
 const uint Proven = 120u;
 bool isProven(uint had, uint stamp, bool known) { return had != 0u && had < 256u && (had == stamp || known && (stamp + 255u - had) % 255u < Proven); }

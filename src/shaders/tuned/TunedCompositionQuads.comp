@@ -11,7 +11,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // TunedOptical.comp still does. HUD: without the copies of the interface (TunedHud.glsl). LAYER, with HUD: of the tiles whose interface is
 // told apart from the scene. BARE: of the tiles with interface where the game gives an image without it (TunedHudBare.glsl). SWAY, with
 // BARE: of the ones where it goes from one place to another. MADE, with BARE: where that image is one of TunedHudMade.comp's.
-// NEXT, with BARE: of the tiles without interface in either real frame, that only read from ones with it.
+// NEXT, with BARE: of the tiles without interface in either real frame, that only read from ones with it. DRAWN, with NEXT: or from ones
+// with something that the game draws in both images over the scene (TunedHudDrawn.comp), or that have it.
 layout(push_constant) uniform Params
 {
     uvec4 unused;
@@ -130,6 +131,9 @@ void overScenes(uvec2 thread, uvec2 q, bool stays, bool alone)
             const vec4 moved = vec4(here[j] + pc.flowStep.w * v[j] * MOVE, here[j] - MOVE * v[j]) * pc.inverse;
 #ifdef MADE
             behindHas = min(hA[j].w, hB[j].w);
+#endif
+#ifdef DRAWN
+            place = here[j];
 #endif
 #ifdef SWAY
             const vec3 shown = hudSway(here[j] + vec2(pc.source.zw), moved, op[j], hA[j].xyz, hB[j].xyz, fine, detail,

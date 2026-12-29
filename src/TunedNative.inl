@@ -32,11 +32,11 @@ constexpr uint32_t NativeSets = 4; // of them in a heap: new images take the nex
 // And after all of those, the ones of Cleaner UI by the game's image without interface: that image is another one with each pair of real
 // frames, so each takes the next set, which no pair that the GPU still has to run is using
 constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 18, NativeBareSpreadAt = 26,
-	NativeBareTilesAt = 30, NativeBareDescriptors = 37, NativeBareSets = 8;
+	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareDescriptors = 42, NativeBareSets = 8;
 constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
-enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, NextTiles, NativeLists };
+enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, NextTiles, DrawnTiles, NativeLists };
 constexpr uint32_t NativeListStart[4] = { 64, 0, 1, 0 };
 
 // An image of the dll's own, or the buffer of the lists, which has no format: written by a kernel and then read by others
@@ -158,7 +158,8 @@ const char* NativeKernelFailed(const uint8_t* blob)
 		port.nativeFailed |= OwnCleanUiQuads;
 		return "Cleaner UI while Sharper motion is off";
 	}
-	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsNext, &NativeQuadsSway }))
+	if (among({ &NativeHudBare, &NativeSwayCoarse, &NativeSwayFine, &NativeSwaySpread, &NativeQuadsBare, &NativeQuadsNext, &NativeQuadsSway,
+		&NativeHudDrawn, &NativeQuadsDrawn }))
 	{
 		port.nativeFailed |= OwnCleanUiBare;
 		return "Cleaner UI by the game's HUDless image";
@@ -474,6 +475,8 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
 		{ 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareTilesAt), NativeHudTilesBare, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 13, &sways[0] },
 		{ 15, &tiles[i] }, { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists } });
+	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists },
+		{ 3, &older }, { 4, &newer } });
 }
 
 // What TunedHudBare.comp has counted, to where the CPU reads it. The lists are left as they were
@@ -703,7 +706,7 @@ bool RecordNativeStem(Recording& r)
 	};
 	bool bare = hud && r.uiBare[0] && whole(r.uiBare[0]) && whole(r.uiBare[1]) && !(port.nativeFailed & OwnCleanUiBare);
 	if (bare && !Ready(device.Get(), { NativeHudBare.blob, NativeSwayCoarse.blob, NativeSwayFine.blob, NativeSwaySpread.blob,
-		NativeQuadsBare.blob, NativeQuadsNext.blob, NativeQuadsSway.blob }))
+		NativeQuadsBare.blob, NativeQuadsNext.blob, NativeQuadsSway.blob, NativeHudDrawn.blob, NativeQuadsDrawn.blob }))
 		hud = bare = false; // while they're created, not the other way for a few pairs, whose images take a lot more memory
 	const bool only = Plugin::hudlessNvngx; // by it or not at all
 	bool look = false;
@@ -813,6 +816,8 @@ bool RecordNativeStem(Recording& r)
 	const bool sways = finds && bare;
 	if (sways)
 	{
+		// What the game draws over the scene in both images. The counts' copy has left the lists to be written
+		RecordNative(r.list, n, NativeHudDrawn, pass, sources, n.BareAt(NativeBareDrawnAt), tilesX, tilesY, "own UI drawn in the scene");
 		// How far the interface that moves went: the first two by the list, the third for each tile
 		NativeAccess(r.list, { &n.sways[0] }, { &lists });
 		RecordNative(r.list, n, NativeSwayCoarse, pass, sources, n.BareAt(NativeBareCoarseAt), lists, TrialTiles, "own UI sway");
@@ -923,7 +928,10 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 		RecordNative(r.list, *r.native, r.nativeBare ? NativeQuadsNext : NativeQuadsMadeNext, pc, handles, own, lists, NextTiles,
 			"own composition next to UI");
 		if (r.nativeBare)
+		{
+			RecordNative(r.list, *r.native, NativeQuadsDrawn, pc, handles, own, lists, DrawnTiles, "own composition by HUDless, drawn in the scene");
 			RecordNative(r.list, *r.native, NativeQuadsSway, pc, handles, own, lists, MaskTiles, "own composition by HUDless, swaying");
+		}
 	}
 	else
 		RecordNative(r.list, *r.native, !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.ownSplat.shader, hudless) : NativeQuads, pc,

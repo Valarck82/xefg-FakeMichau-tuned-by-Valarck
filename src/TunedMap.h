@@ -47,11 +47,11 @@ namespace TunedMap
 		uint32_t pairsSeen = 0, pairsOff = 0, timesOff = 0;
 
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
-		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, and one for each
-		// square of 4 x 4 tiles (shaders/tuned/TunedHudLists.glsl)
+		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, one for each
+		// square of 4 x 4 tiles, and one for each tile again (shaders/tuned/TunedHudLists.glsl)
 		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY)
 		{
-			return (Counts + 2 + uint64_t(tilesX) * tilesY * 9 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4)) * 4;
+			return (Counts + 2 + uint64_t(tilesX) * tilesY * 10 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4)) * 4;
 		}
 
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how

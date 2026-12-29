@@ -1222,6 +1222,8 @@ namespace
 		// composition that takes the scene from it. The lists, the tiles of this pair and of the one before, what the first counts, where the
 		// CPU reads it, and whether the image is of any use
 		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE, quadNext = VK_NULL_HANDLE;
+		// And what the game draws in those images too, over the scene: the pass that finds it, and the composition of the tiles with it
+		VkPipeline hudDrawn = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE;
 		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the
@@ -1264,7 +1266,7 @@ namespace
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
 				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
 				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
-				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, quadMadeNext, hudBare, hudTilesBare, quadBare, quadNext, swayCoarse, swayFine, swaySpread, quadSway })
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, quadMadeNext, hudBare, hudTilesBare, quadBare, quadNext, hudDrawn, quadDrawn, swayCoarse, swayFine, swaySpread, quadSway })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
@@ -1902,7 +1904,7 @@ namespace
 		{
 			DispatchInfo mask, raw[2], grow, trials, layer, made[2], found, tiles; // raw: next to the mask's
 			DispatchInfo bare; // next to the motion map's too: in place of all of those but the last, or only to look at the game's image
-			DispatchInfo coarse, fine, spread; // after it, in the first case
+			DispatchInfo drawn, coarse, fine, spread; // after it, in the first case
 			VkBuffer lists;    // written by trials and tiles: the tiles of layer and made, and of the compositions
 			VkBuffer watched, counts; // where bare counts, and where that goes from there, for the CPU
 			VkBufferCopy counted;
