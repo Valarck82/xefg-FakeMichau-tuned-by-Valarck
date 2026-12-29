@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 with selected changes from builds 27 through 33, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 with selected changes from builds 27 through 34, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -21,7 +21,7 @@ If moving edges lose detail, try turning **Performance tweaks** off. Open **Adva
 | **Skip unneeded waits** | Passes that don't depend on each other run at the same time. Same image. Vulkan only |
 | **Direct output**, **Optimize MFG copies** | Fewer copies of the generated frames. Same image |
 | **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves, and keeps the UI sharper. It goes by the game's HUD-less image or OptiScaler's HUDFix, and finds the UI on its own where there's neither |
-| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Under **Lossy options** |
+| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. On DX12 and Vulkan, grayed out in games whose depth isn't inverted or whose motion vectors are of the output's size. Under **Lossy options** |
 | **Reuse** of the flow nets and the U-Net, **U-Net resolution** | More speed for some image quality. Under **Lossy options** |
 
 
@@ -37,7 +37,8 @@ on AMD, Intel and older Nvidia cards. Inspired by Nukem9's [dlssg-to-fsr3](https
 - Compatible models share flow networks across generated frames at 3x and above.
 - RDNA3 and RDNA4 get the biggest boost thanks to reimplementing some shaders on INT8 matrices (WMMA or LinAlg on DX12,
   cooperative matrices on Vulkan) and optimizing the kernels to take advantage of that. LinAlg can be considered WIP.
-- RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan with RADV.
+- RDNA2 runs those kernels on INT8 dot products instead, on DX12 and on Vulkan, there with RADV and with AMD's Windows
+  driver, the latter by FakeMichau.
 - Nvidia RTX cards run them as CUDA kernels on their tensor cores, on DX12 and Vulkan with any driver, vkd3d-proton
   included. LinAlg takes over on DX12 where the CUDA kernels can't run.
 - vkd3d-proton doesn't expose INT8 WMMA, so on RADV XeFG runs on vkd3d-proton's Vulkan device through its
@@ -107,7 +108,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Variant** (Auto): which kernels run model `18`, the image is the same with all of them. It isn't saved: every start of the game is
   in Auto.
   - `Stock`: XeFG's own shaders.
-  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2.
+  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2, and in Vulkan games on RDNA3 and RDNA4 where the matrices can't run.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
     **Advanced → Lossy options → U-Net resolution → 1/2** and the half-size side frames work here too.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
@@ -119,6 +120,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   stay off until explicitly enabled. Sharper motion restores texture detail in motion and may cost extra GPU time.
 - **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
   Use Quality tweaks and DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
+  It's optional while it gets more testing, so it is off by default.
+  While it's on, the plugin compares it with the regular shaders and turns it off if they differ.
   It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
   the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
@@ -175,5 +178,5 @@ See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 33, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 34, by Valarck in
 December 2026.

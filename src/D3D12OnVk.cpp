@@ -5,6 +5,7 @@
 #include "Log.h"
 #include "NetworkPort.h"
 #include "Plugin.h"
+#include "WaveMatrix.h"
 
 #include "shaders/PortCudaCopy.h"
 #include "shaders/PortCudaHalf.h"
@@ -402,6 +403,7 @@ namespace
 		bool sharpFailed = false;
 		// Or never is: FakeMichau's pass does it (CreateDevice)
 		bool sharpAlone = false;
+		bool shortIntegers = false; // D3D12OnVk::ShortIntegers
 		uint32_t withoutOptical = 0; // XeFG's compositions in a row with "Optical warp in composition" on
 
 		// Faster splat (TunedSplat.inl): the buffer the motion map last read XeFG's splat from, and how much of it, whether all of it
@@ -412,6 +414,10 @@ namespace
 
 			bool on = false, clear = false;
 			bool mapped = false; // the last warp went by the motion map, up to the composition: the next one should too
+			// The same of FakeMichau's (D3D12OnVk::ColumnsForMap), which the sharp blend in a pass of its own goes by. Also read while the inputs
+			// are captured
+			std::atomic_bool sharpMapped = false;
+			bool reading = false; // the next dispatch is his motion map's, which knows the splat by columns
 			Resource* buffer = nullptr;
 			VkDeviceSize offset = 0, range = 0;
 			Resource* splatted = nullptr;
@@ -1220,6 +1226,11 @@ namespace
 		// composition that takes the scene from it. The lists, the tiles of this pair and of the one before, what the first counts, where the
 		// CPU reads it, and whether the image is of any use
 		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE;
+		// The composition of the tiles that have no interface but read from others with it, by the game's images and by the ones made here
+		VkPipeline quadReads = VK_NULL_HANDLE, quadReadsMade = VK_NULL_HANDLE;
+		// And for what the game draws in those images too, over the scene: the pass that finds it, and the compositions of the tiles with it, next to
+		// interface or without any
+		VkPipeline hudDrawn = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE, quadMarks = VK_NULL_HANDLE;
 		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the
@@ -1262,7 +1273,7 @@ namespace
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
 				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
 				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
-				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, swayCoarse, swayFine, swaySpread, quadSway })
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, quadReads, quadReadsMade, hudDrawn, quadDrawn, quadMarks, swayCoarse, swayFine, swaySpread, quadSway })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
@@ -1900,7 +1911,7 @@ namespace
 		{
 			DispatchInfo mask, raw[2], grow, trials, layer, made[2], found, tiles; // raw: next to the mask's
 			DispatchInfo bare; // next to the motion map's too: in place of all of those but the last, or only to look at the game's image
-			DispatchInfo coarse, fine, spread; // after it, in the first case
+			DispatchInfo drawn, coarse, fine, spread; // after it, in the first case
 			VkBuffer lists;    // written by trials and tiles: the tiles of layer and made, and of the compositions
 			VkBuffer watched, counts; // where bare counts, and where that goes from there, for the CPU
 			VkBufferCopy counted;
@@ -2310,6 +2321,7 @@ namespace
 		bool known = self->device->waits.on;
 		const bool full = self->FullComposition(x, y, z);
 		bool redirected = false;
+		const bool reading = std::exchange(self->device->columns.reading, false);
 		bool splatted = false, target = false; // the buffer with a splat by columns is among what it uses, or the one it could go to
 		const auto uses = [&](const Resource* r, bool write)
 			{
@@ -2489,7 +2501,7 @@ namespace
 				word(12), word(13), word(8), word(9), pso->packed ? "8 bits" : "10 bits", word(14), word(15), pso->optical ? "ready" : "missing",
 				Plugin::options.sharpBlend ? "on" : "off");
 		}
-		if (splatted)
+		if (splatted && !reading)
 			self->UndoColumns();
 		if (target)
 			self->device->columns.clear = false;
@@ -3556,7 +3568,8 @@ namespace
 
 // AMD's GPUs are told apart by what their ISA has, not by name: GFX11 on (RDNA3, RDNA4) accelerates mixed-signedness
 // dot products, the older ones don't; of those, RADV has ray tracing from GFX10.3 (RDNA2) on, and the one other GPU
-// with its instructions (GFX1013) has no dot products
+// with its instructions (GFX1013) has no dot products. On AMD's Windows driver RDNA2 goes by PCI device id, like on
+// D3D12 there. Both of these by FakeMichau (his build 34, 3e12da8)
 D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getInstanceProcAddr, VkInstance instance,
 	VkPhysicalDevice physicalDevice)
 {
@@ -3578,14 +3591,15 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 
 	const bool amd = properties.properties.vendorID == 0x1002;
 	const bool gfx11 = amd && properties13.integerDotProduct4x8BitPackedMixedSignednessAccelerated;
-	const bool rdna2 = amd && !gfx11 && driver.driverID == VK_DRIVER_ID_MESA_RADV &&
-		HasExtension(vk, physicalDevice, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+	const bool radv = driver.driverID == VK_DRIVER_ID_MESA_RADV, windows = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+	const bool radvRdna2 = amd && !gfx11 && radv && HasExtension(vk, physicalDevice, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+	const bool rdna2 = radvRdna2 || (amd && !gfx11 && windows && WaveMatrix::IsRdna2(properties.properties.deviceID));
 	const bool usable = properties13.integerDotProduct4x8BitPackedSignedAccelerated && features13.subgroupSizeControl &&
 		features13.computeFullSubgroups && (properties13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
 		(properties11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
 	auto support = DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
-	support.radvRdna2 = rdna2;
-	if (support.dots == DotProducts::Usable && gfx11 && driver.driverID == VK_DRIVER_ID_MESA_RADV)
+	support.radvRdna2 = radvRdna2;
+	if (support.dots == DotProducts::Usable && gfx11 && (radv || windows))
 		support.dots = DotProducts::Fallback;
 	return support;
 }
@@ -3660,6 +3674,9 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	// ponytail: like integer dot products, assumes the device enabled the subgroup size control the GPU has
 	if (device->integerDotProduct)
 		device->dots = GpuDotProducts(info.getInstanceProcAddr, info.instance, info.physicalDevice);
+	// vkd3d-proton enables shaderInt16. Whether a game's device did can't be asked: RADV has run them so far, on other
+	// drivers nobody has tried
+	device->shortIntegers = features.features.shaderInt16 && (info.vkd3d || driver.driverID == VK_DRIVER_ID_MESA_RADV);
 	// Nothing in these kernels goes by the GPU or by its subgroups' size
 	// ponytail: like integer dot products, assumes the device enabled the features the GPU has
 	VkPhysicalDeviceVulkan13Properties sizes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES };
@@ -3691,8 +3708,8 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	const auto dots = device->dots.dots;
 	Log::Info("D3D12OnVk: device on {}, integer dot product: {}, int8 cooperative matrices: {}, the network port's int8 "
 		"dot products: {}", device->properties.deviceName, device->integerDotProduct, device->cooperativeMatrices,
-		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" : "usable",
-			device->dots.subgroupSize));
+		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" :
+			dots == Fallback ? "by default after the matrix kernels" : "usable", device->dots.subgroupSize));
 	Log::Info("D3D12OnVk: CUDA kernels (VK_NVX_binary_import): {}. NVIDIA GPU: {}, extension listed: {}, "
 		"bufferDeviceAddress: {}, commands resolved: {}, enabled on the device: {}", device->cudaKernels, nvidia, listed,
 		features12.bufferDeviceAddress != 0, commands, info.cudaKernels == DeviceInfo::Enabled::Yes ? "yes, its creator says"
@@ -3726,6 +3743,8 @@ D3D12OnVk::DotProducts D3D12OnVk::IntegerDotProducts(ID3D12Device* device)
 {
 	return IsDevice(device) ? As<Device>(device)->dots.dots : DotProducts::None;
 }
+
+bool D3D12OnVk::ShortIntegers(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->shortIntegers; }
 
 bool D3D12OnVk::OwnPasses(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->fastWarpSupported; }
 
@@ -3970,10 +3989,13 @@ void D3D12OnVk::MotionGrid(ID3D12GraphicsCommandList* list, uint32_t width, uint
 	// Nothing reads a splat in another evaluation than its own
 	auto& columns = device->columns;
 	columns.on = columnSplat;
-	columns.clear = false;
+	columns.clear = columns.reading = false;
+	// Nothing in the last evaluation took it back
+	if (columns.splatted)
+		columns.undone = 0;
 	columns.splatted = nullptr;
 	if (width && !columnSplat)
-		columns.undone = 0;
+		columns.undone = 0, columns.sharpMapped = false;
 }
 
 void D3D12OnVk::ExpectOutput(ID3D12Device* device, DXGI_FORMAT format)
@@ -3991,6 +4013,39 @@ void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Re
 }
 
 bool D3D12OnVk::SharpAlone(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->sharpAlone; }
+
+bool D3D12OnVk::ColumnsForMap(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE splat, uint32_t width, uint32_t height, bool able)
+{
+	auto self = As<CommandList>(list);
+	auto* device = self->device;
+	auto& columns = device->columns;
+	const Descriptor& d = DescriptorAt(splat.ptr);
+	const bool view = (d.kind == Descriptor::Buffer || d.kind == Descriptor::TexelBuffer) && d.buffer.range != VK_WHOLE_SIZE;
+	if (columns.splatted)
+	{
+		columns.reading = able && view && d.resource == columns.splatted && d.buffer.offset == columns.offset && width == columns.width &&
+			height == columns.height && d.buffer.range >= columns.Bytes(width, height);
+		if (!columns.reading)
+			self->UndoColumns();
+		return columns.reading;
+	}
+
+	// Where the next ones can be
+	const bool usable = able && view && !(d.buffer.offset % device->properties.limits.minStorageBufferOffsetAlignment) &&
+		d.buffer.range >= columns.Bytes(width, height);
+	columns.buffer = usable ? d.resource : nullptr;
+	columns.offset = d.buffer.offset, columns.range = d.buffer.range;
+	columns.mapped = columns.sharpMapped = usable;
+	return false;
+}
+
+bool D3D12OnVk::ColumnsReady(ID3D12Device* device)
+{
+	if (!IsDevice(device))
+		return false;
+	const auto& columns = As<Device>(device)->columns;
+	return columns.sharpMapped && columns.undone < Device::Columns::MostUndone;
+}
 
 bool D3D12OnVk::SharpComposition(ID3D12GraphicsCommandList* list, ID3D12PipelineState* composition, uint32_t uiMode, bool debug)
 {

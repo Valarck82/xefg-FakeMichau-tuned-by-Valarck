@@ -699,6 +699,8 @@ bool WaveMatrix::GroupedPasses(uint32_t ids)
 	return (ids >> 16) == RealVendor::Amd && (Rdna2(id) || rdna3 || rdna4);
 }
 
+bool WaveMatrix::IsRdna2(uint32_t device) { return Rdna2(device); }
+
 bool WaveMatrix::GroupedMotionMap(uint32_t ids) { return GroupedPasses(ids) && !Rdna2(ids & 0xFFFF); }
 
 WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)

@@ -3,6 +3,20 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 34+vlck v23 (build 120)
+
+- **Cleaner UI has been reworked** for games that give a HUD-less image, in DX12 and on RADV. It takes less GPU time: on an RX 6700M
+  at 1440p and 2×, 0.27 instead of 0.33 ms per real frame with little UI, and 0.77 instead of 1.21 with a lot of it. Only a very large
+  scope over little UI takes slightly more than before.
+- **Scopes and binoculars**: the reworked Cleaner UI also cleans the lines that a game draws in its HUD-less image too, which leave fewer
+  broken pieces and copies while the camera turns.
+- **UI that a game also draws in its HUD-less image**, as Borderlands 4 does, keeps its icons and bars whole. The ends of health bars and
+  names that move are cut off less often.
+- **ACO (RDNA 2, Windows DX12)** is now optional while it gets more testing. You can turn it on in **Advanced**.
+- **Vulkan games on Windows with AMD**, by FakeMichau from his Build 34: Auto now picks DP4a on RDNA 2, and on RDNA 3 and RDNA 4 where
+  the matrices can't run.
+- **Faster splat** now also works together with FakeMichau's Sharper motion, in Vulkan games outside RADV.
+
 ## Build 33+vlck v22.1 (build 118)
 
 - **RDNA 3 and RDNA 4**: **U-Net resolution** in **Lossy options** now offers 1/2 with the WMMA and Coop matrix variants,

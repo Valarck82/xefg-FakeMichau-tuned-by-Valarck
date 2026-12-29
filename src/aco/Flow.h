@@ -4,6 +4,7 @@
 #include "FlowObjects.h"
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 namespace Aco22
 {
@@ -51,7 +52,7 @@ namespace Aco22
     struct Binary
     {
         alignas(256) unsigned char bytes[24 * 1024];
-        unsigned size = 0, hash = 0;
+        unsigned size = 0, hash = 0, api = 0;
 
         // Reconstruct one of the seven verified objects before binding its table.
         bool Load(Flow kind, const unsigned char* legacy)
@@ -63,6 +64,7 @@ namespace Aco22
                 static_assert(sizeof(upload) <= sizeof(bytes));
                 size = sizeof(upload);
                 hash = Hash;
+                api = Api;
                 std::memcpy(bytes, legacy, size);
                 return true;
             }
@@ -80,6 +82,7 @@ namespace Aco22
                     continue;
                 size = image.bytes;
                 hash = image.hash;
+                api = image.api;
                 std::memcpy(bytes, image.data, size);
                 bytes[48] = target.machine;
                 std::memcpy(bytes + image.api, target.api, sizeof(target.api));
@@ -89,13 +92,26 @@ namespace Aco22
             return false;
         }
 
+        // The table's address is in the code, so each table makes another object of the same kernel. They need hashes of their own, all four
+        // words: the internal hash's second one is what a driver looks for in its pipeline cache (LLVM's AMDGPUUsage, AMDPAL metadata).
+        // Up to v23's first test only the first one changed. An RX 6600 then ran a flow net's first ACO layer right and the next one
+        // wrote nothing, as if it had got the first one's code, with its table. The words don't change alike, as a driver may fold them into one
         void Bind(uint64_t addr)
         {
             const uint32_t lo = uint32_t(addr), hi = uint32_t(addr >> 32);
             std::memcpy(bytes + Lo, &lo, 4);
             std::memcpy(bytes + Hi, &hi, 4);
-            for (unsigned j = 0; j < 8; j++)
-                bytes[hash + j] ^= static_cast<unsigned char>(addr >> (8 * j));
+            uint64_t state = addr;
+            for (const unsigned at : { hash, hash + 9, api, api + 9 }) // a byte between them says that another integer follows
+            {
+                state += 0x9E3779B97F4A7C15ull; // SplitMix64
+                uint64_t x = state;
+                x = (x ^ x >> 30) * 0xBF58476D1CE4E5B9ull;
+                x = (x ^ x >> 27) * 0x94D049BB133111EBull;
+                x ^= x >> 31;
+                for (unsigned j = 0; j < 8; j++)
+                    bytes[at + j] ^= static_cast<unsigned char>(x >> (8 * j));
+            }
         }
     };
 }

@@ -21,6 +21,8 @@ namespace WaveMatrix
 	bool GroupedPasses(uint32_t ids);
 	// The same for the motion map, where RDNA 2 keeps the kernel written for it: a single wave of 64 per group instead of four
 	bool GroupedMotionMap(uint32_t ids);
+	// AMD's RDNA2, by the PCI device id alone
+	bool IsRdna2(uint32_t device);
 
 	enum class Path : int32_t
 	{

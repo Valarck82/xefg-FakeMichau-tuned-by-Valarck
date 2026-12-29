@@ -30,6 +30,7 @@ namespace
 	OptiPlugin* self = nullptr;
 
 	std::mutex mutex;
+	std::string acoFault; // with mutex held
 	Plugin::Status status;
 	std::string mods; // FindMods
 	ULONGLONG reportedAt = 0;
@@ -390,7 +391,7 @@ namespace
 			: vulkan
 			? "Which kernels run the network, same output with all of them. The grayed ones can't run here.\n"
 			  "Stock: XeFG's own shaders.\n"
-			  "Auto: Cuda on Nvidia RTX, DP4a on RDNA2, Coop matrix on RDNA3 and RDNA4.\n"
+			  "Auto: Cuda on Nvidia RTX, DP4a on RDNA2, Coop matrix on RDNA3 and RDNA4, DP4a where the driver has none.\n"
 			  "DP4a: INT8 dot products.\n"
 			  "Coop matrix: INT8 matrices, needs VK_EXT_cooperative_matrix_maintenance1.\n"
 			  "Cuda: the tensor cores of Nvidia RTX GPUs, any driver.\n"
@@ -622,7 +623,7 @@ namespace
 
 		if (o.acoDxAvailable)
 		{
-			const bool canAco = quality && o.fastNetworks && offers.fastNetworks;
+			const bool canAco = quality && o.fastNetworks && offers.fastNetworks && !o.acoDxWrong;
 			api->Disabled(!canAco);
 			bool aco = canAco && o.acoEnabled;
 			if (api->Checkbox("ACO", &aco))
@@ -635,8 +636,18 @@ namespace
 				Timing::ResetWindow();
 				api->SetBool(self, "AdvancedACO", aco);
 			}
-			api->ItemTooltip("Measure dedicated RDNA 2 kernels with DP4a and use them where they are faster. Off uses the regular kernels and keeps the other quality settings.");
+			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
+				"Can improve performance, but some games showed broken or doubled images with it, so it's off by default. Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones.");
 			api->Disabled(false);
+			if (o.acoDxWrong)
+			{
+				std::string found;
+				{
+					std::scoped_lock lock(mutex);
+					found = acoFault;
+				}
+				api->TextDisabled(("ACO is off: its result was wrong on this GPU and driver\n" + found).c_str());
+			}
 		}
 
 		if (api->Checkbox("Lossy options", &lossyEnabled))
@@ -724,15 +735,18 @@ namespace
 
 		if (offers.columnSplat)
 		{
-			api->Disabled(!Plugin::options.fastWarp || !Plugin::options.opticalCompose);
+			const bool fits = offers.columnSplatFits;
+			api->Disabled(!fits || !Plugin::options.fastWarp || !Plugin::options.opticalCompose);
 			if (api->Checkbox("Faster splat", &lossy.splat))
 				SaveLossy();
 			api->ItemTooltip("XeFG moves every motion vector to where it lands in the generated frame. This does it with half the\n"
 							 "writes, so it saves the most while things move. Edges of moving objects become less defined, as\n"
 							 "the original splat fills them in. Needs Quality tweaks,\n"
-							 "and a game with inverted depth and motion vectors smaller than the output.");
+							 "and a game with inverted depth and motion vectors smaller than the output: it's grayed out in others.");
 			api->Disabled(false);
-			if (lossy.splat)
+			if (!fits)
+				api->TextDisabled("Not for this game's depth and motion vectors");
+			else if (lossy.splat)
 				api->Text(Plugin::options.columnSplatActive ? "Last splat: ours" : "Last splat: XeFG's or pending");
 		}
 	}
@@ -769,13 +783,19 @@ void Plugin::Report(const Status& reported)
 	reportedAt = GetTickCount64();
 }
 
+void Plugin::ReportAcoFault(std::string found)
+{
+	std::scoped_lock lock(mutex);
+	acoFault = std::move(found);
+}
+
 void Plugin::LogOptions(uint32_t generatedFrames)
 {
 	const auto& o = Plugin::options;
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
 		{ "quality tweaks", o.qualityTweaks }, { "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
-		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO chosen", o.acoEnabled }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
 		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines }, { "show cleaner UI", o.cleanUiOverlay } };
@@ -1043,7 +1063,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// As in build 29, saved group switches take priority over the older combined Tweaks key.
 	// New keys avoid inheriting obsolete, pre-v19 individual overrides.
 	preferCleaner = api->GetBool(self, "AdvancedCleanerUI", true);
-	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);
+	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", false);
 	preferSharper = api->GetBool(self, "AdvancedSharperMotion", Plugin::options.sharpBlend);
 	const bool tweaks = api->GetBool(self, "Tweaks", true);
 	const bool quality = api->GetBool(self, "QualityTweaks", tweaks);

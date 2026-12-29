@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 namespace Plugin
 {
@@ -119,13 +120,16 @@ namespace Plugin
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
 		// (TunedProducts.h), at any size. Part of Quality tweaks
 		std::atomic_bool fastNetworks = true;
-		// Dedicated RDNA 2 kernels. The preference is independent of Quality tweaks.
-		std::atomic_bool acoEnabled = true;
+		// Dedicated RDNA 2 kernels. The preference is independent of Quality tweaks. Off unless chosen: damaged images were reported
+		// with it, and the cause isn't known
+		std::atomic_bool acoEnabled = false;
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
+		// This GPU's driver doesn't run the native kernels right (NetworkPort's CollectAcoCheck), they stay off
+		std::atomic_bool acoDxWrong = false;
 		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
-		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled; }
+		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled && !acoDxWrong; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Part of Quality tweaks
 		std::atomic_bool skipWaits = true;
@@ -218,6 +222,7 @@ namespace Plugin
 		std::atomic_bool defaultNetwork = true; // not the XMX one: Sharper motion
 		std::atomic_bool ownPasses = true;      // Optical warp in composition, Rewritten warp
 		std::atomic_bool columnSplat = true;    // Faster splat, which needs them
+		std::atomic_bool columnSplatFits = true; // and the game's depth and motion vectors are ones that it's for
 		std::atomic_bool cleanUi = true;        // and Cleaner UI
 		std::atomic_bool sharpAlone = false;    // it and Sharper motion are FakeMichau's passes (D3D12OnVk::SharpAlone), which go together
 		// What isn't there because its shaders couldn't be created: of these four, which the tab leaves out, and Faster networks
@@ -255,6 +260,9 @@ namespace Plugin
 	};
 
 	void Report(const Status& status);
+
+	// What the check of ACO's kernels found when it turned them off (NetworkPort's CollectAcoCheck), for the menu: a screenshot then has it
+	void ReportAcoFault(std::string found);
 
 	// Once per real frame: the options and the generated frames in the log, when they have changed, for the ones that people send
 	void LogOptions(uint32_t generatedFrames);
