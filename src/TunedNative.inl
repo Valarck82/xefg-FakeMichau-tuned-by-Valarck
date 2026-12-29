@@ -386,6 +386,18 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 		native.hudPair = 0; // nothing in them yet
 		changed = true;
 	}
+	else if (hud && bare && !native.hudFailed && native.hudWidth && (native.hudWidth != width || native.hudHeight != height))
+	{
+		// The ones of another size, which are of no use any more. They are created again if it doesn't go by the game's image
+		for (auto* image : { &native.masks[0], &native.masks[1], &native.wides[0], &native.wides[1], &native.ways[0], &native.ways[1],
+			&native.layers[0], &native.layers[1], &native.scenes, &native.tiles, &native.mades[0], &native.mades[1], &native.madeTiles[0],
+			&native.madeTiles[1], &native.madeSmalls[0], &native.madeSmalls[1], &native.madeLists })
+			if (image->texture)
+				port.retired.push_back(std::move(image->texture));
+		native.hudWidth = native.hudHeight = 0;
+		native.hudPair = 0;
+		changed = true;
+	}
 	if (wanted && native.hudFailed)
 	{
 		Log::Warn("Cleaner UI: no memory for its images");
@@ -484,8 +496,8 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
 	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &newer } });
 }
 
-// What TunedHudBare.comp has counted, to where the CPU reads it. The lists are left as they were
-void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
+// What TunedHudBare.comp has just counted, to where the CPU reads it. read: the lists are left to be read, and not written
+void CopyNativeCounts(ID3D12GraphicsCommandList* list, Native& native, bool read)
 {
 	D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
 	b.Transition = { native.lists.texture.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
@@ -493,7 +505,9 @@ void CopyNativeCounts(ID3D12GraphicsCommandList* list, const Native& native)
 	barrier(list, 1, &b);
 	list->CopyBufferRegion(native.bareCounts.Get(), 0, native.lists.texture.Get(), NativeCountsAt(native.tilesX, native.tilesY),
 		TunedMap::BareWatch::Counts * 4);
-	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	native.lists.read = read;
+	b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	b.Transition.StateAfter = read ? native.lists.ReadState() : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	barrier(list, 1, &b);
 }
 
@@ -816,7 +830,7 @@ bool RecordNativeStem(Recording& r)
 	if (finds)
 	{
 		NativeAccess(r.list, {}, { &bareTiles, &bareSmall });
-		CopyNativeCounts(r.list, n);
+		CopyNativeCounts(r.list, n, bare);
 	}
 	const bool sways = finds && bare;
 	if (sways)
@@ -840,15 +854,15 @@ bool RecordNativeStem(Recording& r)
 		NativeAccess(r.list, {}, { &n.layers[i], &n.ways[i], &n.mades[o] });
 		UavBarrier(r.list); // the scenes, and the newer frame
 		RecordNative(r.list, n, NativeHudMade, pass, sources, NativeMadeAt + 6 * i, lists, TrialTiles, "own UI off the frame");
-		NativeAccess(r.list, {}, { &n.mades[i] });
 		if (n.hudRemembered)
 		{
-			NativeAccess(r.list, { &n.mades[o] }, {});
+			NativeAccess(r.list, { &n.mades[o] }, { &n.mades[i] });
 			RecordNative(r.list, n, NativeHudMadeOlder, pass, sources, NativeMadeOlderAt + 7 * i, lists, TrialTiles, "own UI off the older frame");
 		}
-		NativeAccess(r.list, { &lists, &n.madeTiles[i], &n.madeSmalls[i] }, { &n.mades[o], &n.madeTiles[o] });
+		NativeAccess(r.list, { &lists, &n.madeTiles[i], &n.madeSmalls[i] }, { &n.mades[i], &n.mades[o], &n.madeTiles[o] });
 		RecordNative(r.list, n, NativeHudBareMade, pass, sources, NativeFoundAt + 7 * i, tilesX, tilesY, "own UI by the frames without it");
-		NativeAccess(r.list, {}, { &lists, &n.madeTiles[i], &n.madeSmalls[i] });
+		NativeAccess(r.list, {}, { &n.madeTiles[i], &n.madeSmalls[i] });
+		UavBarrier(r.list); // the lists, which the tiles' pass goes on writing
 	}
 	if (sways)
 	{

@@ -229,7 +229,9 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			Log::Warn("Rewritten warp: no composition with the motion map");
 		if (pso.mapComposition && !create(QuadComposition, pso.quadComposition))
 			Log::Warn("Rewritten warp: no composition by quads");
-		if (pso.quadComposition && (!createSharp(SharpComposition, pso.sharpComposition) || !createSharp(SharpColumns, pso.sharpColumns) ||
+		// Where FakeMichau's pass is the sharper one, nothing ever runs these (SharpComposition)
+		const bool sharper = !device->sharpAlone;
+		if (sharper && pso.quadComposition && (!createSharp(SharpComposition, pso.sharpComposition) || !createSharp(SharpColumns, pso.sharpColumns) ||
 			!createSharp(SharpFull, pso.sharpFull[0], { 0 }) || !createSharp(SharpFull, pso.sharpFull[1], { 1 })))
 			Log::Warn("Sharper motion: no composition by quads");
 		if (pso.sharpFull[1] && (!createSharp(SharpHudless, pso.sharpHudless[0]) || !createSharp(SharpColumnsHudless, pso.sharpHudless[1]) ||
@@ -237,8 +239,8 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			Log::Warn("Sharper motion: no composition by quads with the game's interface added");
 		if (pso.quadComposition && (!createSharp(QuadCompositionMade, pso.quadMade) || !createSharp(QuadCompositionReadsMade, pso.quadReadsMade) ||
 			!create(QuadCompositionList, pso.quadList) ||
-			!createSharp(SharpCompositionList, pso.sharpList) || !createSharp(SharpColumnsList, pso.sharpColumnsList) ||
-			!createSharp(SharpFullList, pso.sharpFullList[0], { 0 }) || !createSharp(SharpFullList, pso.sharpFullList[1], { 1 }) ||
+			(sharper && (!createSharp(SharpCompositionList, pso.sharpList) || !createSharp(SharpColumnsList, pso.sharpColumnsList) ||
+			!createSharp(SharpFullList, pso.sharpFullList[0], { 0 }) || !createSharp(SharpFullList, pso.sharpFullList[1], { 1 }))) ||
 			!CreateVariant(pso, layout, HudTilesBare, pso.hudTilesBare) || !CreateVariant(pso, layout, HudGrow, pso.hudGrow) ||
 			!CreateVariant(pso, layout, HudNear, pso.hudNear) || !CreateVariant(pso, layout, HudLayer, pso.hudLayer) ||
 			!CreateVariant(pso, layout, HudMadeRaw, pso.hudRaw) || !CreateVariant(pso, layout, HudMade, pso.hudMade[0]) ||
@@ -276,6 +278,7 @@ void CommandList::Emit(const DispatchInfo& info, const uint32_t* words, uint32_t
 	else
 		vk.vkCmdDispatch(cmd, x, y, z);
 	device->unflushed |= VK_ACCESS_SHADER_WRITE_BIT;
+	device->launched = VK_NULL_HANDLE;
 	if (used)
 		device->waits.Add(*used);
 	else
@@ -346,19 +349,22 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 			if (pass->set)
 				next[waiting++] = pass;
 	uint32_t done = 0;
+	bool launched = false; // the last thing recorded is the barrier after a launch, which the next one needs no other before
 	for (const Step& s : steps)
 	{
 		if (s.cuda)
 		{
 			uint64_t arguments[std::size(s.words) / 2];
 			memcpy(arguments, s.words, s.count * 4);
-			FullBarrier(device, cmd);
+			if (!std::exchange(launched, true))
+				FullBarrier(device, cmd);
 			if (done < waiting) // next to it
 				Emit(*next[done++], hud->words, MapWords);
 			Launch(device, cmd, *s.cuda, s.info.x, s.info.y, { arguments, s.count / 2 });
 			FullBarrier(device, cmd);
 			continue;
 		}
+		launched = false;
 		// The kernels of a layer with fewer products, one for every 16 channels of its output, run next to each other
 		const bool together = s.own && !s.waited && &s != &steps.back();
 		const bool more = !together && done < waiting;
@@ -536,7 +542,8 @@ bool OverlapsResource(const Resource* a, const Resource* b)
 
 bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, bool redirected)
 {
-	if (!info.set || !rootSignature || allocator || route.written || !Plugin::options.opticalCompose ||
+	// The last composition has none yet: here it takes one of its own (Dispatch)
+	if ((!info.set && !pipeline->finalComposition) || !rootSignature || allocator || route.written || !Plugin::options.opticalCompose ||
 		Plugin::options.profile || capturing || pipeline->rootWords > 51 ||
 		rootWords.size() != pipeline->rootWords)
 		return false;
@@ -660,7 +667,9 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		}
 		optical.fast = Plugin::options.fastWarp && pipeline->fastOptical;
 		optical.warp = { pipeline->optical, pipeline->layout, info.set, info.x, info.y, info.z };
-		if (optical.fast || !pipeline->optical)
+		if (optical.fast && pipeline->fastOwn && info.layout == pipeline->mapLayout) // Dispatch's OwnWarp, with the same descriptors
+			optical.warp = { pipeline->fastOptical, info.layout, info.set, info.x, info.y, info.z };
+		else if (optical.fast || !pipeline->optical)
 			optical.warp = OwnWarp(pipeline->fastOptical, info, writes);
 		if (!optical.warp.set)
 			return false;
