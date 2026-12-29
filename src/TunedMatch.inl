@@ -36,7 +36,7 @@ struct FrameGenerator::HudlessColors
 		if (matching && frame - since >= Long)
 			failures = unseen = 0;
 		learning = matching = grown = false;
-		job.reset(), frames.clear();
+		job.reset(), frames.clear(), due = 0; // nor what is on its way to the CPU, which is from before too
 		if (again)
 			tryAt = frame + (uint64_t(Again) << (later >= 0 ? later : (std::min)(int32_t(failures++), 3))), Plugin::hudlessUnmatched = true;
 		Plugin::hudlessColors = again ? Plugin::HudlessColors::Asked : Plugin::HudlessColors::Own;

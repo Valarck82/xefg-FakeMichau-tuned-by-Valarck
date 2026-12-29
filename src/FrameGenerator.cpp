@@ -1976,7 +1976,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (frameIndex == 1)
 	{
 		direct = DirectOutputUsable(output, frameCount);
-		context->firstOutput = direct && context->mfgCopies ? output : nullptr;
+		// A wrapped one would be gone with its evaluation, and the pair's others still give it to XeFG
+		context->firstOutput = direct && frameCount > 1 ? output : nullptr;
 		if (direct)
 			context->outputPtrs[0] = output;
 	}

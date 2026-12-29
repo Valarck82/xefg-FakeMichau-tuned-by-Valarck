@@ -356,8 +356,14 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 		made.push_back(&image);
 		return CreateNativeImage(image, TunedMap::Groups(width, pixels), TunedMap::Groups(height, pixels), format);
 	};
+	// The small ones may be of another size with as many tiles
+	const auto resized = [&]
+	{
+		const auto desc = native.smalls[0].texture->GetDesc();
+		return desc.Width != TunedMap::Groups(width, 4) || desc.Height != TunedMap::Groups(height, 4);
+	};
 	if (const uint32_t tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
-		hud && (native.tilesX != tilesX || native.tilesY != tilesY))
+		hud && (native.tilesX != tilesX || native.tilesY != tilesY || resized()))
 	{
 		native.hudFailed = !CreateNativeLists(native, native.lists, tilesX, tilesY);
 		for (uint32_t i = 0; i < 2; i++)

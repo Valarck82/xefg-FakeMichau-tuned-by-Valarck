@@ -151,7 +151,17 @@ Resource* CreateStorageBuffer(Device* device, uint64_t size, D3D12_HEAP_TYPE typ
 		return nullptr;
 	buffer->memory = device->Allocate(reqs.size, type, reqs.memoryTypeBits, &buffer->mapped);
 	if (buffer->memory && BindMemory(buffer, buffer->memory, 0) && (type == D3D12_HEAP_TYPE_DEFAULT || buffer->mapped))
+	{
+		// Zeros, as CreateCommittedResource's: Cleaner UI's passes and BareWatch read counts and stamps before anything has written them
+		if (buffer->mapped)
+			memset(buffer->mapped, 0, size_t(reqs.size));
+		else
+		{
+			std::scoped_lock lock(device->mutex);
+			device->unfilled.push_back(buffer);
+		}
 		return buffer;
+	}
 	Object::Release(buffer);
 	return nullptr;
 }
@@ -301,6 +311,9 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 				std::ranges::copy(HudListStart, list);
 			device->vk.vkCmdUpdateBuffer(cmd, hud->lists, 0, sizeof(start), start);
 			device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
+			// By the game's image, bare already adds tiles to one of these lists (TunedHudBare.comp)
+			if (hud->bare.set && hud->lists == hud->watched)
+				Barrier(device, cmd);
 		}
 		Emit({ optical.motionMap, optical.mapLayout, optical.mapSet, optical.mapX, optical.mapY, 1 }, warp.words, warp.count);
 		if (hud)
@@ -411,7 +424,9 @@ bool CommandList::PrepareHud(HudImages& images)
 	// TunedHudBare.comp counts
 	const VkDeviceSize counted = HudLists * sizeof(HudListStart) + (VkDeviceSize(tilesX) * tilesY * (HudLists + 1) + tilesX * 2) * 4;
 	const VkDeviceSize bytes = counted + TunedMap::BareWatch::Bytes(tilesX, tilesY);
-	if (!pso.hudCounts || pso.hudBareTiles[0]->desc.Width != tilesX || pso.hudBareTiles[0]->desc.Height != tilesY)
+	// The small ones may be of another size with as many tiles
+	if (!pso.hudCounts || pso.hudBareTiles[0]->desc.Width != tilesX || pso.hudBareTiles[0]->desc.Height != tilesY ||
+		pso.hudSmalls[0]->desc.Width != Groups(width, 4) || pso.hudSmalls[0]->desc.Height != Groups(height, 4))
 	{
 		for (auto*& image : pso.hudBareTiles)
 			create(image, 16, DXGI_FORMAT_R8G8_UNORM);
