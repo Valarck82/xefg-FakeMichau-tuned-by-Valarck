@@ -62,12 +62,28 @@ namespace NetworkPort
 	// sharp: the generated frame's final blend is the dll's (shaders/SharpBlend.hlsl), which keeps the detail of moving
 	// textures
 	//
+	// The two real frames of a pair as XeFG gets them so that it has no interface to drag along: the game's images without it, where they are
+	// right (shaders/tuned/TunedCleanFrame.comp). The newer one is written with a pair's first evaluation, when all that takes them is ready
+	// (CleanFrameWanted), and it's the older one of the next pair. All of them in the state that XeFG takes its inputs in
+	struct CleanFrames
+	{
+		ID3D12Resource* shown[2]{};
+		ID3D12Resource* clean[2]{}; // null if there's none
+		bool first = false;   // the pair's first evaluation
+		bool written = false; // the newer one was
+		bool goes = false;    // XeFG has to get both in this evaluation, whose composition puts the interface back. Never without that
+	};
+	// Whether a pair's newer real frame can be written without interface, or was, and what for: Cleaner UI ran by the game's images in the last
+	// evaluation of this context's
+	bool CleanFrameWanted(uint64_t uiPair, uint32_t width, uint32_t height);
+
 	// own: this fork's warp and composition on native D3D12 (TunedNative.inl), for a context created inside a HeapScope
 	struct OwnPasses
 	{
 		bool on = false;
 		uint64_t uiPair = 0; // the pair of real frames for Cleaner UI, 0: off
 		ID3D12Resource* uiBare[2]{}; // the older and the newer of them without interface, null if the game doesn't give both
+		CleanFrames* clean = nullptr; // with those, and uiPair's
 		bool stillUi = false; // Cleaner UI is on, for FakeMichau's passes in Vulkan games (MichauVulkan.inl), whatever on says
 	};
 	//

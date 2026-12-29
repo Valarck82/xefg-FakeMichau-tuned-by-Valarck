@@ -2,8 +2,7 @@
 // doesn't is interface, so there's nothing to guess: the scene of the generated frame is put together from the images without it, with
 // XeFG's own weights, and the interface that is the same in both real frames goes over it, in its place. The one that changes is left to
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
-// frames. NEXT: there's none here in either frame, only where the warps read from. DRAWN: nor of what the game draws in both images over
-// the scene, which TunedHudDrawn.comp finds. The includer declares what TunedCompositionQuads.comp does
+// frames. The includer declares what TunedCompositionQuads.comp does
 // MADE: by the images that TunedHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
@@ -15,12 +14,7 @@ float least(vec3 v) { return min(min(v.x, v.y), v.z); }
 float behindHas = 1.0; // of the pixel, the least of both frames
 #endif
 // The most of the scene that can show through the interface: what it adds is neither less than nothing nor more than what it hides
-#ifdef NEXT
-const bool blurs = false;
-#else
-bool blurs = false;
-#endif
-// the tile's interface lets through nothing of the scene, or only a blurred one, that can't be put together: it goes as it is
+bool blurs = false; // the tile's interface lets through nothing of the scene, or only a blurred one, that can't be put together: it goes as it is
 float through(vec3 shown, vec3 bare) { return blurs ? 0.0 : min(least(shown / max(bare, 0.002)), least((1.0 - shown) / max(1.0 - bare, 0.002))); }
 // How much alike the interface of the two frames is, by how much it differs and how much the scene behind does, which is what the share of it
 // that shows through can be off by. Over a scene that hasn't changed, the same interface is the very same
@@ -135,24 +129,6 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
     return mix(stays ? changes : own, still, alone && !(hasA && hasB) ? 0.0 : same);
 }
 
-#ifdef DRAWN
-// Of what the game draws in both images and stays in its place, instead of the scene: the other frame has the same there
-vec2 place; // the pixel's
-uint squareOf(vec2 at)
-{
-    const ivec2 p = clamp(ivec2(at), ivec2(0), ivec2(pc.limit.xy) - 1);
-    return lists[drawnAt(p >> 4)] >> ((p.y >> 2 & 3) * 8 + (p.x >> 2 & 3) * 2);
-}
-// Or next to it: the rim of a line may be in the next square
-bool drawnBeside(vec2 at) { const uint one = squareOf(at - 1.0), other = squareOf(at + 1.0); return (one & one >> 1u & 1u | other & other >> 1u & 1u) != 0u; }
-// How much of what a warp found is the scene. scene: what the other warp found
-float knownOf(vec2 at, vec3 seen, texture2D other, vec3 scene)
-{
-    if (!drawnBeside(at * vec2(pc.limit.xy))) return 1.0;
-    const float moved = most(abs(seen - scene));
-    return moved < 0.01 ? 1.0 : 0.5 + 0.5 * LINEAR(0.3, 0.8, most(abs(seen - textureLod(sampler2D(other, bilinear), at, 0.0).xyz)) / moved);
-}
-#endif
 #ifdef MADE
 // XeFG's weights by whether the scene is known where each warp reads, and how much of the pixel's isn't
 float byKnown(inout float w[5], vec4 has)
@@ -188,59 +164,15 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
 #endif
-#ifdef DRAWN
-    // Where one of the warps found some, by the other ones
-    const vec4 known = vec4(knownOf(moved.xy, sceneA, bareB, sceneB), knownOf(moved.zw, sceneB, bareA, sceneA), knownOf(flow.xy, otherA, bareB, otherB), knownOf(flow.zw, otherB, bareA, otherA));
-    const bool some = any(lessThan(known, vec4(0.99))), here = drawnBeside(place);
-    // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
-    const vec4 share = vec4(w[1] * w[0], w[1] * (1.0 - w[0]), (1.0 - w[1]) * w[2], (1.0 - w[1]) * (1.0 - w[2])), used = share * clamp((known - 0.5) * 2.0, 0.0, 1.0);
-    const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, left);
-#endif
-#ifdef NEXT
-    const bool hasA = false, hasB = false;
-#else
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
-#endif
-    if (!(
-#ifdef DRAWN
-        some || here ||
-#endif
-        hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
+    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
-    const float unmoved =
-#ifdef DRAWN
-        some || here ? 0.0 :
-#endif
-        (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
-    vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
-#ifdef DRAWN
-    vec3 fill = own; // what is next to it where XeFG's warp of the most weight found it, for a thin line
-    [[branch]] if (some)
-    {
-        const bool first = max(share.x, share.z) > max(share.y, share.w);
-        const vec2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
-        vec3 lo = vec3(1e9), hi = vec3(-1e9), sum = vec3(0.0);
-        [[unroll]] for (int i = 0; i < 4; i++)
-        {
-            const vec2 beside = at + (vec2(i & 1, i >> 1) * 6.0 - 3.0) * pc.size.zw;
-            const vec3 color = first ? textureLod(sampler2D(bareA, bilinear), beside, 0.0).xyz : textureLod(sampler2D(bareB, bilinear), beside, 0.0).xyz;
-            sum += color; lo = min(lo, color); hi = max(hi, color);
-        }
-        fill = 0.5 * (sum - lo - hi); // without the farthest ones, as the line itself
-    }
-    if (some || here) scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001);
-    // The other warps found something else, farther from what is next to it than what is taken out
-    if (some) unknown = max(unknown, LINEAR(1.5, 2.0, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02)));
-#endif
+    const float unmoved = (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
+    const vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
     const float along = mix(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
 #ifdef MADE
     if (!(hasA || hasB)) return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), hole(scene, own, stillA, stillB))));
-#elif defined(DRAWN)
-    // And here, as it's seen in both frames
-    const vec3 still = mix(stillA, stillB, pc.flowStep.w / (1.0 + pc.flowStep.w));
-    const vec3 made = mix(mix(scene, fill, unknown), own, along);
-    return here ? mix(made, still, LINEAR(0.6, 0.3, most(abs(stillA - stillB)) / (most(abs(still - made)) + 0.01))) : made;
 #else
     if (!(hasA || hasB)) return mix(scene, own, along);
 #endif

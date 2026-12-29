@@ -1,5 +1,6 @@
 // Included inside D3D12OnVk.cpp after CommandList. Optical warp in composition, for any GPU with what its kernels need (Device::opticalSupported).
 #include "shaders/tuned/TunedCompositionQuadsSpv.h"
+#include "shaders/tuned/TunedCleanFrameSpv.h"
 #include "shaders/tuned/TunedHudBareSpv.h"
 #include "shaders/tuned/TunedHudDrawnSpv.h"
 #include "shaders/tuned/TunedHudSwaySpv.h"
@@ -17,7 +18,7 @@ constexpr uint32_t OpticalWords = 40, MapWords = TunedMap::CompositionWords; // 
 constexpr VkFormat OpticalFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, how each starts and where its
 // groups are in the buffer
-enum HudList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, NextTiles, DrawnTiles, HudLists };
+enum HudList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, HudLists };
 constexpr uint32_t HudListStart[4] = { 64, 0, 1, 0 };
 constexpr UINT HudListAt(HudList list) { return list * sizeof(HudListStart); }
 
@@ -225,8 +226,7 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 		if (pso.sharpFull[1] && (!createSharp(SharpHudless, pso.sharpHudless[0]) || !createSharp(SharpColumnsHudless, pso.sharpHudless[1]) ||
 			!createSharp(SharpFullHudless, pso.sharpFullHudless[0], { 0 }) || !createSharp(SharpFullHudless, pso.sharpFullHudless[1], { 1 })))
 			Log::Warn("Sharper motion: no composition by quads with the game's interface added");
-		if (pso.quadComposition && (!createSharp(QuadCompositionMade, pso.quadMade) ||
-			!createSharp(QuadCompositionMadeNext, pso.quadMadeNext) || !create(QuadCompositionList, pso.quadList) ||
+		if (pso.quadComposition && (!createSharp(QuadCompositionMade, pso.quadMade) || !create(QuadCompositionList, pso.quadList) ||
 			!createSharp(SharpCompositionList, pso.sharpList) || !createSharp(SharpColumnsList, pso.sharpColumnsList) ||
 			!createSharp(SharpFullList, pso.sharpFullList[0], { 0 }) || !createSharp(SharpFullList, pso.sharpFullList[1], { 1 }) ||
 			!CreateVariant(pso, layout, HudTilesBare, pso.hudTilesBare) || !CreateVariant(pso, layout, HudGrow, pso.hudGrow) ||
@@ -236,12 +236,12 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			!(device->wideSubgroups ? CreateVariant(pso, layout, HudMask, pso.hudMask)
 				: CreateVariant(pso, layout, HudMaskSmall, pso.hudMask))))
 			Log::Warn("Cleaner UI: not available");
-		if (pso.hudMask && (!createSharp(QuadCompositionBare, pso.quadBare) ||
-			!createSharp(QuadCompositionNext, pso.quadNext) || !createSharp(QuadCompositionDrawn, pso.quadDrawn) ||
-			!createSharp(QuadCompositionSway, pso.quadSway) || !CreateVariant(pso, layout, HudDrawn, pso.hudDrawn) ||
+		if (pso.hudMask && (!createSharp(QuadCompositionBare, pso.quadBare) || !createSharp(QuadCompositionSway, pso.quadSway) ||
 			!CreateVariant(pso, layout, SwayCoarse, pso.swayCoarse) || !CreateVariant(pso, layout, SwayFine, pso.swayFine) ||
 			!CreateVariant(pso, layout, SwaySpread, pso.swaySpread) || !CreateVariant(pso, layout, HudBare, pso.hudBare)))
 			Log::Warn("Cleaner UI: not by the game's HUDless image");
+		if (pso.hudBare && (!CreateVariant(pso, layout, HudDrawn, pso.hudDrawn) || !create(CleanFrame, pso.cleanFrame)))
+			Log::Warn("Cleaner UI: XeFG gets the real frames with interface");
 		// Vulkan makes a pipeline with the size asked for, or fails. The size that a driver chooses for one, it doesn't tell without an extension
 		if (pso.sharpComposition)
 			Log::Info("Compositions: Sharper motion's and Cleaner UI's in {}", device->compositionThreads
@@ -312,7 +312,7 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 		if (hud && hud->bare.set)
 		{
 			// Nothing on the GPU reads or writes either after it, until the next pair's
-			device->vk.vkCmdCopyBuffer(cmd, hud->watched, hud->counts, 1, &hud->counted);
+			device->vk.vkCmdCopyBuffer(cmd, hud->watched, hud->counts, uint32_t(std::size(hud->counted)), hud->counted);
 			device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
 		}
 		warp.info.pipeline = optical.mapWarp;
@@ -329,8 +329,8 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 	const DispatchInfo* next[11]{};
 	uint32_t waiting = 0;
 	if (map && hud)
-		for (const DispatchInfo* pass : { &hud->grow, &hud->trials, &hud->layer, &hud->made[0], &hud->made[1], &hud->found, &hud->drawn,
-			&hud->coarse, &hud->fine, &hud->spread, &hud->tiles })
+		for (const DispatchInfo* pass : { &hud->grow, &hud->trials, &hud->layer, &hud->made[0], &hud->made[1], &hud->found, &hud->coarse,
+			&hud->fine, &hud->spread, &hud->drawn, &hud->tiles })
 			if (pass->set)
 				next[waiting++] = pass;
 	uint32_t done = 0;
@@ -421,14 +421,15 @@ bool CommandList::PrepareHud(HudImages& images)
 		for (auto*& image : pso.hudSways)
 			create(image, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
 		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
-		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4, D3D12_HEAP_TYPE_READBACK));
+		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4 + 4, D3D12_HEAP_TYPE_READBACK));
 		pso.hudPair = pso.barePair = 0; // nothing in them yet
 		pso.bareWatch = {};
 		return ready();
 	}
 	images.bareLists = { pso.hudLists->buffer, 0, VK_WHOLE_SIZE };
 	images.counts = pso.hudCounts->buffer;
-	images.counted = { counted, 0, TunedMap::BareWatch::Counts * 4 };
+	images.counted[0] = { counted, 0, TunedMap::BareWatch::Counts * 4 };
+	images.counted[1] = { bytes - 4, TunedMap::BareWatch::Counts * 4, 4 }; // TunedCleanFrame.comp's last one
 	for (uint32_t i = 0; i < 2; ++i)
 		if (images.sways[i] = view(pso.hudSways[i]); !images.sways[i].imageView)
 			return false;
@@ -440,7 +441,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		if (pso.bareWatch.Pair(counts, tilesX * tilesY, Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, device->uiPair))
 			Plugin::CleanUiImage(pso.bareWatch);
 		Plugin::CleanUiPairs(pso.bareWatch);
-		images.byBare = pso.bareWatch.use || (only && pso.bareWatch.look);
+		images.byBare = pso.bareWatch.use || (only && pso.bareWatch.look) || device->uiShown[0]; // what XeFG makes of the ones without needs it back
 		if (images.byBare || pso.bareWatch.look)
 		{
 			const uint32_t current = pso.barePair == device->uiPair ? pso.bareCurrent : pso.bareCurrent ^ 1;
@@ -453,8 +454,13 @@ bool CommandList::PrepareHud(HudImages& images)
 					return false;
 			}
 		}
+		for (uint32_t i = 0; i < 2 && device->uiShown[0]; ++i)
+			if (images.shown[i] = view(device->uiShown[i]); !images.shown[i].imageView)
+				return false;
 		if (images.byBare)
 		{
+			if (images.given = view(device->uiShown[0] ? device->uiGame : device->uiBare[1]); !images.given.imageView)
+				return false;
 			images.lists = images.bareLists;
 			static std::atomic_bool logged = false;
 			if (!logged.exchange(true))
@@ -508,6 +514,90 @@ bool CommandList::PrepareHud(HudImages& images)
 	if (!logged.exchange(true))
 		Log::Info("Cleaner UI: active, in the composition");
 	return true;
+}
+
+// What else the passes that put the interface back go with
+uint32_t CleanWith()
+{
+	const auto& o = Plugin::options;
+	return (o.opticalCompose ? 1 : 0) | (o.fastWarp ? 2 : 0) | (o.sharpBlend ? 4 : 0) | (o.columnSplat ? 8 : 0) | (o.profile ? 16 : 0);
+}
+
+// NetworkPort::CleanFrameWanted
+bool WantsClean(Device& device, uint64_t pair, uint32_t width, uint32_t height)
+{
+	const auto& ran = device.uiRan;
+	if (!pair || !ran.pso || !(ran.pair == pair || TunedMap::Remembered(ran.pair, pair)) || !ran.pso->cleanFrame || !ran.pso->hudDrawn)
+		return false;
+	auto& pso = *ran.pso;
+	return !pso.hudFailed && pso.hudCounts && pso.bareWatch.known && pso.bareWatch.use && pso.hudBareTiles[0]->desc.Width == Groups(width, 16) &&
+		pso.hudBareTiles[0]->desc.Height == Groups(height, 16) &&
+		pso.cleanWatch.Goes(reinterpret_cast<const volatile uint32_t*>(pso.hudCounts->mapped)[TunedMap::BareWatch::Counts], pair);
+}
+
+// XeFG got those and something else than the composition that puts the interface back ran, so this generated frame has none
+void CleanMissed(Device& device)
+{
+	if (auto* pso = device.uiRan.pso)
+		pso->cleanWatch.Stop(device.uiPair);
+	static uint32_t times = 0;
+	if (std::has_single_bit(++times))
+		Log::Warn("Cleaner UI: a generated frame was left without interface, {} so far. XeFG gets the shown frames for a while", times);
+}
+
+// NetworkPort::CleanFrames, before XeFG records anything: the newer frame, by what the pairs before found that the game draws in both images
+void CommandList::CleanFrame(NetworkPort::CleanFrames& frames)
+{
+	device->uiDone = false;
+	frames.goes = false;
+	auto& ran = device->uiRan;
+	if (!frames.clean[1] || !frames.shown[1])
+		return;
+	const auto& desc = As<Resource>(frames.shown[1])->desc;
+	const uint32_t width = uint32_t(desc.Width), height = desc.Height;
+	const bool wanted = WantsClean(*device, device->uiPair, width, height), same = ran.with == CleanWith(), before = ran.pair == device->uiPair;
+	ran.pair = 0; // until this one's composition
+	if (!wanted || !(frames.first || before))
+		return;
+	auto& pso = *ran.pso;
+	if (frames.first)
+	{
+		const auto view = [](Resource* image) -> VkDescriptorImageInfo
+			{ return { VK_NULL_HANDLE, image->ImageView({ VK_IMAGE_VIEW_TYPE_2D, image->format->vk, 0, 1, 0, 1 }), VK_IMAGE_LAYOUT_GENERAL }; };
+		const std::pair<uint32_t, VkDescriptorImageInfo> images[] = { { 4, view(device->uiBare[1]) }, { 14, view(As<Resource>(frames.clean[1])) },
+			{ 20, view(As<Resource>(frames.shown[0])) }, { 21, view(As<Resource>(frames.shown[1])) } };
+		const VkDescriptorBufferInfo lists{ pso.hudLists->buffer, 0, VK_WHOLE_SIZE };
+		const auto set = device->AllocateSet(pso.opticalSet);
+		if (!set || std::ranges::any_of(images, [](const auto& i) { return !i.second.imageView; }))
+			return;
+		VkWriteDescriptorSet updates[5]{};
+		uint32_t n = 0;
+		for (const auto& [slot, image] : images)
+			updates[n++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, slot, 0, 1,
+				slot == 14 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &image };
+		updates[n++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 32, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lists };
+		device->vk.vkUpdateDescriptorSets(device->handle, n, updates, 0, nullptr);
+		uint32_t words[MapWords]{};
+		words[0] = ++pso.cleanTurn, words[1] = 3, words[12] = width, words[13] = height;
+		Record();
+		Barrier(device, cmd);
+		Emit({ pso.cleanFrame, pso.opticalLayout, set, Groups(Groups(width, 16), 8), Groups(Groups(height, 16), 8), 1 }, words, MapWords);
+		Barrier(device, cmd);
+		words[1] = 2;
+		Emit({ pso.cleanFrame, pso.opticalLayout, set, Groups(width, 8), Groups(height, 8), 1 }, words, MapWords);
+		Barrier(device, cmd);
+		frames.written = true;
+	}
+	if (!same || !frames.clean[0] || !(frames.first || pso.cleanPair == device->uiPair))
+		return;
+	static std::atomic_bool logged = false;
+	if (!logged.exchange(true))
+		Log::Info("Cleaner UI: XeFG gets the real frames without interface");
+	pso.cleanPair = device->uiPair;
+	frames.goes = true;
+	device->uiGame = device->uiBare[1];
+	for (uint32_t i = 0; i < 2; ++i)
+		device->uiShown[i] = As<Resource>(frames.shown[i]), device->uiBare[i] = As<Resource>(frames.clean[i]);
 }
 
 bool OverlapsResource(const Resource* a, const Resource* b)
@@ -731,7 +821,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	// Use the resolved views from DispatchAt. This preserves signedness, layout, HUD
 	// inputs and any direct/MFG target selected for this particular evaluation.
 	const bool map = optical.mapSet && pipeline->mapComposition;
-	VkWriteDescriptorSet updates[26]{};
+	VkWriteDescriptorSet updates[32]{};
 	uint32_t n = 0;
 	const auto addImage = [&](uint32_t slot, VkDescriptorType type, const VkDescriptorImageInfo* view)
 	{
@@ -797,6 +887,20 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	const auto set = write();
 	if (!set)
 		return false;
+	// The interface goes over what XeFG makes of the frames without it by the shown ones
+	const bool clean = hud && images.byBare && device->uiShown[0];
+	const auto& colors = clean ? images.shown : optical.colors;
+	auto over = set;
+	if (clean)
+	{
+		for (uint32_t i = 0; i < 2; ++i)
+		{
+			addImage(11 + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[i]);
+			addImage(20 + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[i]);
+		}
+		if (!(over = write()))
+			return false;
+	}
 
 	uint32_t pc[MapWords]{};
 	const auto* w = steps.front().words;
@@ -842,10 +946,10 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		passes.bareWords[0] = 2 * (pipeline->barePair == device->uiPair ? pipeline->bareCurrent : pipeline->bareCurrent ^ 1);
 		passes.bareWords[1] = 0;
 		// Whether that one lists the tiles whose interface moves, v11.7's passes had a list there; the other counts, once per pair; and
-		// whether the image is known to be of use, as the ones made here are
+		// whether the image is known to be of use, as the ones made here are. And whether XeFG has got the frames without interface
 		if (images.byBare)
 		{
-			passes.bareWords[1] = 1 | (pipeline->barePair != device->uiPair ? 2 : 0) | (pipeline->bareWatch.known ? 4 : 0);
+			passes.bareWords[1] = 1 | (pipeline->barePair != device->uiPair ? 2 : 0) | (clean ? 12 : pipeline->bareWatch.known ? 4 : 0);
 			std::copy_n(passes.bareWords, 2, passes.words);
 		}
 		else
@@ -861,27 +965,15 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			addImage(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.tiles[1]);
 			addImage(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.game.tiles[0]);
 			addImage(16, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.game.smalls[0]);
-			addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[0]);
-			addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[1]);
+			addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[0]);
+			addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[1]);
 			if (!prepare(passes.bare, pipeline->hudBare, tilesX, tilesY))
 				return false;
 			passes.watched = images.bareLists.buffer;
 			passes.counts = images.counts;
-			passes.counted = images.counted;
+			std::ranges::copy(images.counted, passes.counted);
 			pipeline->bareCurrent ^= 1;
 			pipeline->barePair = device->uiPair;
-			// What the game draws over the scene in both images
-			if (images.byBare)
-			{
-				n = 0;
-				addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[0]);
-				addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[1]);
-				addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
-				addImage(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[0]);
-				addImage(28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[1]);
-				if (!prepare(passes.drawn, pipeline->hudDrawn, tilesX, tilesY))
-					return false;
-			}
 			// How far the interface that moves went: the first two by the list, the third for each tile
 			for (uint32_t i = 0; i < 3 && images.byBare; ++i)
 			{
@@ -896,8 +988,8 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 					addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[0]);
 					addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[1]);
 					addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
-					addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[0]);
-					addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[1]);
+					addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[0]);
+					addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[1]);
 				}
 				if (i < 2)
 				{
@@ -912,6 +1004,19 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 				addImage(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images.sways[i & 1]);
 				if (!(i == 2 ? prepare(passes.spread, pipeline->swaySpread, Groups(tilesX, 8), Groups(tilesY, 8))
 					: prepare(i ? passes.fine : passes.coarse, i ? pipeline->swayFine : pipeline->swayCoarse, HudListAt(TrialTiles), 0, images.lists.buffer)))
+					return false;
+			}
+			if (images.byBare && pipeline->hudDrawn)
+			{
+				// What the game draws in both images, for the next real frame without interface
+				n = 0;
+				addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.given);
+				addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
+				addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[0]);
+				addImage(21, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &colors[1]);
+				addImage(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[0]);
+				addImage(28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.maps[1]);
+				if (!prepare(passes.drawn, pipeline->hudDrawn, tilesX, Groups(tilesY, 4)))
 					return false;
 			}
 		}
@@ -1025,17 +1130,13 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	FlushOptical(true, map, hud ? &passes : nullptr); // which forgets them
 	if (hud)
 	{
-		// A tile is of one of them: at the same time
+		// A tile is of one of the three: at the same time
 		const auto tiles = [&](VkPipeline kernel, HudList list)
-			{ Emit({ kernel, pipeline->opticalLayout, set, HudListAt(list), 0, 0, images.lists.buffer }, pc, MapWords); };
+			{ Emit({ kernel, pipeline->opticalLayout, list == PlainTiles ? set : over, HudListAt(list), 0, 0, images.lists.buffer }, pc, MapWords); };
 		tiles(plain, PlainTiles);
 		tiles(images.byBare ? pipeline->quadBare : pipeline->quadMade, LayerTiles);
-		tiles(images.byBare ? pipeline->quadNext : pipeline->quadMadeNext, NextTiles);
 		if (images.byBare)
-		{
-			tiles(pipeline->quadDrawn, DrawnTiles);
 			tiles(pipeline->quadSway, MaskTiles);
-		}
 	}
 	else if (quads)
 		Emit({ sharp ? sharper : pipeline->quadComposition, pipeline->opticalLayout, set, tilesX, tilesY, 1 }, pc, MapWords);
@@ -1044,6 +1145,9 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			map ? MapWords : OpticalWords);
 	if (redirected)
 		route.written = true;
+	device->uiDone = hud && images.byBare;
+	if (device->uiDone)
+		device->uiRan = { pipeline, device->uiPair, CleanWith() };
 	Plugin::options.sharpActive = sharp ? 2 : 0;
 	Plugin::options.opticalActive = true;
 	device->withoutOptical = 0;

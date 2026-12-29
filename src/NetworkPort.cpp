@@ -444,6 +444,9 @@ namespace
 		bool own = false;         // they can take the warp and the composition
 		uint64_t uiPair = 0;      // the pair of real frames for Cleaner UI, 0: off
 		ID3D12Resource* uiBare[2]{}; // and the two without interface (OwnPasses)
+		ID3D12Resource* uiShown[2]{}; // the shown ones, if XeFG has got the ones without interface (CleanFrames), and then the game's newer one
+		ID3D12Resource* uiGame = nullptr;
+		bool uiDone = false;          // the interface went over what XeFG made of those
 		Native* native = nullptr; // set from the warp they took to its composition
 		bool nativeHud = false;   // with Cleaner UI's passes
 		bool nativeBare = false;  // the ones by the game's image without interface
@@ -5262,6 +5265,8 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	Profile::Begin(list);
 
 	std::scoped_lock guard(lock);
+	if (r.uiPair && own.clean)
+		CleanNative(r, *own.clean);
 	// Turned on again in the menu: what was measured before may have been in another moment of the game. Not while Measure
 	// turns the options on and off, whose times are to be those of the choice made
 	if (!Timing::MeasureState().running && !std::exchange(port.acoOn, r.allowAco) && r.allowAco)
@@ -5361,6 +5366,13 @@ bool NetworkPort::TakeBarriers(ID3D12GraphicsCommandList* list, UINT count, cons
 	return false;
 }
 
+bool NetworkPort::CleanFrameWanted(uint64_t uiPair, uint32_t width, uint32_t height)
+{
+	std::scoped_lock guard(lock);
+	auto* native = uiPair ? NativeRan(uiPair) : nullptr;
+	return native && WantsClean(*native, uiPair, width, height);
+}
+
 void NetworkPort::End()
 {
 	padSplat = false;
@@ -5418,6 +5430,11 @@ void NetworkPort::End()
 	}
 	if (recording)
 		D3D12OnVk::FinishOptical(recording->list);
+	if (recording && recording->uiShown[0] && !recording->uiDone)
+	{
+		std::scoped_lock guard(lock);
+		CleanMissed(*recording);
+	}
 	Profile::End();
 	recording = nullptr;
 }

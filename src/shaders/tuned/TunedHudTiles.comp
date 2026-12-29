@@ -8,8 +8,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // interface in it, or where its warps read from, by the composition that there is without this option. With some, by the mask, or by the
 // layer (TunedCompositionQuads.comp with LAYER) if the interface of one of those tiles is told apart from the scene. A thread per tile.
 // BARE: where the game gives an image without interface, by TunedHudBare.comp's tiles, for the composition with BARE in the layer's place,
-// and in the mask's, with SWAY, where the interface goes from one place to another. The tiles that have none in either real frame, and only
-// read from ones that do, are for the one with NEXT, which is much shorter, and with DRAWN if any of those has what the game draws in both
+// and in the mask's, with SWAY, where the interface goes from one place to another
 layout(push_constant) uniform Params
 {
     uvec4 unused[3], limit, unused2;
@@ -112,13 +111,10 @@ void main()
 #ifdef BARE
     // Most of what moves isn't as in the image, of either frame: it isn't that frame's without interface, and nothing goes by it, nor says
     // anything of the ones that are (TunedHudBare.comp)
-    const uint pair = tileAt(ListsAll + 1u, 2u * tilesOf().x) + 4u + BarePair;
+    const uint pair = tileAt(5u, 2u * tilesOf().x) + 4u + BarePair;
     const bool byBare = BareFits(pair) && lists[BareWasOff] == 0u;
     float some = 0.0;
     [[unroll]] for (int i = 0; i < 22; i++) some = max(some, max(max(found[i].x, found[i].y), max(found[i].z, found[i].w)));
-    // And whether any has what the game draws in both images. One with interface too goes by that
-    bool drawn = false;
-    [[unroll]] for (int i = 0; i < 22; i++) drawn = drawn || any(lessThan(abs(found[i] - Drawn), vec4(0.05)));
     // Interface that goes from one place to another is in between, where neither of the frames may have any
     const vec2 has = texelFetch(tiles, ivec2(gl_GlobalInvocationID.xy), 0).xy;
     bool sways = false, lost = false;
@@ -187,8 +183,9 @@ void main()
         }
         lists[meanAt(2u, ivec2(gl_GlobalInvocationID.xy))] = packMean(sum.xyz / sum.w);
     }
-    // While it isn't known whether the image is of use, nothing goes by it
-    addTile((some > 0.5 || sways || drawn) && moves && byBare && BareKnown && !(lost && !stays) ? (sways ? MaskTiles : has.x > 0.5 ? LayerTiles : drawn ? DrawnTiles : NextTiles) : PlainTiles, gl_GlobalInvocationID.xy,
+    // While it isn't known whether the image is of use, nothing goes by it. And where XeFG got the frames without it, there's none to drag along
+    const bool over = BareClean ? has.x > 0.5 || sways : (some > 0.5 || sways) && moves && byBare && BareKnown && !(lost && !stays);
+    addTile(over ? (sways ? MaskTiles : LayerTiles) : PlainTiles, gl_GlobalInvocationID.xy,
         (stays ? Moves : 0u) | (has.x < 0.9 && has.y < 0.9 ? Hold : 0u) | (blurs ? Blurs : 0u));
 #else
     const float stamp = float(pc.flowLast.w & 255u) / 255.0;

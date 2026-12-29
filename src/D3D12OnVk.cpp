@@ -310,6 +310,7 @@ namespace
 	template <class T> T* As(void* object) { return static_cast<T*>(reinterpret_cast<Object*>(object)); }
 
 	struct CommandList;
+	struct PipelineState;
 	struct Resource;
 	struct Heap;
 
@@ -397,6 +398,18 @@ namespace
 
 		uint64_t uiPair = 0; // D3D12OnVk::CleanUi
 		Resource* uiBare[2]{}; // and the older and the newer frame without interface, null without both
+		// The shown ones, if XeFG has got the ones without interface (NetworkPort::CleanFrames), and then the game's newer one, and whether
+		// the interface went over what XeFG made of those
+		Resource* uiShown[2]{};
+		Resource* uiGame = nullptr;
+		bool uiDone = false;
+		// The composition that Cleaner UI ran in by the game's images in the last evaluation, the pair, and what it went with
+		struct
+		{
+			PipelineState* pso = nullptr;
+			uint64_t pair = 0;
+			uint32_t with = 0;
+		} uiRan;
 
 		// Sharper motion: a composition that was to be the sharper one by quads couldn't be (SharpComposition)
 		bool sharpFailed = false;
@@ -1205,10 +1218,8 @@ namespace
 		Resource* hudTileMap = nullptr;
 		// The real frames without the interface that those tell apart, made here as the game gives none (shaders/tuned/TunedHudMade.comp): the one that
 		// copies a frame, the ones that take the interface off the newer one and off the older one, the one that finds the tiles where they
-		// differ from the shown ones, and the composition that takes the scene from them, with a shorter one for the tiles that only read from
-		// ones with interface. The last pass's images, and the lists of them all
-		VkPipeline hudRaw = VK_NULL_HANDLE, hudMade[2]{}, hudBareMade = VK_NULL_HANDLE, quadMade = VK_NULL_HANDLE,
-			quadMadeNext = VK_NULL_HANDLE;
+		// differ from the shown ones, and the composition that takes the scene from them. The last pass's images, and the lists of them all
+		VkPipeline hudRaw = VK_NULL_HANDLE, hudMade[2]{}, hudBareMade = VK_NULL_HANDLE, quadMade = VK_NULL_HANDLE;
 		Resource* hudMades[2]{};
 		Resource* hudMadeTiles[2]{};
 		Resource* hudMadeSmalls[2]{};
@@ -1221,9 +1232,7 @@ namespace
 		// interface, these go in place of all of the others: the pass that finds the tiles where it differs from the shown one, and the
 		// composition that takes the scene from it. The lists, the tiles of this pair and of the one before, what the first counts, where the
 		// CPU reads it, and whether the image is of any use
-		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE, quadNext = VK_NULL_HANDLE;
-		// And what the game draws in those images too, over the scene: the pass that finds it, and the composition of the tiles with it
-		VkPipeline hudDrawn = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE;
+		VkPipeline hudTilesBare = VK_NULL_HANDLE, hudBare = VK_NULL_HANDLE, quadBare = VK_NULL_HANDLE;
 		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the
@@ -1235,6 +1244,12 @@ namespace
 		uint32_t bareCurrent = 0;
 		uint64_t barePair = 0;
 		TunedMap::BareWatch bareWatch;
+		// The one that finds what the game draws in both images, and the one that writes a real frame without interface for XeFG
+		// (NetworkPort::CleanFrames), and the last pair whose first evaluation went by those
+		VkPipeline hudDrawn = VK_NULL_HANDLE, cleanFrame = VK_NULL_HANDLE;
+		uint32_t cleanTurn = 0;
+		uint64_t cleanPair = 0;
+		TunedMap::CleanWatch cleanWatch;
 		VkPipelineLayout mapLayout = VK_NULL_HANDLE;
 		VkDescriptorSetLayout mapSet = VK_NULL_HANDLE;
 		// The splat by columns (TunedSplat.inl), of XeFG's splat, and the motion map that reads it, of the warp
@@ -1263,10 +1278,13 @@ namespace
 
 		~PipelineState()
 		{
+			if (device->uiRan.pso == this)
+				device->uiRan = {};
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
 				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
 				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
-				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, quadMadeNext, hudBare, hudTilesBare, quadBare, quadNext, hudDrawn, quadDrawn, swayCoarse, swayFine, swaySpread, quadSway })
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, swayCoarse, swayFine, swaySpread, quadSway,
+				hudDrawn, cleanFrame })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
@@ -1904,10 +1922,10 @@ namespace
 		{
 			DispatchInfo mask, raw[2], grow, trials, layer, made[2], found, tiles; // raw: next to the mask's
 			DispatchInfo bare; // next to the motion map's too: in place of all of those but the last, or only to look at the game's image
-			DispatchInfo drawn, coarse, fine, spread; // after it, in the first case
+			DispatchInfo coarse, fine, spread, drawn; // after it, in the first case
 			VkBuffer lists;    // written by trials and tiles: the tiles of layer and made, and of the compositions
 			VkBuffer watched, counts; // where bare counts, and where that goes from there, for the CPU
-			VkBufferCopy counted;
+			VkBufferCopy counted[2];
 			uint32_t words[48], bareWords[48]; // MapWords. bare's own
 		};
 		// Its images' views: 0, this pair's and 1, the one's before. The tiles with interface
@@ -1922,7 +1940,8 @@ namespace
 			bool byBare = false;
 			VkDescriptorImageInfo sways[2]{}; // how far each tile's went, and what for
 			VkBuffer counts = VK_NULL_HANDLE; // HudPasses'
-			VkBufferCopy counted{};
+			VkBufferCopy counted[2]{};
+			VkDescriptorImageInfo shown[2]{}, given{}; // Device::uiShown and uiGame
 		};
 		void FlushOptical(bool useOptical = false, bool map = false, const HudPasses* hud = nullptr);
 		bool PrepareMap(std::span<const VkWriteDescriptorSet> writes);
@@ -1930,6 +1949,7 @@ namespace
 		std::vector<VkWriteDescriptorSet> OwnWarpWrites(VkDescriptorSet set, std::span<const VkWriteDescriptorSet> writes, bool stored,
 			VkDescriptorBufferInfo (&buffers)[2]);
 		bool PrepareHud(HudImages& images);
+		void CleanFrame(NetworkPort::CleanFrames& frames);
 		bool ColumnSplat(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, const std::vector<TunedWaits::Memory>* used);
 		void UndoColumns();
 		bool OpticalDispatch(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, bool redirected);
@@ -3986,12 +4006,22 @@ void D3D12OnVk::ExpectOutput(ID3D12Device* device, DXGI_FORMAT format)
 		As<Device>(device)->outputBits = format == DXGI_FORMAT_R10G10B10A2_UNORM || format == DXGI_FORMAT_R10G10B10A2_TYPELESS ? 10 : 8;
 }
 
-void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Resource* older, ID3D12Resource* newer)
+void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Resource* older, ID3D12Resource* newer,
+	NetworkPort::CleanFrames* clean)
 {
 	auto& device = *As<CommandList>(list)->device;
+	if (std::exchange(device.uiShown[0], nullptr) && !device.uiDone)
+		CleanMissed(device);
 	device.uiPair = pair;
 	device.uiBare[0] = older && newer ? As<Resource>(older) : nullptr;
 	device.uiBare[1] = older && newer ? As<Resource>(newer) : nullptr;
+	if (pair && clean && device.uiBare[1])
+		As<CommandList>(list)->CleanFrame(*clean);
+}
+
+bool D3D12OnVk::CleanFrameWanted(ID3D12Device* device, uint64_t pair, uint32_t width, uint32_t height)
+{
+	return WantsClean(*As<Device>(device), pair, width, height);
 }
 
 bool D3D12OnVk::SharpAlone(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->sharpAlone; }
