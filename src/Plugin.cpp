@@ -725,15 +725,18 @@ namespace
 
 		if (offers.columnSplat)
 		{
-			api->Disabled(!Plugin::options.fastWarp || !Plugin::options.opticalCompose);
+			const bool fits = offers.columnSplatFits;
+			api->Disabled(!fits || !Plugin::options.fastWarp || !Plugin::options.opticalCompose);
 			if (api->Checkbox("Faster splat", &lossy.splat))
 				SaveLossy();
 			api->ItemTooltip("XeFG moves every motion vector to where it lands in the generated frame. This does it with half the\n"
 							 "writes, so it saves the most while things move. Edges of moving objects become less defined, as\n"
 							 "the original splat fills them in. Needs Quality tweaks,\n"
-							 "and a game with inverted depth and motion vectors smaller than the output.");
+							 "and a game with inverted depth and motion vectors smaller than the output: it's grayed out in others.");
 			api->Disabled(false);
-			if (lossy.splat)
+			if (!fits)
+				api->TextDisabled("Not for this game's depth and motion vectors");
+			else if (lossy.splat)
 				api->Text(Plugin::options.columnSplatActive ? "Last splat: ours" : "Last splat: XeFG's or pending");
 		}
 	}

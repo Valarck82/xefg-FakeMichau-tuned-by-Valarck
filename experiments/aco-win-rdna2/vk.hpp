@@ -46,6 +46,9 @@ void init(){
  VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,nullptr,0,family,1,&priority};
  VkPhysicalDeviceVulkan13Features f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
  f.shaderIntegerDotProduct=VK_TRUE;f.subgroupSizeControl=VK_TRUE;f.computeFullSubgroups=VK_TRUE;f.maintenance4=VK_TRUE;f.robustImageAccess=VK_TRUE;
+#ifdef MEMORY_MODEL
+ VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};f12.vulkanMemoryModel=VK_TRUE;f.pNext=&f12;
+#endif
  VkPhysicalDeviceFeatures f0{};f0.shaderStorageImageExtendedFormats=VK_TRUE;f0.shaderInt16=VK_TRUE;f0.robustBufferAccess=!!getenv("ROBUST");
  VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&f,0,1,&qi};di.pEnabledFeatures=&f0;
  VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR exe{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};

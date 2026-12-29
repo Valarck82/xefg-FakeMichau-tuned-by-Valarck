@@ -21,7 +21,7 @@ If moving edges lose detail, try turning **Performance tweaks** off. Open **Adva
 | **Skip unneeded waits** | Passes that don't depend on each other run at the same time. Same image. Vulkan only |
 | **Direct output**, **Optimize MFG copies** | Fewer copies of the generated frames. Same image |
 | **Cleaner UI** | Removes the faint copies that the crosshair, map and texts leave beside them while the camera moves, and keeps the UI sharper. It goes by the game's HUD-less image or OptiScaler's HUDFix, and finds the UI on its own where there's neither |
-| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. Under **Lossy options** |
+| **Faster splat** | Half the writes when the motion vectors are moved to the generated frame, with edges of moving things a little less defined. On DX12 and Vulkan, grayed out in games whose depth isn't inverted or whose motion vectors are of the output's size. Under **Lossy options** |
 | **Reuse** of the flow nets and the U-Net, **U-Net resolution** | More speed for some image quality. Under **Lossy options** |
 
 
