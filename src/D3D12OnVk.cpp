@@ -3706,8 +3706,8 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	const auto dots = device->dots.dots;
 	Log::Info("D3D12OnVk: device on {}, integer dot product: {}, int8 cooperative matrices: {}, the network port's int8 "
 		"dot products: {}", device->properties.deviceName, device->integerDotProduct, device->cooperativeMatrices,
-		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" : "usable",
-			device->dots.subgroupSize));
+		dots == None ? "no" : std::format("{}, subgroups of {}", dots == Preferred ? "preferred" :
+			dots == Fallback ? "by default after the matrix kernels" : "usable", device->dots.subgroupSize));
 	Log::Info("D3D12OnVk: CUDA kernels (VK_NVX_binary_import): {}. NVIDIA GPU: {}, extension listed: {}, "
 		"bufferDeviceAddress: {}, commands resolved: {}, enabled on the device: {}", device->cudaKernels, nvidia, listed,
 		features12.bufferDeviceAddress != 0, commands, info.cudaKernels == DeviceInfo::Enabled::Yes ? "yes, its creator says"
