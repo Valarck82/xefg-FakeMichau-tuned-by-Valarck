@@ -1459,6 +1459,7 @@ struct DriverRequest
 			return;
 		asked->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
 		asked = nullptr;
+		device = nullptr; // it may go now, and another one be at its address
 		more = FALSE;
 		if (Logs())
 			Log::Info("Driver optimization: up to the driver again, {}", why);
@@ -1509,7 +1510,8 @@ static void DriverOptimizes(ID3D12Device* device, bool warps)
 	{
 		state.Leave("another device generates the frames");
 		state.device = device;
-		state.usable = !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE;
+		Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice> vkd3d; // on Linux it's not NVIDIA's D3D12 driver
+		state.usable = !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE && FAILED(device->QueryInterface(IID_PPV_ARGS(&vkd3d)));
 	}
 	Plugin::offers.driverOptimizes = state.usable;
 	if (!state.usable)
@@ -1543,6 +1545,8 @@ static void DriverOptimizes(ID3D12Device* device, bool warps)
 			Log::Warn("Driver optimization: it can't be asked for ({:08X})", uint32_t(result));
 		state.asked = nullptr;
 		state.usable = false;
+		if (FAILED(device->GetDeviceRemovedReason()))
+			state.device = nullptr; // the next one is looked at, wherever it is
 		return;
 	}
 	if ((!state.asked || !more != !state.more) && state.Logs())
@@ -1776,7 +1780,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM || wanted.format == DXGI_FORMAT_R16G16B16A16_FLOAT) &&
 		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp)); };
 	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && ownPasses();
-	DriverOptimizes(device.Get(), wanted.ownPasses && Plugin::offers.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp);
+	// Not where XeFG couldn't start, as no frames come of it
+	DriverOptimizes(device.Get(), !(createFailed && wanted == settings) && wanted.ownPasses && Plugin::offers.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp);
 	static bool ownLogged = false;
 	if (const bool optical = Plugin::options.opticalCompose, fast = Plugin::options.fastWarp; !ownLogged && (optical || fast) &&
 		!wanted.ownPasses && wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()))

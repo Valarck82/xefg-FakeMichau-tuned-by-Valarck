@@ -3655,7 +3655,7 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	device->physicalDevice = info.physicalDevice;
 	device->handle = info.device;
 
-	if (!vk.vkCreateComputePipelines)
+	if (!vk.vkCreateComputePipelines || !vk.vkGetPhysicalDeviceProperties2 || !vk.vkGetPhysicalDeviceFeatures2)
 	{
 		Log::Error("D3D12OnVk: can't load the device's Vulkan functions");
 		Object::Release(device);
@@ -3707,9 +3707,6 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	// ponytail: like integer dot products, assumes the device enabled the subgroup size control the GPU has
 	if (device->integerDotProduct)
 		device->dots = GpuDotProducts(info.getInstanceProcAddr, info.instance, info.physicalDevice);
-	device->llpc = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || driver.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
-	if (device->llpc)
-		device->dots.subgroupSize = 32;
 	// vkd3d-proton enables shaderInt16. Whether a game's device did can't be asked: RADV has run them so far, on other
 	// drivers nobody has tried
 	device->shortIntegers = features.features.shaderInt16 && (info.vkd3d || driver.driverID == VK_DRIVER_ID_MESA_RADV);
@@ -3719,6 +3716,11 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	VkPhysicalDeviceVulkan11Properties subgroups{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &sizes };
 	VkPhysicalDeviceProperties2 more{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroups };
 	vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &more);
+	// Its kernels are for subgroups of 32, which AMD's GPUs before RDNA don't have
+	device->llpc = (driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || driver.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE) &&
+		sizes.minSubgroupSize <= 32 && sizes.maxSubgroupSize >= 32;
+	if (device->llpc)
+		device->dots.subgroupSize = 32;
 	device->opticalSupported = device->properties.apiVersion >= VK_API_VERSION_1_3 &&
 		device->properties.limits.maxPushConstantsSize >= (std::max)(MapWords, 51u) * 4 && device->integerDotProduct &&
 		features.features.shaderStorageImageExtendedFormats && features.features.shaderStorageImageWriteWithoutFormat;
