@@ -159,7 +159,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 
 ## Something's wrong?
 
-Check `dlssg_to_xefg_intel_is_better.log` next to the dll, and include it if you open an issue.
+Check `dlssg_to_xefg_intel_is_better.log` next to the dll, and include it if you open an issue. The session before is in `dlssg_to_xefg_intel_is_better.previous.log`: send that one if the game froze or crashed and you have started it again since.
 
 ## Without OptiScaler
 
