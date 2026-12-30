@@ -3,6 +3,14 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 37+vlck v25 (build 127)
+
+- **Scopes and binoculars**: when one opens, Cleaner UI learns its marks and thin lines a little sooner, up to about one rendered frame in
+  our simulations, so they show double for a shorter moment. The first generated frames after opening one can still show them double.
+- **AMD cards on Linux with D4R**: Auto picks the right variant again, such as Coop matrix on RDNA 3 and RDNA 4. The card was taken for an
+  NVIDIA one, so Auto tried Cuda and ended on Stock. Reported by burton0126.
+- Everything else is the same as in v24.1.
+
 ## Build 37+vlck v24.1 (build 126)
 
 - **Vulkan games on Windows with an RDNA 2 card**: frame generation could take about twice the GPU time since v23, when Auto started picking
