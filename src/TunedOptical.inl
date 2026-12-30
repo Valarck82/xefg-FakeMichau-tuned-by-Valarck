@@ -254,8 +254,6 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			!CreateVariant(pso, layout, SwayCoarse, pso.swayCoarse) || !CreateVariant(pso, layout, SwayFine, pso.swayFine) ||
 			!CreateVariant(pso, layout, SwaySpread, pso.swaySpread) || !CreateVariant(pso, layout, HudBare, pso.hudBare)))
 			Log::Warn("Cleaner UI: not by the game's HUDless image");
-		if (pso.hudBare && !create(HudShow, pso.hudShow))
-			Log::Warn("Show Cleaner UI detection: not available");
 		// Vulkan makes a pipeline with the size asked for, or fails. The size that a driver chooses for one, it doesn't tell without an extension
 		if (pso.sharpComposition)
 			Log::Info("Compositions: Sharper motion's and Cleaner UI's in {}", device->compositionThreads
@@ -263,6 +261,18 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 		return pso.packed ? create(OpticalComposition8, pso.optical) : create(OpticalComposition, pso.optical);
 	}
 	return CreateVariant(pso, layout, code, pso.optical);
+}
+
+// "Show Cleaner UI detection"'s kernel, which writes the output too. It's only made once it's asked for. False if it can't be
+bool ReadyHudShow(PipelineState& pso)
+{
+	if (!pso.hudShow && !pso.hudShowFailed && !(pso.packed ? CreateVariant(pso, pso.opticalLayout, AnyFormat(HudShow), pso.hudShow)
+		: CreateVariant(pso, pso.opticalLayout, HudShow, pso.hudShow)))
+	{
+		pso.hudShowFailed = true;
+		Log::Warn("Show Cleaner UI detection: not available");
+	}
+	return pso.hudShow != VK_NULL_HANDLE;
 }
 
 void CommandList::Emit(const DispatchInfo& info, const uint32_t* words, uint32_t count,
@@ -395,7 +405,7 @@ bool CommandList::PrepareHud(HudImages& images)
 	if (!pso.hudMask || pso.hudFailed) // the last of its kernels to be created
 		return false;
 	const uint32_t width = optical.width, height = optical.height, tilesX = Groups(width, 16), tilesY = Groups(height, 16);
-	const auto keep = [&](Resource*& resource, Resource* created)
+	const auto release = [&](Resource*& resource, Resource* created = nullptr)
 	{
 		// Another output size: the GPU may still be using the one before
 		if (auto* old = std::exchange(resource, created))
@@ -403,6 +413,10 @@ bool CommandList::PrepareHud(HudImages& images)
 			std::scoped_lock lock(device->mutex);
 			device->held[device->poolSlot].push_back(old);
 		}
+	};
+	const auto keep = [&](Resource*& resource, Resource* created)
+	{
+		release(resource, created);
 		pso.hudFailed |= !created;
 	};
 	// A texel for every pixels x pixels of the output
@@ -432,7 +446,6 @@ bool CommandList::PrepareHud(HudImages& images)
 	// shaders/tuned/TunedHudLists.glsl: how each list starts, a uint per tile for each and for the pairs' stamps, two rows more, and what
 	// TunedHudBare.comp counts
 	const VkDeviceSize counted = HudLists * sizeof(HudListStart) + (VkDeviceSize(tilesX) * tilesY * (HudLists + 1) + tilesX * 2) * 4;
-	const VkDeviceSize bytes = counted + TunedMap::BareWatch::Bytes(tilesX, tilesY);
 	// The small ones may be of another size with as many tiles
 	if (!pso.hudCounts || pso.hudBareTiles[0]->desc.Width != tilesX || pso.hudBareTiles[0]->desc.Height != tilesY ||
 		pso.hudSmalls[0]->desc.Width != Groups(width, 4) || pso.hudSmalls[0]->desc.Height != Groups(height, 4))
@@ -443,7 +456,7 @@ bool CommandList::PrepareHud(HudImages& images)
 			create(image, 4, DXGI_FORMAT_R8_UNORM);
 		for (auto*& image : pso.hudSways)
 			create(image, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
-		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
+		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Bytes(tilesX, tilesY)));
 		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4, D3D12_HEAP_TYPE_READBACK));
 		pso.hudPair = pso.barePair = 0; // nothing in them yet
 		pso.bareWatch = {};
@@ -479,6 +492,15 @@ bool CommandList::PrepareHud(HudImages& images)
 		if (images.byBare)
 		{
 			images.lists = images.bareLists;
+			if (pso.hudLayers[0] && (pso.hudLayers[0]->desc.Width != width || pso.hudLayers[0]->desc.Height != height))
+			{
+				// The ones of another size, which are of no use any more. They are created again if it doesn't go by the game's image
+				for (auto* image : { &pso.hudMasks[0], &pso.hudMasks[1], &pso.hudWides[0], &pso.hudWides[1], &pso.hudWays[0], &pso.hudWays[1],
+					&pso.hudLayers[0], &pso.hudLayers[1], &pso.hudScenes, &pso.hudTileMap, &pso.hudMades[0], &pso.hudMades[1], &pso.hudMadeTiles[0],
+					&pso.hudMadeTiles[1], &pso.hudMadeSmalls[0], &pso.hudMadeSmalls[1], &pso.hudMadeLists })
+					release(*image);
+				pso.hudPair = 0;
+			}
 			static std::atomic_bool logged = false;
 			if (!logged.exchange(true))
 				Log::Info("Cleaner UI: active, in the composition, by the game's HUDless image");
@@ -502,7 +524,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		}
 		create(pso.hudScenes, 1, DXGI_FORMAT_R32_UINT);
 		create(pso.hudTileMap, 16, DXGI_FORMAT_R8_UNORM); // a group of the compositions
-		keep(pso.hudMadeLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
+		keep(pso.hudMadeLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Bytes(tilesX, tilesY, false)));
 		pso.hudPair = 0; // nothing in them yet
 		return ready();
 	}
@@ -859,14 +881,13 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		passes.lists = images.lists.buffer;
 		std::copy_n(pc, MapWords, passes.words);
 		// The pair's stamp, and whether there's a mask of a pair before. By the game's image, whether there are the tiles of the one right
-		// before: if it's only looked at, it doesn't matter
-		passes.words[31] = uint32_t(device->uiPair % 255) + 1;
-		if (images.byBare ? pipeline->barePair + 1 == device->uiPair : TunedMap::Remembered(pipeline->hudPair, device->uiPair))
-			passes.words[31] += 256;
+		// before, also if it's only looked at
+		const uint32_t stamp = uint32_t(device->uiPair % 255) + 1, stampBare = stamp + (pipeline->barePair + 1 == device->uiPair ? 256 : 0);
+		passes.words[31] = images.byBare ? stampBare : stamp + (TunedMap::Remembered(pipeline->hudPair, device->uiPair) ? 256 : 0);
 		// Which of its two counts of a pair TunedHudBare.comp writes and TunedHudTiles.comp reads: the image of its tiles' number
 		std::copy_n(passes.words, MapWords, passes.bareWords);
 		passes.bareWords[0] = 2 * (pipeline->barePair == device->uiPair ? pipeline->bareCurrent : pipeline->bareCurrent ^ 1);
-		passes.bareWords[1] = 0;
+		passes.bareWords[1] = 0, passes.bareWords[31] = stampBare;
 		// Whether that one lists the tiles whose interface moves, v11.7's passes had a list there; the other counts, once per pair; and
 		// whether the image is known to be of use, as the ones made here are
 		if (images.byBare)
@@ -894,8 +915,6 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			passes.watched = images.bareLists.buffer;
 			passes.counts = images.counts;
 			passes.counted = images.counted;
-			pipeline->bareCurrent ^= 1;
-			pipeline->barePair = device->uiPair;
 			if (images.byBare)
 			{
 				// What the game draws in both images
@@ -1050,6 +1069,11 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	const bool packed = optical.packed;
 	const auto plain = !sharp ? pipeline->quadList : optical.full ? pipeline->sharpFullList[optical.columns]
 		: optical.columns ? pipeline->sharpColumnsList : pipeline->sharpList;
+	if (passes.bare.set)
+	{
+		pipeline->bareCurrent ^= 1;
+		pipeline->barePair = device->uiPair;
+	}
 	FlushOptical(true, map, hud ? &passes : nullptr); // which forgets them
 	if (hud)
 	{
@@ -1064,7 +1088,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			tiles(pipeline->quadDrawn, DrawnTiles);
 			tiles(pipeline->quadMarks, MarkTiles);
 			tiles(pipeline->quadSway, MaskTiles);
-			if (Plugin::options.cleanUiOverlay && pipeline->hudShow)
+			if (Plugin::options.cleanUiOverlay && ReadyHudShow(*pipeline))
 			{
 				Barrier(device, cmd, {}, true); // over what they wrote
 				for (const auto list : { MaskTiles, LayerTiles, DrawnTiles, MarkTiles, ReadTiles })

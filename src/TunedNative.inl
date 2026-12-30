@@ -32,7 +32,10 @@ constexpr uint32_t NativeSets = 4; // of them in a heap: new images take the nex
 // And after all of those, the ones of Cleaner UI by the game's image without interface: that image is another one with each pair of real
 // frames, so each takes the next set, which no pair that the GPU still has to run is using
 constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 18, NativeBareSpreadAt = 26,
-	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareShowAt = 42, NativeBareDescriptors = 45, NativeBareSets = 8;
+	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareDescriptors = 42, NativeBareSets = 8;
+// The three of "Show Cleaner UI detection" are among the ones of the compositions
+constexpr uint32_t NativeBareShowAt = NativeBareCompositionAt + 2;
+static_assert(std::ranges::equal(NativeHudShowOwn, std::span(NativeQuadsSwayOwn).subspan(2, 3)));
 constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
@@ -95,6 +98,14 @@ struct Native
 	// Sharper motion's do add it, from the game's image without interface
 	bool Hudless() const { return uiMode == TunedMap::AddedInterface && !debug; }
 	bool Sharpens() const { return Quads() || Hudless(); }
+	// Whether Cleaner UI's images by the game's one are for an output of this size. The small ones may be of another with as many tiles
+	bool Fits(uint32_t width, uint32_t height) const
+	{
+		if (!smalls[0].texture || tilesX != TunedMap::Groups(width, 16) || tilesY != TunedMap::Groups(height, 16))
+			return false;
+		const auto desc = smalls[0].texture->GetDesc();
+		return desc.Width == TunedMap::Groups(width, 4) && desc.Height == TunedMap::Groups(height, 4);
+	}
 	// This pair's descriptors of the ones for the game's image, counted from the set in use as the others are
 	uint32_t BareAt(uint32_t at) const { return NativeDescriptors * (NativeSets - set) + NativeBareDescriptors * bareSet + at; }
 };
@@ -282,7 +293,7 @@ bool CreateNativeLists(Native& native, NativeImage& lists, uint32_t tilesX, uint
 	}
 	if (lists.texture)
 		port.retired.push_back(std::move(lists.texture));
-	lists = { CreateBuffer(NativeCountsAt(tilesX, tilesY) + TunedMap::BareWatch::Bytes(tilesX, tilesY)) };
+	lists = { CreateBuffer(NativeCountsAt(tilesX, tilesY) + TunedMap::BareWatch::Bytes(tilesX, tilesY, &lists == &native.lists)) };
 	if (&lists == &native.lists)
 	{
 		// The counters in a resized list start at zero. Don't read the previous grid
@@ -361,14 +372,8 @@ bool PrepareNativeImages(Native& native, uint32_t cellsX, uint32_t cellsY, uint3
 		made.push_back(&image);
 		return CreateNativeImage(image, TunedMap::Groups(width, pixels), TunedMap::Groups(height, pixels), format);
 	};
-	// The small ones may be of another size with as many tiles
-	const auto resized = [&]
-	{
-		const auto desc = native.smalls[0].texture->GetDesc();
-		return desc.Width != TunedMap::Groups(width, 4) || desc.Height != TunedMap::Groups(height, 4);
-	};
 	if (const uint32_t tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
-		hud && (native.tilesX != tilesX || native.tilesY != tilesY || resized()))
+		hud && !native.Fits(width, height))
 	{
 		native.hudFailed = !CreateNativeLists(native, native.lists, tilesX, tilesY);
 		for (uint32_t i = 0; i < 2; i++)
@@ -499,7 +504,6 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
 	WriteNativeViews(native, native.BareAt(NativeBareTilesAt), NativeHudTilesBare, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 13, &sways[0] },
 		{ 15, &tiles[i] }, { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &newer }, { 3, &older } });
-	WriteNativeViews(native, native.BareAt(NativeBareShowAt), NativeHudShow, { { 32, lists }, { 3, &older }, { 4, &newer } });
 }
 
 // What TunedHudBare.comp has just counted, to where the CPU reads it. read: the lists are left to be read, and not written
@@ -740,7 +744,7 @@ bool RecordNativeStem(Recording& r)
 		auto& watch = native->bareWatch;
 		// PrepareNativeImages replaces the watch and its counters on a resize. Let it
 		// allocate the new grid even if the previous resolution was rejected.
-		if (native->bareCounted && native->tilesX == TunedMap::Groups(w[38], 16) && native->tilesY == TunedMap::Groups(w[39], 16))
+		if (native->bareCounted && native->Fits(w[38], w[39]))
 		{
 			if (native->barePair != r.uiPair && watch.Pair(native->bareCounted, native->tilesX * native->tilesY,
 				Plugin::hudlessColors == Plugin::HudlessColors::Matched, only, r.uiPair))
@@ -772,6 +776,7 @@ bool RecordNativeStem(Recording& r)
 	const bool finds = (bare || look) && native->barePair != r.uiPair, pair = hud && !bare && native->hudPair != r.uiPair;
 	const bool raws = pair && !(native->hudPair && native->hudPair + 1 == r.uiPair); // the older frame isn't one made with the pair right before
 	uint32_t pass[TunedMap::CompositionWords]{}, bareTurn = 0; // the number that the look at the game's image has in place of pass's first
+	bool follows = false; // and whether there was one with the pair right before, which isn't whether there's a mask of it
 	if (hud)
 	{
 		TunedMap::CompositionNumbers(w, pass);
@@ -785,7 +790,8 @@ bool RecordNativeStem(Recording& r)
 			Plugin::CleanUiPair(native->hudRemembered);
 			native->hudCurrent ^= 1, native->hudPair = r.uiPair;
 		}
-		if (bare && native->barePair + 1 == r.uiPair) // there are the tiles of the pair right before
+		follows = native->barePair + 1 == r.uiPair; // there are the tiles of the pair right before
+		if (bare && follows)
 			pass[31] += 256;
 		if (finds)
 		{
@@ -818,7 +824,7 @@ bool RecordNativeStem(Recording& r)
 	{
 		uint32_t words[TunedMap::CompositionWords];
 		std::ranges::copy(pass, words);
-		words[0] = bareTurn, words[1] = bare ? pass[1] : 0;
+		words[0] = bareTurn, words[1] = bare ? pass[1] : 0, words[31] = uint32_t(r.uiPair % 255) + (follows ? 257 : 1);
 		RecordNative(r.list, n, NativeHudBare, words, sources, n.BareAt(NativeBareFindAt), tilesX, tilesY, "own UI by HUDless");
 	}
 	if (pair)

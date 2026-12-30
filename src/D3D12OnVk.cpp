@@ -1233,7 +1233,9 @@ namespace
 		VkPipeline quadReads = VK_NULL_HANDLE, quadReadsMade = VK_NULL_HANDLE;
 		// And for what the game draws in those images too, over the scene: the pass that finds it, and the compositions of the tiles with it, next to
 		// interface or without any
-		VkPipeline hudDrawn = VK_NULL_HANDLE, hudShow = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE, quadMarks = VK_NULL_HANDLE;
+		VkPipeline hudDrawn = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE, quadMarks = VK_NULL_HANDLE;
+		VkPipeline hudShow = VK_NULL_HANDLE; // and "Show Cleaner UI detection"'s (ReadyHudShow)
+		bool hudShowFailed = false;
 		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the

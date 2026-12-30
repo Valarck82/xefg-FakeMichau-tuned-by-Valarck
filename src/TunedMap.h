@@ -52,9 +52,11 @@ namespace TunedMap
 		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, one for each
 		// square of 4 x 4 tiles, another one for each tile, six, two for each tile, 65 for each, 16 for each and five
 		// (shaders/tuned/TunedHudLists.glsl)
-		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY)
+		// drawn: with what TunedHudDrawn.comp keeps, the last five of those. Without the game's image it doesn't run, and nothing goes past
+		// the counts that it starts with
+		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY, bool drawn = true)
 		{
-			return (Counts + 2 + uint64_t(tilesX) * tilesY * 93 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4) + 11) * 4;
+			return (Counts + 2 + uint64_t(tilesX) * tilesY * (drawn ? 93 : 10) + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4) + (drawn ? 11 : 6)) * 4;
 		}
 
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
