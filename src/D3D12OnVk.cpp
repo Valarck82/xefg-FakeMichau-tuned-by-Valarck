@@ -5,6 +5,7 @@
 #include "Log.h"
 #include "NetworkPort.h"
 #include "Plugin.h"
+#include "RealVendor.h"
 #include "WaveMatrix.h"
 
 #include "shaders/PortCudaCopy.h"
@@ -3614,7 +3615,7 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 	VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
 	vk.vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
 
-	const bool amd = properties.properties.vendorID == 0x1002;
+	const bool amd = RealVendor::VulkanVendor(driver.driverID, properties.properties.vendorID) == RealVendor::Amd;
 	const bool gfx11 = amd && properties13.integerDotProduct4x8BitPackedMixedSignednessAccelerated;
 	const bool radv = driver.driverID == VK_DRIVER_ID_MESA_RADV, windows = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
 	const bool radvRdna2 = amd && !gfx11 && radv && HasExtension(vk, physicalDevice, VK_KHR_RAY_QUERY_EXTENSION_NAME);
@@ -3668,6 +3669,12 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id };
 	vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &properties);
 	device->properties = properties.properties;
+	// What the GPU is, not what it's made to look like: Auto took an RX 7900 GRE for an NVIDIA GPU with D4R, whose Vulkan layer has
+	// VK_NVX_binary_import too, and ended on XeFG's shaders. Its deviceID stays the made up one, which is none of AMD's
+	device->properties.vendorID = RealVendor::VulkanVendor(driver.driverID, properties.properties.vendorID);
+	if (device->properties.vendorID != properties.properties.vendorID)
+		Log::Info("D3D12OnVk: the GPU says it's PCI {:04X}:{:04X}, but its driver is of vendor {:04X}", properties.properties.vendorID,
+			properties.properties.deviceID, device->properties.vendorID);
 	device->storageBuffers = device->properties.limits.minStorageBufferOffsetAlignment <= 4;
 	// In Vulkan games TunedSharpQuads.comp leaves columns of black pixels where something moves (Indiana Jones on an RX 6600 with AMD's
 	// Windows driver; reported in DOOM: The Dark Ages too). FakeMichau's own pass is reported clean there. RADV's code for it is right

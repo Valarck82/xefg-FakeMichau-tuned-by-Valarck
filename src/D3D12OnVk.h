@@ -53,7 +53,7 @@ namespace D3D12OnVk
 	// what the GPU can do
 	bool HalfFloats(ID3D12Device* device);
 
-	// The PCI vendor of the device's GPU, as Vulkan reports it
+	// The PCI vendor of the device's GPU, by its driver (RealVendor::VulkanVendor)
 	uint32_t VendorId(ID3D12Device* device);
 	// The same vendor << 16 | the PCI device
 	uint32_t PciIds(ID3D12Device* device);

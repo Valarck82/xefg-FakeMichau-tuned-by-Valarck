@@ -28,6 +28,11 @@ namespace RealVendor
 	// spoofers change
 	uint32_t KernelPciIds(LUID luid);
 
+	// The vendor of a Vulkan device by its driver (a VkDriverId), which goes by what the GPU is: the vendorID can be another's. Mesa can be
+	// told to report one (force_vk_vendor), and Proton's WINE_HIDE_AMD_GPU, which D4R sets too, makes an AMD GPU's 10DE:2487.
+	// reported, that vendorID, for any other driver
+	uint32_t VulkanVendor(uint32_t driver, uint32_t reported);
+
 	// Around everything that creates or inits an XeFG context, on the creating thread. Installs the adapter hooks on
 	// first use
 	class Scope
