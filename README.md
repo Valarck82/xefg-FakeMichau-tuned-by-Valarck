@@ -118,6 +118,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   It needs DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
   It is on by default. If you had turned it off in the menu, it stays off.
   While it's on, the plugin compares it with the regular shaders and turns it off if they differ.
+  That can cause some stutter for the first seconds after it turns on, about 30, also at the start of a session.
   It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
   the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.

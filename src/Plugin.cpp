@@ -625,7 +625,7 @@ namespace
 				api->SetBool(self, "AdvancedACO", aco);
 			}
 			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
-				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. That is checked in the first seconds of play and now and then after that, and the regular ones take over if it isn't so.");
+				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. The regular ones take over if they don't. There may be some stutter for the first seconds after it turns on, about 30, also when the game starts: it is comparing both.");
 			api->Disabled(false);
 			if (o.acoDxWrong)
 			{
