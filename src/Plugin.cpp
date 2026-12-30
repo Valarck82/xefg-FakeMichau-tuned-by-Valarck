@@ -625,7 +625,7 @@ namespace
 				api->SetBool(self, "AdvancedACO", aco);
 			}
 			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
-				"Can improve performance, but some games showed broken or doubled images with it, so it's off by default. Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones.");
+				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. That is checked in the first seconds of play and now and then after that, and the regular ones take over if it isn't so.");
 			api->Disabled(false);
 			if (o.acoDxWrong)
 			{
@@ -1061,7 +1061,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.driverOptimizes = api->GetBool(self, "DriverOptimizes", Plugin::options.driverOptimizes);
 	// Always on, as in FakeMichau's build: the menu has no switch for them, so QualityTweaks, PerformanceTweaks and Tweaks, which older
 	// builds saved, aren't read, or whoever had them off couldn't turn them on again. DLSSG_TO_XEFG_TWEAKS=0 turns them off to compare
-	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", false);
+	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);
 	Plugin::options.sharpBlend = Plugin::options.sharpBlend && api->GetBool(self, "AdvancedSharperMotion", true);
 	Plugin::options.cleanUi = Plugin::options.cleanUi && api->GetBool(self, "AdvancedCleanerUI", true);
 	return api->RegisterTab(self, "dlssg-to-xefg (Valarck)", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);

@@ -116,7 +116,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   - `LinAlg (SM 6.10)`: INT8 matrices on DX12 with the 1.621 Agility SDK, Auto's pick where none of the above run.
 - **ACO** is available on supported RDNA 2 GPUs with native Windows DX12. The name appears beside the active variant when the dedicated kernels run.
   It needs DP4a. **Advanced → ACO** toggles the dedicated kernels during play and saves your choice.
-  It's optional while it gets more testing, so it is off by default.
+  It is on by default. If you had turned it off in the menu, it stays off.
   While it's on, the plugin compares it with the regular shaders and turns it off if they differ.
   It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
   the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.

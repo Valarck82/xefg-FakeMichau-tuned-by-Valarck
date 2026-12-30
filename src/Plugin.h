@@ -120,9 +120,9 @@ namespace Plugin
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
 		// (TunedProducts.h), at any size. Always on
 		std::atomic_bool fastNetworks = true;
-		// Dedicated RDNA 2 kernels. Off unless chosen: damaged images were reported
-		// with it, and the cause isn't known
-		std::atomic_bool acoEnabled = false;
+		// Dedicated RDNA 2 kernels, on unless turned off in the menu. The damaged images that were reported with them up to v22.1 haven't
+		// been seen since every object has hashes of its own (aco/Flow.h), and NetworkPort compares what they write
+		std::atomic_bool acoEnabled = true;
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
