@@ -226,7 +226,7 @@ namespace
 		}
 
 		const auto state = XeFG::State();
-		auto logTooltip = [] { api->ItemTooltip(ThisModulePath().replace_extension(L".log").string().c_str()); };
+		auto logTooltip = [] { api->ItemTooltip(PathText(ThisModulePath().replace_extension(L".log")).c_str()); };
 
 		api->Section("Status");
 		api->TextDisabled(VLCK_NAME " \xC2\xB7 " VLCK_DATE " \xC2\xB7 " VLCK_COMMIT);
@@ -291,7 +291,7 @@ namespace
 		}
 
 		api->Text(line.c_str());
-		api->ItemTooltip(std::format("{}\n{}", library.path.string(),
+		api->ItemTooltip(std::format("{}\n{}", PathText(library.path),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
 
 		if (const auto time = Timing::Get(); active && !current.failed)

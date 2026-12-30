@@ -29,7 +29,7 @@ namespace
 
 	bool TryModule(HMODULE module)
 	{
-		Log::Info("Trying {}", ModulePath(module).string());
+		Log::Info("Trying {}", PathText(ModulePath(module)));
 
 		if (XeFG::Resolve(module))
 			return true;
@@ -45,7 +45,7 @@ namespace
 
 		if (!module)
 		{
-			Log::Warn("Can't load {}", path.string());
+			Log::Warn("Can't load {}", PathText(path));
 			return false;
 		}
 

@@ -8,7 +8,16 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
+
+// A path for the log and the tab. string() throws for a letter that the system's code page doesn't have, which ended the game. From
+// FakeMichau's build 35
+inline std::string PathText(const std::filesystem::path& path)
+{
+	const auto text = path.u8string();
+	return { text.begin(), text.end() };
+}
 
 // Keeps objects a recorded command list may still use alive for a while, Collect is called once per evaluation.
 // ponytail: counts evaluations instead of waiting on a fence, enough for the usual 2-3 frames in flight at 6x. An object

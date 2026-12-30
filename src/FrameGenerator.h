@@ -67,6 +67,9 @@ private:
 		ComPtr<ID3D12Resource> hudless;
 		ComPtr<ID3D12Resource> depth;
 		ComPtr<ID3D12Resource> mvecs;
+		// The game's, distorted like its image, on their way to the two above (DistortInputs)
+		ComPtr<ID3D12Resource> distortedDepth;
+		ComPtr<ID3D12Resource> distortedMvecs;
 		// The HUDless color for Cleaner UI, while XeFG interpolates the UI and so doesn't get it. The texture stays when a real frame has none
 		ComPtr<ID3D12Resource> bare;
 		bool bareValid = false;
@@ -180,6 +183,8 @@ private:
 	Reduce HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data) const;
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs, bool depthInverted,
 		Frame& frame, Reduce reduce);
+	bool DistortInputs(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* field, const NGXParameter& params,
+		ID3D12Resource* depth, ID3D12Resource* mvecs, Frame& frame);
 	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
 		uint32_t frameIndex, uint32_t frameCount, float time, bool& direct);
 	bool CompatibleOutput(const D3D12_RESOURCE_DESC& desc) const;
@@ -191,6 +196,8 @@ private:
 	Bar bar;
 	// Depth and motion vectors to half the output's size (shaders/HalfInputs.hlsl), once per real frame
 	Pass halfPass{ 16 };
+	// Depth and motion vectors distorted like the image (shaders/Distort.hlsl), once per real frame. 1: UINT
+	Pass distortPasses[2]{ { 16 }, { 16 } };
 	// 16-bit HDR to HDR10 and back (shaders/HdrConvert.hlsl), up to 7 times per real frame
 	Pass hdrPass{ 128 };
 	Pass copyPass{ 16 };
