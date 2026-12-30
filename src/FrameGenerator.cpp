@@ -792,20 +792,27 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	const std::span<const uint32_t> constants = scaled ? std::span<const uint32_t>(scaledConstants) : halfConstants;
 	ID3D12DescriptorHeap* heaps[] = { halfPass.heap.Get() };
 
-	Barrier(cmdList, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	Barrier(cmdList, mvecs, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	Barrier(cmdList, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Barrier(cmdList, frame.mvecs.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	// All four at once: on D3D12OnVk each call with an image of the game's is a barrier of its own
+	D3D12_RESOURCE_BARRIER barriers[4]{};
+	const auto transition = [&](uint32_t i, ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+		{
+			barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barriers[i].Transition = { resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
+		};
+	transition(0, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	transition(1, mvecs, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	transition(2, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	transition(3, frame.mvecs.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	cmdList->ResourceBarrier(4, barriers);
 	cmdList->SetDescriptorHeaps(1, heaps);
 	cmdList->SetComputeRootSignature(halfPass.rootSignature.Get());
 	cmdList->SetPipelineState(halfPass.pipeline.Get());
 	cmdList->SetComputeRoot32BitConstants(0, (UINT)constants.size(), constants.data(), 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	cmdList->Dispatch((half.x + 7) / 8, (half.y + 7) / 8, 1);
-	Barrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
-	Barrier(cmdList, mvecs, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
-	Barrier(cmdList, frame.depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
-	Barrier(cmdList, frame.mvecs.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
+	for (auto& barrier : barriers)
+		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+	cmdList->ResourceBarrier(4, barriers);
 
 	// The vectors are still in pixels of their source
 	data.motionVectorScale[0] *= (float)half.x / (float)vectorSize.x;
@@ -1756,10 +1763,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
 	// 16-bit HDR is HDR10 for XeFG (Hdr16). Not for other formats, which the dll's kernels don't write. Only what asks for them first makes a new context: turning them off and on again is a matter of not using them
-	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()) &&
+	const auto ownPasses = [&] { return !D3D12OnVk::IsDevice(device.Get()) &&
 		(wanted.format == DXGI_FORMAT_R8G8B8A8_UNORM || wanted.format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 			wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM || wanted.format == DXGI_FORMAT_R16G16B16A16_FLOAT) &&
-		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp));
+		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp)); };
+	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && ownPasses();
 	DriverOptimizes(device.Get(), wanted.ownPasses && Plugin::offers.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp);
 	static bool ownLogged = false;
 	if (const bool optical = Plugin::options.opticalCompose, fast = Plugin::options.fastWarp; !ownLogged && (optical || fast) &&
@@ -1792,6 +1800,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			settings.model = settings.model == XeFGModels::CmMultiFrame && !Plugin::ModelFailed(XeFGModels::Cm) ? XeFGModels::Cm
 				: XeFGModels::Hlsl;
 			settings.waveMatrix = PickWaveMatrix(device.Get(), settings.model);
+			settings.ownPasses = settings.model == XeFGModels::Hlsl && ownPasses(); // or the next real frame would make a new context for them
 			createFailed = !CreateContext();
 		}
 
@@ -2105,8 +2114,14 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (uploads && Plugin::options.xmxTimeTest && XeFG::SupportsTime())
 		time = uploads->Sets() % 2 ? 0.45f : 0.55f;
 
+	// Where the pair's first frame goes straight into the game's output, there's no use for a texture of ours for it
+	if (frameIndex == 1)
+		direct = DirectOutputUsable(output, frameCount);
 	for (uint32_t i = 0; i < frameCount; i++)
 	{
+		if (!i && (direct || (frameIndex > 1 && context->outputPtrs[0])))
+			continue;
+
 		if (!context->outputs[i])
 			context->outputs[i] = CreateTexture(device.Get(), outputDesc, OutputState, L"dlssg-to-xefg output");
 
@@ -2158,8 +2173,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			context->outputPtrs[i] = context->outputs[i].Get();
 	if (frameIndex == 1)
 	{
-		direct = DirectOutputUsable(output, frameCount);
-		context->firstOutput = direct && context->mfgCopies ? output : nullptr;
+		// A wrapped one would be gone with its evaluation, and the pair's others still give it to XeFG
+		context->firstOutput = direct && frameCount > 1 ? output : nullptr;
 		if (direct)
 			context->outputPtrs[0] = output;
 	}

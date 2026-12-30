@@ -388,6 +388,8 @@ namespace
 		// which the next one makes available, see Barrier
 		std::atomic<VkAccessFlags> unflushed = 0;
 		TunedWaits waits; // only on the recording thread, as opticalOwner
+		// The command buffer whose last command is the FullBarrier after a launch (LaunchCudaKernel), null once anything else is recorded
+		VkCommandBuffer launched = VK_NULL_HANDLE;
 
 		// The grid the motion vectors are splatted to (D3D12OnVk::MotionGrid), 0 outside XeFG's evaluations. Only on the recording
 		// thread too
@@ -1768,6 +1770,7 @@ namespace
 		constexpr VkAccessFlags Accesses = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
 			VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
 		const VkAccessFlags written = device->unflushed.exchange(0);
+		device->launched = VK_NULL_HANDLE;
 
 		for (auto& image : images)
 		{
@@ -2029,6 +2032,7 @@ namespace
 		{
 			if (auto* owner = device->opticalOwner; owner && (owner != this || !batchable))
 				owner->FlushOptical();
+			device->launched = VK_NULL_HANDLE;
 			std::vector<VkImageMemoryBarrier> barriers;
 			bool filled = false;
 			{
@@ -2130,6 +2134,7 @@ namespace
 
 		static void STDMETHODCALLTYPE ResourceBarrier(CommandList* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
 		{
+			const VkCommandBuffer launched = self->device->launched;
 			auto cmd = self->Record(true, true);
 			std::vector<VkImageMemoryBarrier> images;
 
@@ -2173,7 +2178,10 @@ namespace
 			// Nothing recorded since the last barrier, which already waits for everything before it: XeFG's UAV barriers
 			// after the dispatches the network port leaves out or replaces come one after another
 			if (images.empty() && !self->device->unflushed)
+			{
+				self->device->launched = launched;
 				return;
+			}
 			if (images.empty() && self->device->waits.Defer())
 				return;
 
@@ -2347,8 +2355,10 @@ namespace
 			buffers.reserve(total);
 			views.reserve(total);
 
-			VkDescriptorSet set = self->device->AllocateSet(pso->setLayout);
-			if (!set)
+			// OpticalDispatch gives the last composition a set of its own: this one only if it doesn't take it
+			const bool later = pso->finalComposition && !self->steps.empty();
+			VkDescriptorSet set = later ? VK_NULL_HANDLE : self->device->AllocateSet(pso->setLayout);
+			if (!set && !later)
 				return;
 			info.set = set;
 
@@ -2457,7 +2467,8 @@ namespace
 				writes.push_back(write);
 			}
 
-			vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+			if (!later)
+				vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
 			if (fast && pso->fastOwn)
 			{
 				info = self->OwnWarp(pso->fast, info, writes);
@@ -2471,6 +2482,15 @@ namespace
 			if ((!self->steps.empty() || (pso->warp && pso->HasOptical() && Plugin::options.opticalCompose)) &&
 				self->OpticalDispatch(info, writes, redirected))
 				return;
+			if (later)
+			{
+				info.set = self->device->AllocateSet(pso->setLayout);
+				if (!info.set)
+					return;
+				for (auto& write : writes)
+					write.dstSet = info.set;
+				vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+			}
 			// Why neither Optical warp nor what goes by it runs, for the log
 			static std::atomic_bool otherLogged = false, unusedLogged = false;
 			if (pso->otherWarp && self->device->uiPair && !otherLogged.exchange(true))
@@ -3816,10 +3836,13 @@ void D3D12OnVk::LaunchCudaKernel(ID3D12GraphicsCommandList* list, void* kernel, 
 		return;
 
 	// The UAV barriers the caller has around a launch find nothing left to do
+	const VkCommandBuffer launched = self->device->launched;
 	auto cmd = self->Record();
-	FullBarrier(self->device, cmd);
+	if (launched != cmd) // else the one after the launch before, or a later one of Record's, is all that this one needs
+		FullBarrier(self->device, cmd);
 	Launch(self->device, cmd, k, gridX, gridY, arguments);
 	FullBarrier(self->device, cmd);
+	self->device->launched = cmd;
 }
 
 bool D3D12OnVk::IsResource(ID3D12Resource* resource) { return *reinterpret_cast<void***>(resource) == Resource::VTable(); }

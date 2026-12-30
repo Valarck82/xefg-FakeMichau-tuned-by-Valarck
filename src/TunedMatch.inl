@@ -42,7 +42,8 @@ struct FrameGenerator::HudlessColors
 		if (matching && frame - since >= Long)
 			failures = unseen = tries = 0;
 		learning = matching = grown = hasOther = false;
-		job.reset(), frames.clear(), KeepForGpu(otherWords), worse = right = 0;
+		job.reset(), frames.clear(), due = 0; // nor what is on its way to the CPU, which is from before too
+		KeepForGpu(otherWords), worse = right = 0;
 		Plugin::hudlessTrust = 0;
 		if (again)
 		{
