@@ -156,7 +156,7 @@ int main()
             right{ 1 << 16, 0, 0, 1 << 12, 0, 1 << 12 };
         std::vector<std::vector<bool>> seen(6, std::vector<bool>(s.Lines()));
         unsigned pieces = 0, early = 0;
-        for (unsigned recording = 0; recording < 400000; ++recording)
+        for (unsigned recording = 0; recording < 3200000; ++recording)
         {
             if (!watched.Watch())
                 continue;
@@ -166,13 +166,13 @@ int main()
             for (unsigned l = 0; l < window.lines; ++l)
                 seen[layer][window.line + l] = true;
             assert(watched.ReadWatched(right, true) == Check::Answer::Fine);
-            early += recording < 4096;
+            early += recording < Check::Trusted * Check::Often;
             ++pieces;
         }
         for (const auto& lines : seen)
             for (const bool line : lines)
                 assert(line);
-        assert(early == 256 && pieces > 6000 && pieces < 6800);
+        assert(early == Check::Trusted && pieces > 12000 && pieces < 13000);
 
         // A wrong one: the same layer and piece in the very next recording. The second one ever ends it
         while (!watched.Watch()) {}
@@ -185,6 +185,25 @@ int main()
         assert(!watched.Watch());
         assert(watched.ReadWatched(close, false) == Check::Answer::Fine); // the U-Net's rounding
         assert(watched.ReadWatched(close, true) == Check::Answer::Wrong);
+    }
+    {
+        // Another network's piece is on its way: it counts on, and is due as soon as it's free. Another size is watched often again
+        Check busy;
+        busy.Configure(5, 1);
+        busy.Skip();
+        const Check::Found right{ 1 << 16, 0, 0, 1 << 12, 0, 1 << 12 };
+        for (unsigned i = 0; i < 2 * Check::Often; ++i)
+            assert(!busy.Watch(false));
+        assert(busy.Watch() && !busy.Watch());
+        const auto wait = [&] { unsigned n = 1; while (!busy.Watch()) ++n; return n; };
+        wait();
+        assert(wait() == Check::Often);
+        for (unsigned i = 0; i < Check::Trusted; ++i)
+            assert(!busy.Suspect() && busy.ReadWatched(right, true) == Check::Answer::Fine);
+        assert(wait() == Check::Rarely);
+        busy.Configure(6, 1);
+        busy.Skip();
+        assert(wait() == Check::Often);
     }
     {
         // A wrong piece of a layer that ACO then stops running, as when the U-Net's timing leaves it the layers 3 to 8 alone: the
