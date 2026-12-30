@@ -3,6 +3,15 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 37+vlck v24.1 (build 125)
+
+- **Vulkan games on Windows with an RDNA 2 card**: frame generation could take about twice the GPU time since v23, when Auto started picking
+  DP4a there. It now runs kernels made for AMD's Windows driver. On an RX 6600 they took 22% less time than XeFG's own shaders. By
+  FakeMichau, from his Build 37, and measured by him.
+- **RDNA 3 and RDNA 4 in Vulkan games on Windows**: Auto no longer picks DP4a where the matrices can't run, as nobody has timed it there. It
+  can still be picked by hand.
+- The rest is the same as in v24.
+
 ## Build 36+vlck v24 (build 124)
 
 - **Scopes and binoculars**: Cleaner UI now keeps the marks and thin lines of a reticle whole and single in the generated frames while the
