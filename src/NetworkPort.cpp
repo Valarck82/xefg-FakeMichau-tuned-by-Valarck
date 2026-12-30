@@ -26,6 +26,7 @@
 #include "shaders/tuned/AcoUNet.h"
 #include "shaders/tuned/AcoUp.h"
 #include "shaders/PortDotDxil.h"
+#include "shaders/PortDotLlpc.h"
 #include "shaders/PortRefine.h"
 #include "shaders/PortRefineDot.h"
 #include "shaders/PortRefineLinAlg.h"
@@ -972,6 +973,7 @@ namespace
 		bool acoDeepReady[3]{};
 		bool fastFailed = false;                  // one of TunedNetworks.h's couldn't be created, the usual ones run
 		bool dxilDots = false;                    // the dot product kernels are DXIL (PortDotDxil.h), not SPIR-V
+		bool llpcDots = false;                    // they are PortDotLlpc.h's, see D3D12OnVk::Llpc
 		bool wave32 = false;                      // This fork's own DXIL passes in waves of 32 where they have them (TunedNative.inl)
 		CudaTest cudaTest = CudaTest::NotRun;
 		ComPtr<ID3D12Resource> cudaTestData, cudaTestOut, cudaTestReadback;
@@ -1153,6 +1155,7 @@ namespace
 		find(PortCoopKernels);
 		find(PortCoopRdna3Kernels);
 		find(PortDotKernels);
+		find(PortDotLlpcKernels);
 		find(TunedUNetScaleKernels);
 		find(TunedUNetWmmaKernels);
 		find(TunedUNetFastKernels);
@@ -1472,10 +1475,11 @@ namespace
 	}
 
 	// Whether the kernels of TunedNetworks.h run, which write the same bytes at any size: SPIR-V, in subgroups of 32, and on D3D12 as
-	// DXIL, only on RDNA2: their groups are the ones that won there. The matrix paths have their own kernels, which need none of this
+	// DXIL, only on RDNA2: their groups are the ones that won there. The matrix paths have their own kernels, which need none of this.
+	// Not with AMD's own Vulkan driver, which has FakeMichau's for its compiler (PortDotLlpc.h)
 	bool FastNetworks()
 	{
-		return Plugin::options.fastNetworks && !port.dotTable && !port.fastFailed && (!port.dxilDots || port.wave32);
+		return Plugin::options.fastNetworks && !port.dotTable && !port.llpcDots && !port.fastFailed && (!port.dxilDots || port.wave32);
 	}
 
 	// And the U-Net's among them, or those with fewer products. As SPIR-V some of both take 16-bit integers, the flow nets' don't
@@ -1529,6 +1533,8 @@ namespace
 			return FlowConvs()[1];
 		if (port.fastRefine && kind == ConvKind::In64)
 			return FlowConvs()[2];
+		if (port.llpcDots)
+			return PortDotLlpcConvs[int(kind)][sizeClass];
 		return (port.dxilDots ? PortDotDxilConvs : PortDotConvs)[port.dotTable][int(kind)][sizeClass];
 	}
 
@@ -1813,6 +1819,7 @@ namespace
 		port.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		// The dot product kernels: SPIR-V on D3D12OnVk, DXIL on the others, of the device's subgroup or wave size
 		port.dxilDots = !D3D12OnVk::IsDevice(device);
+		port.llpcDots = D3D12OnVk::Llpc(device);
 		port.shortIntegers = D3D12OnVk::ShortIntegers(device);
 		port.dotTable = (port.dxilDots ? WaveMatrix::DotWaveSize() : D3D12OnVk::DotSubgroupSize(device)) == 64;
 		// Only RDNA2, the one it's measured on: waves of 32 may not be the best for other GPUs.
@@ -3871,7 +3878,8 @@ namespace
 				return scaled && i == 0 ? first : scaled && i == UNetLayers - 1 ? variantSizes[UNetSizeClass(XW, XH)][9] :
 					variantSizes[sizeClass][i];
 			};
-		const auto& dots = (port.dxilDots ? PortUNetDotDxilLayers : PortUNetDotLayers)[port.dotTable][sizeClass];
+		const auto& dots = port.llpcDots ? PortUNetDotLlpcLayers
+			: (port.dxilDots ? PortUNetDotDxilLayers : PortUNetDotLayers)[port.dotTable][sizeClass];
 		const auto& scaledLayers = (port.dxilDots ? TunedUNetScaleDxilLayers : TunedUNetScaleLayers)[port.dotTable][sizeClass];
 		// The exact same reduced input serves the first conv and the last skip. Pair producer
 		// and consumer only for the measured fused variant. All other variants keep both tensors.
@@ -3909,7 +3917,7 @@ namespace
 		// changes, not W, H, the weights or the skip. Keep the user's scaled variants intact.
 		const bool optical = vulkan && D3D12OnVk::OpticalUNet(r.list);
 		const auto& last = PortUNetDotLayers[0][0][UNetLayers - 1];
-		const bool fuseLast = !fewer && optical && dot && !port.dotTable && XW == 1280 && XH == 720 && !scaled && last.fused &&
+		const bool fuseLast = !fewer && optical && dot && !port.dotTable && !port.llpcDots && XW == 1280 && XH == 720 && !scaled && last.fused &&
 			Ready(device.Get(), { { last.blob, last.size } });
 		// The layers with a faster kernel that writes the same bytes, once they're all compiled
 		// The product kernels already supply all four tuned layers (0, 7, 9, 11).

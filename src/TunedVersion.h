@@ -2,9 +2,9 @@
 // README says which one the code starts from), this fork's version, which goes up by one with each release, and its own number of the build
 #pragma once
 
-#define VLCK_BASE "Build 36"
-#define VLCK_VERSION "vlck v24"
-#define VLCK_BUILD 124
+#define VLCK_BASE "Build 37"
+#define VLCK_VERSION "vlck v24.1"
+#define VLCK_BUILD 126
 // Of the ones given to be tried before a version is out, in the menu, the log and the zip's name. Empty in the one that is published
 #define VLCK_BETA ""
 

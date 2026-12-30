@@ -69,7 +69,7 @@ namespace D3D12OnVk
 	// what the port runs unless told otherwise, on RDNA2 (GFX10.3), where they were made for; other GPUs only
 	// run them when picked. DLSSG_TO_XEFG_DOT=1 prefers them wherever they run, over cooperative matrices and CUDA kernels too, =0 says
 	// they don't
-	// Fallback on GFX11+ comes after matrix kernels in Auto. Both on RADV and on AMD's Windows driver, where nobody has timed them.
+	// Fallback on GFX11+ comes after matrix kernels in Auto, only on RADV: with AMD's Windows driver nobody has timed them there
 	enum class DotProducts { None, Usable, Preferred, Fallback };
 	DotProducts IntegerDotProducts(ID3D12Device* device);
 
@@ -77,6 +77,9 @@ namespace D3D12OnVk
 	// faster there), 32 on the others, among them the older AMD ones that run wave64 in two passes.
 	// DLSSG_TO_XEFG_DOT_WAVE=32 or 64 picks one, as far as the GPU has it
 	uint32_t DotSubgroupSize(ID3D12Device* device);
+	// AMD's own Vulkan driver, on Windows or AMDVLK: its compiler (LLPC) needs dot product kernels of their own
+	// (shaders/PortDotLlpc.h), all for subgroups of 32 whatever DLSSG_TO_XEFG_DOT_WAVE says. By FakeMichau (his build 37, 5ce0216)
+	bool Llpc(ID3D12Device* device);
 	// Vulkan DP4a on RADV RDNA 2 only, independent of a forced preference for dot products.
 	bool Rdna2Aco(ID3D12Device* device);
 

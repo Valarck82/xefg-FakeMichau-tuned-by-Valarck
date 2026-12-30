@@ -1,7 +1,7 @@
 # dlssg-to-xefg by FakeMichau (tuned by valarck)
 
 A fork of FakeMichau's [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg), from its
-build 26 with selected changes from builds 27 through 34, with more speed-ups and a cleaner UI in the generated frames. The original
+build 26 with selected changes from builds 27 through 37, with more speed-ups and a cleaner UI in the generated frames. The original
 does the hard part: all credit for it goes to its author. Please don't report problems with this version there.
 
 ## [⬇ Download the latest build](../../releases/latest)
@@ -107,7 +107,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Variant** (Auto): which kernels run model `18`, the image is the same with all of them. It isn't saved: every start of the game is
   in Auto.
   - `Stock`: XeFG's own shaders.
-  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2, and in Vulkan games on RDNA3 and RDNA4 where the matrices can't run.
+  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2, and in Vulkan games on RDNA3 and RDNA4 with RADV where the matrices can't run.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
     **Advanced → Lossy options → U-Net resolution → 1/2** and the half-size side frames work here too.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
@@ -129,6 +129,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   vectors and depth, if moving edges lose detail.
 - **Advanced** reveals **Cleaner UI** and **Sharper motion**, both on by default. Sharper motion restores texture detail in motion and may
   cost extra GPU time. Opening or closing Advanced leaves all settings unchanged.
+- On NVIDIA in DX12, Advanced also has **Keep driver optimization on**, on by default. It keeps the driver optimizing shaders while frame
+  generation runs, the game's too: if you get fewer FPS than you should, try with it off.
 - On Intel GPUs the two warp optimizations and Cleaner UI start off. Turning on Cleaner UI turns on all three.
 - **Lossy options** enables a separate preset for reuse, U-Net scaling and Faster splat. Uncheck it to stop
   these effects while retaining the preset. **Maximum savings** sets the strongest preset. **Restore defaults**
@@ -179,5 +181,5 @@ See [the offline ACO build instructions](experiments/aco-win-rdna2/README.md) to
 
 ## License
 
-GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 34, by Valarck in
+GPLv3, see [LICENSE](LICENSE), as the original. Modified from FakeMichau's build 26, with selected changes from builds 27 through 37, by Valarck in
 December 2026.

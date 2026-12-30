@@ -60,12 +60,13 @@ namespace Idle
 		changes++;
 	}
 
-	static void Released()
+	// Whether it was the last one
+	static bool Released()
 	{
 		std::scoped_lock guard(mutex);
 		changes++;
 		if (features && --features)
-			return;
+			return false;
 		since = std::chrono::steady_clock::now();
 		PinThisModule(); // the thread runs its code
 		try
@@ -79,6 +80,7 @@ namespace Idle
 				}).detach();
 		}
 		catch (const std::exception&) {} // Shutdown does it, or nothing
+		return true;
 	}
 
 	static void Shutdown()
@@ -381,6 +383,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	DeferredDestroy::Collect(true);
 	Idle::Shutdown();
 	DeferredDestroy::Collect(true); // what that couldn't free yet
+	FrameGenerator::LeaveDriver();
 	ReleaseVulkanDevice();
 	return NGX_SUCCESS;
 }
@@ -433,7 +436,8 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 	auto feature = static_cast<FeatureHandle*>(handle);
 	FrameGenerator::Retire(std::move(feature->generator));
 	delete feature;
-	Idle::Released();
+	if (Idle::Released())
+		FrameGenerator::LeaveDriver();
 
 	return NGX_SUCCESS;
 }

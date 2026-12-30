@@ -113,6 +113,10 @@ namespace Plugin
 		// In the wave size the driver picks
 		std::atomic_bool fastWarp = true;
 		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
+		// With the rewritten warp on, NVIDIA's driver is asked to keep optimizing the shaders, whatever the CPU is doing
+		// (FrameGenerator.cpp). It's for the whole device, and NVIDIA says that it may cost frame rate, which the dll's GPU
+		// time doesn't show: Advanced has a switch for it
+		std::atomic_bool driverOptimizes = true;
 
 		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
@@ -238,6 +242,7 @@ namespace Plugin
 		std::atomic_bool reuse = true;          // the network port runs, or XeFG's own default network
 		std::atomic_bool unetScale = true;      // on all of the port's paths but LinAlg, or on XeFG's own default network
 		std::atomic_bool unetThreeQuarters = true; // only on the first
+		std::atomic_bool driverOptimizes = false; // NVIDIA's driver on native D3D12 can be asked to keep optimizing
 	};
 	inline Offers offers;
 	// Last full runs with the dedicated RADV kernels. Bit 0 coarse, bit 1 refinement, bit 2 creation failed.
