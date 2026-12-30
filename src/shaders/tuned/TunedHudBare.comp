@@ -209,6 +209,7 @@ void main()
     {
         lists[drawnAt(ivec2(gl_WorkGroupID.xy))] = 0u;
         for (uint i = 0u; i < 65u; i++) lists[pairsAt(ivec2(gl_WorkGroupID.xy)) + i] = 0u;
+        for (uint i = 0u; i < 16u; i++) lists[rowsAt(ivec2(gl_WorkGroupID.xy) * 16) + i] = 0u;
     }
 #endif
     const bool now = (found & 1u) != 0u; bool moves = follows && BareSways && now && (found & 8u) != 0u;
