@@ -199,6 +199,8 @@ namespace
 			return "idle, Sharper motion is off";
 		if (!offers.cleanUi)
 			return "not available here";
+		if (o.debugLines && o.cleanUiActive != 5) // FakeMichau's goes on, without the lines
+			return "off, Debug lines is on";
 		const std::string name = Plugin::HudlessName();
 		switch (o.cleanUiActive)
 		{
