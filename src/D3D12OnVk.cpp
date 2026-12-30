@@ -403,6 +403,7 @@ namespace
 		bool sharpFailed = false;
 		// Or never is: FakeMichau's pass does it (CreateDevice)
 		bool sharpAlone = false;
+		bool vkd3d = false; // DeviceInfo's
 		bool shortIntegers = false; // D3D12OnVk::ShortIntegers
 		uint32_t withoutOptical = 0; // XeFG's compositions in a row with "Optical warp in composition" on
 
@@ -3646,6 +3647,7 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	device->storageBuffers = device->properties.limits.minStorageBufferOffsetAlignment <= 4;
 	// In Vulkan games TunedSharpQuads.comp leaves columns of black pixels where something moves (Indiana Jones on an RX 6600 with AMD's
 	// Windows driver; reported in DOOM: The Dark Ages too). FakeMichau's own pass is reported clean there. RADV's code for it is right
+	device->vkd3d = info.vkd3d;
 	device->sharpAlone = !info.vkd3d && driver.driverID != VK_DRIVER_ID_MESA_RADV;
 	device->fuseDots = device->properties.vendorID == 0x1002;
 	device->depthColorCopies = info.depthColorCopies;
@@ -4012,6 +4014,7 @@ void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Re
 	device.uiBare[1] = older && newer ? As<Resource>(newer) : nullptr;
 }
 
+bool D3D12OnVk::OnVkd3d(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->vkd3d; }
 bool D3D12OnVk::SharpAlone(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->sharpAlone; }
 
 bool D3D12OnVk::ColumnsForMap(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE splat, uint32_t width, uint32_t height, bool able)

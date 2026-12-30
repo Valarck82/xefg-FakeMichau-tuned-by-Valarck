@@ -29,10 +29,11 @@ cpp=r'''
 using UINT=unsigned int;
 namespace Aco22 {''' + part('struct Target','inline bool Native()',target)+r'''
 }
-''' + part('namespace Plugin','// Optical warp in composition and Rewritten warp haven',h) +r'''
+''' + part('namespace Plugin','// One real frame of the frame generator that ran last',h) +r'''
 const char* HudlessName(){return "HUDless";}
 }
 std::mutex mutex;
+std::string acoFault;
 struct {int model=18;} status;
 struct Mock {
     std::vector<std::string> labels;
@@ -91,13 +92,15 @@ int self=0;
 namespace XeFGModel16 {bool Available(){return false;}}
 namespace Timing {int resets=0;void ResetWindow(){++resets;} struct M{bool running=false;}; M state; M MeasureState(){return state;}}
 namespace NetworkPort {unsigned resets=0; void ResetReuse(){resets++;}}
-namespace Log {void Info(const char*,const char*){}}
+namespace Log {void Info(const char*,const char* =nullptr){}}
 void SetReuseMotion(float x){Plugin::options.reuseMotion=x;}
-''' +part('std::string ModelName','const char* VariantName')+part('bool preferSharper =','void DrawTab') +r'''
+''' +part('std::string ModelName','const char* VariantName')+part('std::string CleanUiSource','void DrawStatus()')+part('void DrawSettings()','void DrawTab') +r'''
 void startup(){
+    Plugin::options.sharpBlend=Plugin::options.cleanUi=true;
     LoadLossy();
-''' +part('preferCleaner = api->GetBool','return api->RegisterTab') +r'''
+''' +part('Plugin::options.acoEnabled = api->GetBool','return api->RegisterTab') +r'''
 }
+'''+part('void Plugin::LeaveWarpsOff()','// The mods in the game').replace('Plugin::LeaveWarpsOff','LeaveWarpsOff').replace('options.cleanUi =','Plugin::options.cleanUi =').replace('= options.','= Plugin::options.').replace('warpsByCleanUi','Plugin::warpsByCleanUi')+r'''
 void draw(std::string key={}){
     mock.click=key;
     mock.labels.clear();
@@ -109,7 +112,7 @@ void draw(std::string key={}){
 bool shows(std::string k){return std::ranges::find(mock.labels,k)!=mock.labels.end();}
 void quality(bool q){
     auto& o=Plugin::options;
-    assert(o.qualityTweaks==q&&o.fastWarp==q&&o.opticalCompose==q&&o.fastNetworks==q);
+    assert(o.fastWarp==q&&o.opticalCompose==q&&o.fastNetworks==q);
     assert(o.sharpBlend==q&&o.cleanUi==q&&o.skipWaits==q&&o.directOutput==(q?2:0)&&o.mfgCopies==q);
     assert(o.shareFlows);
 }
@@ -121,17 +124,16 @@ int main(){
     assert(o.halfInputs&&o.uiInterpolation&&o.deepReuse==1&&o.unetScale==0);
     for(auto& row:mock.labels)std::cout<<row<<" | ";
     std::cout<<std::endl;
-    const std::vector<std::string> expected={"Settings","Variant","Quality tweaks","Performance tweaks","UI interpolation","Advanced","Debug","Debug lines","Per-dispatch profile (log)"};
+    const std::vector<std::string> expected={"Settings","Variant","UI interpolation","Advanced","Debug","Debug lines","Per-dispatch profile (log)"};
     assert(mock.labels==expected&&!mock.variantDisabled);
-    draw("Quality tweaks"); quality(false); assert(o.halfInputs);
-    draw("Performance tweaks"); quality(false); assert(!o.halfInputs);
-    SetQualityTweaks(true);o.halfInputs=true;startup();quality(false);assert(!o.halfInputs);
-    draw("Quality tweaks");quality(true);assert(!o.halfInputs);
+    // What older builds saved as off comes on, the menu has nothing to turn it on with
+    mock.saved["QualityTweaks"]=mock.saved["PerformanceTweaks"]=mock.saved["Tweaks"]=false;
+    startup();draw();quality(true);assert(o.halfInputs);
     assert(!shows("Maximum savings")&&!shows("Cleaner UI"));
     draw("Advanced");
     assert(shows("Cleaner UI")&&shows("Sharper motion")&&shows("Lossy options")&&!shows("Maximum savings"));
     assert(std::ranges::find(mock.labels,"Sharper motion")<std::ranges::find(mock.labels,"Lossy options"));
-    assert(!shows("ACO") && o.acoEnabled);
+    assert(!shows("ACO") && !o.acoEnabled);
     // Not on Linux, even if a build before this one saved it on.
     mock.saved["AdvancedACO"]=mock.saved["AdvancedACORadv"]=true;
     startup();draw();assert(!shows("ACO")&&!o.UseDedicatedAco());
@@ -141,8 +143,6 @@ int main(){
     acoStatus=3;acoUNet=3;
     draw("ACO");assert(Timing::resets==1&&shows("ACO")&&!o.acoEnabled&&!acoStatus&&!acoUNet);quality(true);
     assert(std::ranges::find(mock.labels,"ACO")<std::ranges::find(mock.labels,"Lossy options"));
-    draw("Quality tweaks");draw("ACO");assert(!o.acoEnabled);
-    draw("Quality tweaks");assert(!o.acoEnabled);quality(true);
     o.acoEnabled=true;startup();assert(!o.acoEnabled);
     o.acoDxStatus=1;
     draw("ACO");assert(Timing::resets==2&&shows("ACO")&&o.acoEnabled&&!o.acoDxStatus);
@@ -150,8 +150,6 @@ int main(){
     o.acoDxAvailable=false;draw();assert(!shows("ACO")&&!o.UseDedicatedAco());
     std::cout<<"PASS ACO on native DX12, toggle and persistence, hidden elsewhere."<<std::endl;
     draw("Cleaner UI");assert(!o.cleanUi&&o.sharpBlend);
-    draw("Quality tweaks");assert(!o.sharpBlend&&!o.cleanUi);
-    draw("Quality tweaks");assert(!o.cleanUi&&o.sharpBlend);
     startup();assert(!o.cleanUi&&o.sharpBlend);
     draw("Cleaner UI");draw("Sharper motion");startup();assert(!o.sharpBlend&&o.cleanUi);
     draw("Lossy options"); assert(shows("Maximum savings")&&shows("Restore defaults")&&!shows("Apply recommended"));
@@ -161,7 +159,7 @@ int main(){
     draw("Lossy options");assert(o.unetScale==2);
     draw("Restore defaults");assert(o.unetScale==0&&!lossyEnabled);draw("Lossy options");
     draw("Maximum savings");
-    const auto maximum=[&](){assert(!o.halfInputs&&o.deepReuse==6&&o.coarseReuse==6&&o.refineReuse==6&&o.unetScale==2&&o.columnSplat&&o.reuseStagger);};
+    const auto maximum=[&](){assert(o.halfInputs&&o.deepReuse==6&&o.coarseReuse==6&&o.refineReuse==6&&o.unetScale==2&&o.columnSplat&&o.reuseStagger);};
     const auto full=[&](){assert(o.deepReuse==1&&o.coarseReuse==1&&o.refineReuse==1&&o.unetScale==0&&!o.columnSplat&&!o.unetSideHalf&&!o.reuseStagger&&o.reuseMotion==0.01f);};
     maximum();
     draw("Side frames' U-Net at 1/2 (3X and up)");assert(o.unetSideHalf);
@@ -175,8 +173,8 @@ int main(){
     startup();full();assert(!lossyEnabled);
     draw("Lossy options");maximum();assert(o.unetSideHalf);
     startup();maximum();assert(o.unetSideHalf&&lossyEnabled);
-    draw("Restore defaults");full();assert(!lossyEnabled&&!o.halfInputs&&!o.sharpBlend&&o.cleanUi);
-    startup();full();assert(!lossyEnabled&&!o.halfInputs&&!o.sharpBlend&&o.cleanUi);
+    draw("Restore defaults");full();assert(!lossyEnabled&&o.halfInputs&&!o.sharpBlend&&o.cleanUi);
+    startup();full();assert(!lossyEnabled&&o.halfInputs&&!o.sharpBlend&&o.cleanUi);
     offers.columnSplat=offers.reuse=offers.unetScale=true;
     draw("Lossy options");full();
     draw("Maximum savings");draw("Lossy options");full();draw("Lossy options");maximum();
@@ -191,6 +189,14 @@ int main(){
     offers.defaultNetwork=true;
     draw("Advanced");assert(!shows("Cleaner UI")&&!shows("Lossy options active"));
     std::cout<<"PASS individual quality controls, master switch, reset, persistence, legacy and invalid values, hidden options and locks."<<std::endl;
+    // Status' line for Cleaner UI: short in every state
+    o.cleanUi=o.uiInterpolation=true;offers.cleanUi=true;hudlessProvided=true;
+    for(int active=0;active<6;++active){o.cleanUiActive=active;assert(!CleanUiState().empty()&&CleanUiState().size()<60);}
+    o.cleanUiActive=2;assert(CleanUiState()=="using HUDless");
+    o.cleanUiActive=1;assert(CleanUiState()=="using UI detection");
+    o.uiInterpolation=false;assert(CleanUiState()=="idle, UI interpolation is off");o.uiInterpolation=true;
+    offers.defaultNetwork=false;assert(CleanUiState()=="only with model 18");offers.defaultNetwork=true;
+    o.cleanUiActive=0;hudlessProvided=false;
     draw("Debug lines");assert(o.debugLines);
     draw("Per-dispatch profile (log)");assert(o.profile);
     for(bool isIntel:{false,true})for(bool has16:{false,true})for(bool extension:{false,true}){
@@ -203,6 +209,20 @@ int main(){
     draw("Choose Intel MFG");assert(o.model==15&&shows("Model"));
     o.model=0;SetModelFailed(15);draw("Choose Intel MFG");assert(o.model==0);
     failedModels=0;cmModels=false;draw("Choose Intel MFG");assert(o.model==0&&shows("Model"));
+    // Intel: the warps are off until Cleaner UI turns them on, and an older build's choice of Quality tweaks holds
+    status.model=18;
+    const auto intelStart=[&](){o.fastWarp=o.opticalCompose=true;warpsByCleanUi=false;startup();::LeaveWarpsOff();};
+    const auto warps=[&](bool on){assert(o.fastWarp==on&&o.opticalCompose==on&&o.cleanUi==on);};
+    for(const char* key:{"QualityTweaks","AdvancedCleanerUI"})mock.saved.erase(key);
+    intelStart();warps(false);
+    mock.saved["QualityTweaks"]=false;intelStart();warps(false);
+    draw("Advanced");assert(shows("Cleaner UI"));
+    draw("Cleaner UI");warps(true);intelStart();warps(true);
+    draw("Cleaner UI");warps(false);intelStart();warps(false);
+    mock.saved["QualityTweaks"]=true;intelStart();assert(o.fastWarp&&o.opticalCompose&&!o.cleanUi&&!warpsByCleanUi);
+    draw("Cleaner UI");warps(true);draw("Cleaner UI");assert(o.fastWarp&&!o.cleanUi);
+    draw("Advanced");
+    std::cout<<"PASS Intel's warps with Cleaner UI."<<std::endl;
     std::cout<<"PASS eight menu cases, Intel 15 MFG selection, failed model and CM fallback."<<std::endl;
     intel=false;status.model=18;vulkan=true;vkd3dVulkanAvailable=true;draw();assert(!shows("Model")&&!mock.variantDisabled&&shows("Run on vkd3d-proton's Vulkan device"));
     using namespace Aco22;
