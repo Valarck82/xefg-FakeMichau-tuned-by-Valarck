@@ -65,6 +65,7 @@ write("TunedHudNear", [("HudNear", ())])
 write("TunedHudLayer", [("HudLayer", ())])
 write("TunedHudBare", [("HudBare", ()), ("HudBareMade", ("MADE",))])
 write("TunedHudDrawn", [("HudDrawn", ())])
+write("TunedHudShow", [("HudShow", ())])
 write("TunedHudMade", [("HudMade", ()), ("HudMadeOlder", ("FIX",)), ("HudMadeRaw", ("RAW",))])
 write("TunedHudSway", [("SwayCoarse", ("COARSE",)), ("SwayFine", ("FINE",)), ("SwaySpread", ("SPREAD",))])
 write("TunedSharpQuads", [("SharpComposition", ()), ("SharpColumns", ("COLUMNS",)),

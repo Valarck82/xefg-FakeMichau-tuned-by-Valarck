@@ -32,7 +32,7 @@ constexpr uint32_t NativeSets = 4; // of them in a heap: new images take the nex
 // And after all of those, the ones of Cleaner UI by the game's image without interface: that image is another one with each pair of real
 // frames, so each takes the next set, which no pair that the GPU still has to run is using
 constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBareCoarseAt = 12, NativeBareFineAt = 18, NativeBareSpreadAt = 26,
-	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareDescriptors = 41, NativeBareSets = 8;
+	NativeBareTilesAt = 30, NativeBareDrawnAt = 37, NativeBareShowAt = 42, NativeBareDescriptors = 45, NativeBareSets = 8;
 constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
@@ -106,7 +106,7 @@ auto& natives = *new std::vector<std::unique_ptr<Native>>;
 // kind of composition is only needed for itself: Quads, by pixels where UI interpolation is off, and Sharper motion's with it on and off. So
 // are Cleaner UI's compositions, with Sharper motion and without
 enum NativeOption : uint32_t { OwnWarps = 1, OwnSplat = 2, OwnSharper = 4, OwnCleanUi = 8, OwnQuads = 16, OwnPixels = 32, OwnSharperHudless = 64,
-	OwnCleanUiSharper = 128, OwnCleanUiQuads = 256, OwnCleanUiBare = 512 };
+	OwnCleanUiSharper = 128, OwnCleanUiQuads = 256, OwnCleanUiBare = 512, OwnCleanUiShow = 1024 };
 
 // What of it leaves Cleaner UI off. Without OwnCleanUiBare, it finds the interface on its own
 constexpr uint32_t CleanUiNeeds(bool sharp) { return OwnCleanUi | (sharp ? OwnCleanUiSharper : OwnCleanUiQuads); }
@@ -163,6 +163,11 @@ const char* NativeKernelFailed(const uint8_t* blob)
 	{
 		port.nativeFailed |= OwnCleanUiBare;
 		return "Cleaner UI by the game's HUDless image";
+	}
+	if (among({ &NativeHudShow }))
+	{
+		port.nativeFailed |= OwnCleanUiShow;
+		return "Show Cleaner UI detection";
 	}
 	if (among({ &NativeHudMask, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeHudMadeRaw, &NativeHudMade, &NativeHudMadeOlder,
 		&NativeHudBareMade, &NativeHudTilesBare, &NativeQuadsMade, &NativeQuadsReadsMade }))
@@ -493,7 +498,8 @@ void WriteNativeBare(Native& native, ID3D12Resource* const (&frames)[2])
 		{ 32, lists } });
 	WriteNativeViews(native, native.BareAt(NativeBareTilesAt), NativeHudTilesBare, { { 8, &smalls[o] }, { 9, &smalls[i] }, { 13, &sways[0] },
 		{ 15, &tiles[i] }, { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists } });
-	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &newer } });
+	WriteNativeViews(native, native.BareAt(NativeBareDrawnAt), NativeHudDrawn, { { 27, &maps[0] }, { 28, &maps[1] }, { 32, lists }, { 4, &newer }, { 3, &older } });
+	WriteNativeViews(native, native.BareAt(NativeBareShowAt), NativeHudShow, { { 32, lists }, { 3, &older }, { 4, &newer } });
 }
 
 // What TunedHudBare.comp has just counted, to where the CPU reads it. read: the lists are left to be read, and not written
@@ -953,6 +959,19 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 			RecordNative(r.list, *r.native, NativeQuadsDrawn, pc, handles, own, lists, DrawnTiles, "own composition by HUDless, drawn in both");
 			RecordNative(r.list, *r.native, NativeQuadsMarks, pc, handles, own, lists, MarkTiles, "own composition, drawn in both");
 			RecordNative(r.list, *r.native, NativeQuadsSway, pc, handles, own, lists, MaskTiles, "own composition by HUDless, swaying");
+			ComPtr<ID3D12Device> device; // its kernel is only made once it's asked for
+			if (Plugin::options.cleanUiOverlay && !(port.nativeFailed & OwnCleanUiShow) && SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) &&
+				Ready(device.Get(), { NativeHudShow.blob }))
+			{
+				UavBarrier(r.list); // over what they wrote
+				uint32_t words[TunedMap::CompositionWords];
+				std::ranges::copy(pc, words);
+				for (const auto list : { MaskTiles, LayerTiles, DrawnTiles, MarkTiles, ReadTiles })
+				{
+					words[0] = list;
+					RecordNative(r.list, *r.native, NativeHudShow, words, handles, r.native->BareAt(NativeBareShowAt), lists, list, "own UI, shown");
+				}
+			}
 		}
 	}
 	else

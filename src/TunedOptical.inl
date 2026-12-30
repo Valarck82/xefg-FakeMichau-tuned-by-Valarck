@@ -2,6 +2,7 @@
 #include "shaders/tuned/TunedCompositionQuadsSpv.h"
 #include "shaders/tuned/TunedHudBareSpv.h"
 #include "shaders/tuned/TunedHudDrawnSpv.h"
+#include "shaders/tuned/TunedHudShowSpv.h"
 #include "shaders/tuned/TunedHudSwaySpv.h"
 #include "shaders/tuned/TunedHudGrowSpv.h"
 #include "shaders/tuned/TunedHudLayerSpv.h"
@@ -253,6 +254,8 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			!CreateVariant(pso, layout, SwayCoarse, pso.swayCoarse) || !CreateVariant(pso, layout, SwayFine, pso.swayFine) ||
 			!CreateVariant(pso, layout, SwaySpread, pso.swaySpread) || !CreateVariant(pso, layout, HudBare, pso.hudBare)))
 			Log::Warn("Cleaner UI: not by the game's HUDless image");
+		if (pso.hudBare && !create(HudShow, pso.hudShow))
+			Log::Warn("Show Cleaner UI detection: not available");
 		// Vulkan makes a pipeline with the size asked for, or fails. The size that a driver chooses for one, it doesn't tell without an extension
 		if (pso.sharpComposition)
 			Log::Info("Compositions: Sharper motion's and Cleaner UI's in {}", device->compositionThreads
@@ -897,6 +900,7 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			{
 				// What the game draws in both images
 				n = 0;
+				addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[0]);
 				addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[1]);
 				addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
 				addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[0]);
@@ -1060,6 +1064,17 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			tiles(pipeline->quadDrawn, DrawnTiles);
 			tiles(pipeline->quadMarks, MarkTiles);
 			tiles(pipeline->quadSway, MaskTiles);
+			if (Plugin::options.cleanUiOverlay && pipeline->hudShow)
+			{
+				Barrier(device, cmd, {}, true); // over what they wrote
+				for (const auto list : { MaskTiles, LayerTiles, DrawnTiles, MarkTiles, ReadTiles })
+				{
+					uint32_t words[MapWords];
+					std::copy_n(pc, MapWords, words);
+					words[0] = list;
+					Emit({ pipeline->hudShow, pipeline->opticalLayout, set, HudListAt(list), 0, 0, images.lists.buffer }, words, MapWords);
+				}
+			}
 		}
 	}
 	else if (quads)

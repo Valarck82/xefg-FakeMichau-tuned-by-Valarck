@@ -3,11 +3,16 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
-## Build 36+vlck v24 (build 122)
+## Build 36+vlck v24 (build 123)
 
 - **Scopes and binoculars**: Cleaner UI now keeps the marks and thin lines of a reticle whole and single in the generated frames while the
   camera turns, also when the game draws them in its HUD-less image too, as S.T.A.L.K.E.R. 2 does. It works in any game that gives that
   image, in DX12 and on RADV. It takes a little more GPU time only while there are such lines on the screen.
+- **Scopes and binoculars, after the first beta of v24**: a mark whose color a mod such as RenoDX changes only in the shown image, as the red
+  "^" of S.T.A.L.K.E.R. 2's binoculars, is told as such and no longer leaves copies at full strength. The lines are found a little sooner
+  after a scope opens, and a soft black border around it is left to XeFG instead of being cut in blocks with bright spots.
+- **See-through gun sights** that belong to the scene, as some in Cyberpunk 2077, are left as XeFG makes them. The first beta of v24 cut them
+  in strips.
 - **Menus with RenoDX or ReShade**: opening a menu no longer makes Cleaner UI learn the image's colors again from the start, which could
   leave it off for half a minute after each one.
 - **Cleaner UI with film grain** or another small effect over the HUD-less image: it now adapts to that change too.
@@ -26,6 +31,13 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
   the driver, either could leave it off or leave wrong tiles.
 - **Less video memory with Direct output**: about 15 MB at 1440p and 33 MB at 4K.
 - **Cleaner UI** follows small changes of the window's size, and on DX12 frees the memory of the size before.
+- **Vulkan games**: markers that cross the middle of the screen no longer show twice with Cleaner UI. By FakeMichau.
+- **ACO on DX12** (RDNA 2 on Windows) is on by default again. It can stutter in the first seconds after it's turned on, and it can be turned
+  off in **Advanced**. If you had it saved, your choice stays.
+- **NVIDIA on DX12**: the driver is no longer asked to keep optimizing shaders while frame generation runs, since that also affects the game
+  and may lower its frame rate. The ini key `DriverOptimizes` is gone.
+- **Show Cleaner UI detection**, in **Debug**: colors what Cleaner UI took for interface in the generated frames, to help report a problem. It's
+  not saved. The idea is FakeMichau's Show, and in the Vulkan games where that version of Cleaner UI runs it's still that one.
 - **Log**: the one of the session before is kept as `dlssg_to_xefg_intel_is_better.previous.log`.
 
 ## Build 34+vlck v23.1 (build 121)

@@ -124,7 +124,7 @@ int main(){
     assert(o.halfInputs&&o.uiInterpolation&&o.deepReuse==1&&o.unetScale==0);
     for(auto& row:mock.labels)std::cout<<row<<" | ";
     std::cout<<std::endl;
-    const std::vector<std::string> expected={"Settings","Variant","UI interpolation","Advanced","Debug","Debug lines","Per-dispatch profile (log)"};
+    const std::vector<std::string> expected={"Settings","Variant","UI interpolation","Advanced","Debug","Debug lines","Show Cleaner UI detection","Per-dispatch profile (log)"};
     assert(mock.labels==expected&&!mock.variantDisabled);
     // What older builds saved as off comes on, the menu has nothing to turn it on with
     mock.saved["QualityTweaks"]=mock.saved["PerformanceTweaks"]=mock.saved["Tweaks"]=false;
@@ -133,7 +133,7 @@ int main(){
     draw("Advanced");
     assert(shows("Cleaner UI")&&shows("Sharper motion")&&shows("Lossy options")&&!shows("Maximum savings"));
     assert(std::ranges::find(mock.labels,"Sharper motion")<std::ranges::find(mock.labels,"Lossy options"));
-    assert(!shows("ACO") && !o.acoEnabled);
+    assert(!shows("ACO") && !o.UseDedicatedAco()); // on by default, only where it runs
     // Not on Linux, even if a build before this one saved it on.
     mock.saved["AdvancedACO"]=mock.saved["AdvancedACORadv"]=true;
     startup();draw();assert(!shows("ACO")&&!o.UseDedicatedAco());
@@ -198,6 +198,7 @@ int main(){
     offers.defaultNetwork=false;assert(CleanUiState()=="only with model 18");offers.defaultNetwork=true;
     o.cleanUiActive=0;hudlessProvided=false;
     draw("Debug lines");assert(o.debugLines);
+    draw("Show Cleaner UI detection");assert(o.cleanUiOverlay);draw("Show Cleaner UI detection");assert(!o.cleanUiOverlay);
     draw("Per-dispatch profile (log)");assert(o.profile);
     for(bool isIntel:{false,true})for(bool has16:{false,true})for(bool extension:{false,true}){
         intel=isIntel;model16=has16;cmModels=extension;

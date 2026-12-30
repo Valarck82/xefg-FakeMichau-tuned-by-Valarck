@@ -66,7 +66,8 @@ namespace Plugin
 		std::atomic_bool xmxTimeTest = false;
 		// Not saved
 		std::atomic_bool debugLines = false;
-		// FakeMichau's Show: colors what his Cleaner UI found, in the Vulkan games where that one runs (MichauVulkan.inl)
+		// Colors what Cleaner UI found: ours by the game's HUDless image (shaders/tuned/TunedHudShow.comp), and FakeMichau's in the Vulkan games
+		// where that one runs, as his Show did (MichauVulkan.inl)
 		std::atomic_bool cleanUiOverlay = false;
 
 		// This fork's speed-ups. Where nothing is saved, they're as Apply recommended leaves them: the ones that

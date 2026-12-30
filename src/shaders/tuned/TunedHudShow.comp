@@ -1,0 +1,44 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// "Show Cleaner UI detection": colors over a generated frame, once it's done, what "Cleaner UI" took for interface where the game gives an
+// image without it. Only with that option on, by one of the lists of tiles at a time, all of them but the one without any interface
+// Green: only the shown image has it, and it stays. Yellow: so too, but it changes, moves or is in one of the two real frames alone. Purple:
+// the game draws it in both images, as the lines of a scope. Blue dots: scene that is made without what the interface next to it hides
+layout(push_constant) uniform Params
+{
+    uvec4 unused; // the list in x
+    uvec4 source, origin, limit; // as TunedCompositionQuads.comp's
+} pc;
+layout(set = 0, binding = 3) uniform texture2D bareA;
+layout(set = 0, binding = 4) uniform texture2D bareB;
+layout(set = 0, binding = 11) uniform texture2D stillA;
+layout(set = 0, binding = 12) uniform texture2D stillB;
+layout(set = 0, binding = 14, rgb10_a2) uniform writeonly image2D image;
+layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
+#include "TunedHudLists.glsl"
+#include "TunedHudApart.glsl"
+
+void main()
+{
+    uvec2 tile; bool hold, moves, blurs;
+    if (!takeTile(pc.unused.x, tile, hold, moves, blurs)) return;
+    const uvec2 pixel = tile * 16u + gl_LocalInvocationID.xy;
+    if (any(greaterThanEqual(pixel, pc.limit.xy))) return;
+    const ivec2 at = ivec2(pixel + pc.source.zw);
+    const vec3 shownA = texelFetch(stillA, at, 0).xyz, shownB = texelFetch(stillB, at, 0).xyz, behindA = texelFetch(bareA, at, 0).xyz, behindB = texelFetch(bareB, at, 0).xyz;
+    const bool inA = apart(shownA, behindA), inB = apart(shownB, behindB);
+    const uint own = lists[rowsAt(at)] >> uint(at.x & 15) & 0x10001u;
+    vec3 color = vec3(0.6, 0.0, 0.6);
+    if ((pc.unused.x != DrawnTiles && pc.unused.x != MarkTiles) || own != 0x10001u)
+    {
+        if (inA && inB && pc.unused.x != MaskTiles && sameOver(shownB, behindB, shownA, behindA)) color = vec3(0.0, 0.6, 0.0);
+        else if (inA || inB) color = vec3(0.6, 0.5, 0.0);
+        else if ((pixel.x & 3u) == 0u && (pixel.y & 3u) == 0u) color = vec3(0.0, 0.2, 0.7);
+        else return;
+    }
+    imageStore(image, ivec2(pc.origin.xy + pixel), vec4(mix(shownB, color, 0.75), 1.0));
+}
