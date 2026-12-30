@@ -63,8 +63,8 @@ rounding of its floats. Two wrong pieces in a row turn ACO off on the device, an
 much of it wasn't written and the driver's version.
 
 A fault that only comes now and then can get past that. So while ACO is in use a regular kernel makes one random layer again, every
-16 recordings and after 256 right pieces every 64, and a random piece is compared with what was shown. A wrong one is followed by
-the same layer at once, and the second wrong one ever turns ACO off. What is shown until then is wrong: this limits a fault, it doesn't
+48 recordings of a network and after 64 right pieces at a size every 256, and a random piece of 128 KB is compared with what was shown.
+Two networks' are at least 16 recordings apart, so that no frames in a row take longer. A wrong one is followed by the same layer at once, and the second wrong one ever turns ACO off. What is shown until then is wrong: this limits a fault, it doesn't
 prevent it. `check_check.cpp` has the cases that need no GPU.
 
 Its first result came from an RX 6600: the coarse net's layer 2 was right and layer 3 wasn't written at all. A layer's object has its

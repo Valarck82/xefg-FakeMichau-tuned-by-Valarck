@@ -35,8 +35,10 @@ namespace Aco22
         static constexpr uint32_t Piece = 512 * 1024;  // of a tensor, compared at once
         static constexpr unsigned char Unwritten = 0xA5; // what the machine code's buffer holds before it runs
         static constexpr uint32_t Pause = 60;          // recordings until the frames may have more in them
-        static constexpr uint32_t Often = 16, Rarely = 64; // recordings between two pieces while the machine code is in use
-        static constexpr uint32_t Trusted = 256;       // right pieces until it's Rarely
+        // While the machine code is in use. Each piece costs its frame a layer more, so they are few and small: recordings between two
+        // of a network's, and right ones at a size until it's Rarely
+        static constexpr uint32_t Often = 48, Rarely = 256, Trusted = 64;
+        static constexpr uint32_t WatchedPiece = 128 * 1024;
 
         struct Found
         {
@@ -102,6 +104,7 @@ namespace Aco22
                 steps = count;
                 ++generation;
                 doubts = suspect = 0; // the piece in doubt was of the other size
+                trust = 0;            // and so were the objects
                 Start();
                 done = std::find(known.begin(), known.end(), workload) != known.end();
             }
@@ -159,10 +162,11 @@ namespace Aco22
             return Answer::Fine;
         }
 
-        // Once per recording whose frame the machine code made: whether a piece of it is compared
-        bool Watch()
+        // Once per recording whose frame the machine code made: whether a piece of it is compared. free: one can be, else it's the next
+        // recording where that is so
+        bool Watch(bool free = true)
         {
-            if (!done || ++since < (suspect ? 1 : watched < Trusted ? Often : Rarely))
+            if (!done || ++since < (suspect ? 1 : trust < Trusted ? Often : Rarely) || !free)
                 return false;
             since = 0;
             return true;
@@ -185,7 +189,7 @@ namespace Aco22
         uint32_t WatchLayer(uint32_t count) { return WatchLayer(count, [](uint32_t) { return true; }); }
         Window WatchPiece(const Shape& shape)
         {
-            const uint32_t lines = std::min(uint32_t(std::max<uint64_t>(Piece / shape.LineBytes(), 1)), shape.Lines());
+            const uint32_t lines = std::min(uint32_t(std::max<uint64_t>(WatchedPiece / shape.LineBytes(), 1)), shape.Lines());
             const uint32_t first = suspect ? std::min(line, shape.Lines() - lines) : Random() % (shape.Lines() - lines + 1);
             line = first;
             return { first, lines, first * shape.LineBytes(), lines * shape.LineBytes() };
@@ -201,9 +205,11 @@ namespace Aco22
             }
             suspect -= suspect != 0;
             ++watched;
+            ++trust;
             return Answer::Fine;
         }
         uint32_t Watched() const { return watched; }
+        bool Suspect() const { return suspect != 0; } // the last pieces of what is shown had a wrong one
 
     private:
         static bool Bad(const Found& found, bool exact)
@@ -242,7 +248,7 @@ namespace Aco22
 
         uint64_t key = 0, pixels = 0, varied = 0;
         uint32_t steps = 0, step = 0, line = 0, wait = 0, generation = 0, next = 0, doubts = 0;
-        uint32_t since = 0, watched = 0, faults = 0, suspect = 0, layer = 0, seed = 1; // in use
+        uint32_t since = 0, watched = 0, trust = 0, faults = 0, suspect = 0, layer = 0, seed = 1; // in use
         bool doubted = false, done = false;
         std::array<uint64_t, 8> known{}; // keys aren't 0
     };
