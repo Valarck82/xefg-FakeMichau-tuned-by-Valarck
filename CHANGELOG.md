@@ -3,6 +3,31 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 36+vlck v24 (build 122)
+
+- **Scopes and binoculars**: Cleaner UI now keeps the marks and thin lines of a reticle whole and single in the generated frames while the
+  camera turns, also when the game draws them in its HUD-less image too, as S.T.A.L.K.E.R. 2 does. It works in any game that gives that
+  image, in DX12 and on RADV. It takes a little more GPU time only while there are such lines on the screen.
+- **Menus with RenoDX or ReShade**: opening a menu no longer makes Cleaner UI learn the image's colors again from the start, which could
+  leave it off for half a minute after each one.
+- **Cleaner UI with film grain** or another small effect over the HUD-less image: it now adapts to that change too.
+- **Quality tweaks and Performance tweaks are always on** and no longer in the menu, as FakeMichau did in his own version. If you had them
+  off, they are on now. Cleaner UI and Sharper motion are still in **Advanced**. To compare without them, set `DLSSG_TO_XEFG_TWEAKS=0`, a
+  variable from FakeMichau's version.
+- **Better image in Monster Hunter Wilds**, by FakeMichau from his Build 36, and in other games that give a lens distortion field: less
+  ghosting near the edges of the screen. It takes a little GPU time only in those games.
+- **Status** now shows what Cleaner UI is doing. Hover over the line for the details. On vkd3d-proton it also says whether XeFG runs on its
+  Vulkan device or on its D3D12.
+- **Intel GPUs**: turning on Cleaner UI now also turns on the two warp optimizations, which still start off there.
+- **Crash at start fixed** when the path of `libxess_fg.dll` has letters that the system's code page doesn't have. By FakeMichau from his
+  Build 35.
+- **3X and up**: a possible crash is fixed with Direct output on and MFG copies off.
+- **Cleaner UI on Vulkan and vkd3d-proton**: its buffers now start empty, and a missing wait between two of its steps is added. Depending on
+  the driver, either could leave it off or leave wrong tiles.
+- **Less video memory with Direct output**: about 15 MB at 1440p and 33 MB at 4K.
+- **Cleaner UI** follows small changes of the window's size, and on DX12 frees the memory of the size before.
+- **Log**: the one of the session before is kept as `dlssg_to_xefg_intel_is_better.previous.log`.
+
 ## Build 34+vlck v23.1 (build 121)
 
 - **Cleaner UI is faster**, with the same image as in v23, in games that give a HUD-less image, in DX12 and on RADV. Finding where the UI

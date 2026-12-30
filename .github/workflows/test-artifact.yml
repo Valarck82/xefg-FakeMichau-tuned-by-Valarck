@@ -85,5 +85,8 @@ jobs:
           for id in $(gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id"); do
             gh api -X DELETE "$releases/$id"
           done
+          # The notes that release.yml gives it, to read them before
+          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
+          printf '\n%s · build %s · %s · %s · GPLv3\n' "$title" "$build" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)" "${GITHUB_SHA::7}" >> notes.md
           gh release create "$tag" "out/$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "$title" --notes "Build $build (${GITHUB_SHA::7}), not published yet"
+            --title "$title" --notes-file notes.md
