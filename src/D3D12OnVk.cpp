@@ -388,6 +388,8 @@ namespace
 		// which the next one makes available, see Barrier
 		std::atomic<VkAccessFlags> unflushed = 0;
 		TunedWaits waits; // only on the recording thread, as opticalOwner
+		// The command buffer whose last command is the FullBarrier after a launch (LaunchCudaKernel), null once anything else is recorded
+		VkCommandBuffer launched = VK_NULL_HANDLE;
 
 		// The grid the motion vectors are splatted to (D3D12OnVk::MotionGrid), 0 outside XeFG's evaluations. Only on the recording
 		// thread too
@@ -403,6 +405,7 @@ namespace
 		bool sharpFailed = false;
 		// Or never is: FakeMichau's pass does it (CreateDevice)
 		bool sharpAlone = false;
+		bool vkd3d = false; // DeviceInfo's
 		bool shortIntegers = false; // D3D12OnVk::ShortIntegers
 		uint32_t withoutOptical = 0; // XeFG's compositions in a row with "Optical warp in composition" on
 
@@ -1231,6 +1234,8 @@ namespace
 		// And for what the game draws in those images too, over the scene: the pass that finds it, and the compositions of the tiles with it, next to
 		// interface or without any
 		VkPipeline hudDrawn = VK_NULL_HANDLE, quadDrawn = VK_NULL_HANDLE, quadMarks = VK_NULL_HANDLE;
+		VkPipeline hudShow = VK_NULL_HANDLE; // and "Show Cleaner UI detection"'s (ReadyHudShow)
+		bool hudShowFailed = false;
 		Resource* hudLists = nullptr;
 		Resource* hudBareTiles[2]{};
 		// And for the interface that goes from one place to another: the three passes that find how far (shaders/tuned/TunedHudSway.comp), and the
@@ -1273,7 +1278,7 @@ namespace
 			for (const auto variant : { optical, fast, fastOptical, motionMap, mapWarp, mapWarpHdr, mapComposition,
 				quadComposition, sharpComposition, sharpColumns, sharpFull[0], sharpFull[1], sharpHudless[0], sharpHudless[1], sharpFullHudless[0], sharpFullHudless[1], columnSplat, columnMap,
 				hudMask, quadList, sharpList, sharpColumnsList, sharpFullList[0], sharpFullList[1], hudGrow, hudNear, hudLayer,
-				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, quadReads, quadReadsMade, hudDrawn, quadDrawn, quadMarks, swayCoarse, swayFine, swaySpread, quadSway })
+				hudRaw, hudMade[0], hudMade[1], hudBareMade, quadMade, hudBare, hudTilesBare, quadBare, quadReads, quadReadsMade, hudDrawn, hudShow, quadDrawn, quadMarks, swayCoarse, swayFine, swaySpread, quadSway })
 				if (variant)
 					device->vk.vkDestroyPipeline(device->handle, variant, nullptr);
 			for (const auto variant : { opticalLayout, mapLayout, columnLayout })
@@ -1767,6 +1772,7 @@ namespace
 		constexpr VkAccessFlags Accesses = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
 			VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
 		const VkAccessFlags written = device->unflushed.exchange(0);
+		device->launched = VK_NULL_HANDLE;
 
 		for (auto& image : images)
 		{
@@ -2028,6 +2034,7 @@ namespace
 		{
 			if (auto* owner = device->opticalOwner; owner && (owner != this || !batchable))
 				owner->FlushOptical();
+			device->launched = VK_NULL_HANDLE;
 			std::vector<VkImageMemoryBarrier> barriers;
 			bool filled = false;
 			{
@@ -2129,6 +2136,7 @@ namespace
 
 		static void STDMETHODCALLTYPE ResourceBarrier(CommandList* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
 		{
+			const VkCommandBuffer launched = self->device->launched;
 			auto cmd = self->Record(true, true);
 			std::vector<VkImageMemoryBarrier> images;
 
@@ -2172,7 +2180,10 @@ namespace
 			// Nothing recorded since the last barrier, which already waits for everything before it: XeFG's UAV barriers
 			// after the dispatches the network port leaves out or replaces come one after another
 			if (images.empty() && !self->device->unflushed)
+			{
+				self->device->launched = launched;
 				return;
+			}
 			if (images.empty() && self->device->waits.Defer())
 				return;
 
@@ -2346,8 +2357,10 @@ namespace
 			buffers.reserve(total);
 			views.reserve(total);
 
-			VkDescriptorSet set = self->device->AllocateSet(pso->setLayout);
-			if (!set)
+			// OpticalDispatch gives the last composition a set of its own: this one only if it doesn't take it
+			const bool later = pso->finalComposition && !self->steps.empty();
+			VkDescriptorSet set = later ? VK_NULL_HANDLE : self->device->AllocateSet(pso->setLayout);
+			if (!set && !later)
 				return;
 			info.set = set;
 
@@ -2456,7 +2469,8 @@ namespace
 				writes.push_back(write);
 			}
 
-			vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+			if (!later)
+				vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
 			if (fast && pso->fastOwn)
 			{
 				info = self->OwnWarp(pso->fast, info, writes);
@@ -2470,6 +2484,15 @@ namespace
 			if ((!self->steps.empty() || (pso->warp && pso->HasOptical() && Plugin::options.opticalCompose)) &&
 				self->OpticalDispatch(info, writes, redirected))
 				return;
+			if (later)
+			{
+				info.set = self->device->AllocateSet(pso->setLayout);
+				if (!info.set)
+					return;
+				for (auto& write : writes)
+					write.dstSet = info.set;
+				vk.vkUpdateDescriptorSets(self->device->handle, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+			}
 			// Why neither Optical warp nor what goes by it runs, for the log
 			static std::atomic_bool otherLogged = false, unusedLogged = false;
 			if (pso->otherWarp && self->device->uiPair && !otherLogged.exchange(true))
@@ -3646,6 +3669,7 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	device->storageBuffers = device->properties.limits.minStorageBufferOffsetAlignment <= 4;
 	// In Vulkan games TunedSharpQuads.comp leaves columns of black pixels where something moves (Indiana Jones on an RX 6600 with AMD's
 	// Windows driver; reported in DOOM: The Dark Ages too). FakeMichau's own pass is reported clean there. RADV's code for it is right
+	device->vkd3d = info.vkd3d;
 	device->sharpAlone = !info.vkd3d && driver.driverID != VK_DRIVER_ID_MESA_RADV;
 	device->fuseDots = device->properties.vendorID == 0x1002;
 	device->depthColorCopies = info.depthColorCopies;
@@ -3814,10 +3838,13 @@ void D3D12OnVk::LaunchCudaKernel(ID3D12GraphicsCommandList* list, void* kernel, 
 		return;
 
 	// The UAV barriers the caller has around a launch find nothing left to do
+	const VkCommandBuffer launched = self->device->launched;
 	auto cmd = self->Record();
-	FullBarrier(self->device, cmd);
+	if (launched != cmd) // else the one after the launch before, or a later one of Record's, is all that this one needs
+		FullBarrier(self->device, cmd);
 	Launch(self->device, cmd, k, gridX, gridY, arguments);
 	FullBarrier(self->device, cmd);
+	self->device->launched = cmd;
 }
 
 bool D3D12OnVk::IsResource(ID3D12Resource* resource) { return *reinterpret_cast<void***>(resource) == Resource::VTable(); }
@@ -4012,6 +4039,7 @@ void D3D12OnVk::CleanUi(ID3D12GraphicsCommandList* list, uint64_t pair, ID3D12Re
 	device.uiBare[1] = older && newer ? As<Resource>(newer) : nullptr;
 }
 
+bool D3D12OnVk::OnVkd3d(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->vkd3d; }
 bool D3D12OnVk::SharpAlone(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->sharpAlone; }
 
 bool D3D12OnVk::ColumnsForMap(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE splat, uint32_t width, uint32_t height, bool able)

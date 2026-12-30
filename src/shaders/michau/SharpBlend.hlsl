@@ -216,11 +216,11 @@ uint Tile(int2 tile)
 	return all(tile >= 0) && all(tile < side) ? still.Load((TilesAt() + tile.y * side + tile.x) << 2) : 0;
 }
 
-// Whether there is interface within a few pixels of position
-bool Touched(float2 position)
+// The words of the tiles within a few pixels of position, with Count: there is interface
+uint Near(float2 position)
 {
 	const int2 low = int2(floor((position - 5.0 - float2(centreFrom)) / 8.0)), high = int2(floor((position + 5.0 - float2(centreFrom)) / 8.0));
-	return (Tile(low) | Tile(int2(high.x, low.y)) | Tile(int2(low.x, high.y)) | Tile(high)) != 0;
+	return Tile(low) | Tile(int2(high.x, low.y)) | Tile(int2(low.x, high.y)) | Tile(high);
 }
 
 // Not more than this of the square's border has interface, or the game's image is another one than the frame without interface
@@ -234,7 +234,7 @@ bool Usable(uint thread)
 	for (uint i = thread; i < 4 * last; i += 64)
 	{
 		const uint at = i % last, edge = i / last;
-		InterlockedAdd(outer, Tile(edge == 0 ? int2(at, 0) : edge == 1 ? int2(last, at) : edge == 2 ? int2(last - at, last) : int2(0, last - at)));
+		InterlockedAdd(outer, Tile(edge == 0 ? int2(at, 0) : edge == 1 ? int2(last, at) : edge == 2 ? int2(last - at, last) : int2(0, last - at)) & Count);
 	}
 	GroupMemoryBarrierWithGroupSync();
 	return outer < 4 * last * 64 / 5;
@@ -586,8 +586,9 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float2 way = moves ? motion : motions[0] * toOutput;
 	const uint2 texelOf = min(uint2(float2(flowSize - 1) / float2(flowOutput - 1) * float2(corner)), flowSize - 1);
 	const float4 along = middle.xyxy + flowScale * Flow(texelOf.x, texelOf.y);
-	// Without interface near what goes into it the other blend's is right
-	if (!(Touched(middle) || Touched(middle + toPrevious * way) || Touched(middle - way) || Touched(along.xy) || Touched(along.zw)))
+	// Without interface near what goes into it the other blend's is right, and with some that moves
+	const uint near = Near(middle) | Near(middle + toPrevious * way) | Near(middle - way) | Near(along.xy) | Near(along.zw);
+	if (!(near & Count) || (near & Moves))
 		return;
 
 	float3 shown0[4], shown1[4], bare0[4], bare1[4];

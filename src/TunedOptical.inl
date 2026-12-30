@@ -2,6 +2,7 @@
 #include "shaders/tuned/TunedCompositionQuadsSpv.h"
 #include "shaders/tuned/TunedHudBareSpv.h"
 #include "shaders/tuned/TunedHudDrawnSpv.h"
+#include "shaders/tuned/TunedHudShowSpv.h"
 #include "shaders/tuned/TunedHudSwaySpv.h"
 #include "shaders/tuned/TunedHudGrowSpv.h"
 #include "shaders/tuned/TunedHudLayerSpv.h"
@@ -151,7 +152,17 @@ Resource* CreateStorageBuffer(Device* device, uint64_t size, D3D12_HEAP_TYPE typ
 		return nullptr;
 	buffer->memory = device->Allocate(reqs.size, type, reqs.memoryTypeBits, &buffer->mapped);
 	if (buffer->memory && BindMemory(buffer, buffer->memory, 0) && (type == D3D12_HEAP_TYPE_DEFAULT || buffer->mapped))
+	{
+		// Zeros, as CreateCommittedResource's: Cleaner UI's passes and BareWatch read counts and stamps before anything has written them
+		if (buffer->mapped)
+			memset(buffer->mapped, 0, size_t(reqs.size));
+		else
+		{
+			std::scoped_lock lock(device->mutex);
+			device->unfilled.push_back(buffer);
+		}
 		return buffer;
+	}
 	Object::Release(buffer);
 	return nullptr;
 }
@@ -219,7 +230,9 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			Log::Warn("Rewritten warp: no composition with the motion map");
 		if (pso.mapComposition && !create(QuadComposition, pso.quadComposition))
 			Log::Warn("Rewritten warp: no composition by quads");
-		if (pso.quadComposition && (!createSharp(SharpComposition, pso.sharpComposition) || !createSharp(SharpColumns, pso.sharpColumns) ||
+		// Where FakeMichau's pass is the sharper one, nothing ever runs these (SharpComposition)
+		const bool sharper = !device->sharpAlone;
+		if (sharper && pso.quadComposition && (!createSharp(SharpComposition, pso.sharpComposition) || !createSharp(SharpColumns, pso.sharpColumns) ||
 			!createSharp(SharpFull, pso.sharpFull[0], { 0 }) || !createSharp(SharpFull, pso.sharpFull[1], { 1 })))
 			Log::Warn("Sharper motion: no composition by quads");
 		if (pso.sharpFull[1] && (!createSharp(SharpHudless, pso.sharpHudless[0]) || !createSharp(SharpColumnsHudless, pso.sharpHudless[1]) ||
@@ -227,8 +240,8 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 			Log::Warn("Sharper motion: no composition by quads with the game's interface added");
 		if (pso.quadComposition && (!createSharp(QuadCompositionMade, pso.quadMade) || !createSharp(QuadCompositionReadsMade, pso.quadReadsMade) ||
 			!create(QuadCompositionList, pso.quadList) ||
-			!createSharp(SharpCompositionList, pso.sharpList) || !createSharp(SharpColumnsList, pso.sharpColumnsList) ||
-			!createSharp(SharpFullList, pso.sharpFullList[0], { 0 }) || !createSharp(SharpFullList, pso.sharpFullList[1], { 1 }) ||
+			(sharper && (!createSharp(SharpCompositionList, pso.sharpList) || !createSharp(SharpColumnsList, pso.sharpColumnsList) ||
+			!createSharp(SharpFullList, pso.sharpFullList[0], { 0 }) || !createSharp(SharpFullList, pso.sharpFullList[1], { 1 }))) ||
 			!CreateVariant(pso, layout, HudTilesBare, pso.hudTilesBare) || !CreateVariant(pso, layout, HudGrow, pso.hudGrow) ||
 			!CreateVariant(pso, layout, HudNear, pso.hudNear) || !CreateVariant(pso, layout, HudLayer, pso.hudLayer) ||
 			!CreateVariant(pso, layout, HudMadeRaw, pso.hudRaw) || !CreateVariant(pso, layout, HudMade, pso.hudMade[0]) ||
@@ -250,6 +263,18 @@ bool CreateOpticalPipeline(PipelineState& pso, const RootSignature& rs, std::spa
 	return CreateVariant(pso, layout, code, pso.optical);
 }
 
+// "Show Cleaner UI detection"'s kernel, which writes the output too. It's only made once it's asked for. False if it can't be
+bool ReadyHudShow(PipelineState& pso)
+{
+	if (!pso.hudShow && !pso.hudShowFailed && !(pso.packed ? CreateVariant(pso, pso.opticalLayout, AnyFormat(HudShow), pso.hudShow)
+		: CreateVariant(pso, pso.opticalLayout, HudShow, pso.hudShow)))
+	{
+		pso.hudShowFailed = true;
+		Log::Warn("Show Cleaner UI detection: not available");
+	}
+	return pso.hudShow != VK_NULL_HANDLE;
+}
+
 void CommandList::Emit(const DispatchInfo& info, const uint32_t* words, uint32_t count,
 	const std::vector<TunedWaits::Memory>* used)
 {
@@ -266,6 +291,7 @@ void CommandList::Emit(const DispatchInfo& info, const uint32_t* words, uint32_t
 	else
 		vk.vkCmdDispatch(cmd, x, y, z);
 	device->unflushed |= VK_ACCESS_SHADER_WRITE_BIT;
+	device->launched = VK_NULL_HANDLE;
 	if (used)
 		device->waits.Add(*used);
 	else
@@ -301,6 +327,9 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 				std::ranges::copy(HudListStart, list);
 			device->vk.vkCmdUpdateBuffer(cmd, hud->lists, 0, sizeof(start), start);
 			device->unflushed |= VK_ACCESS_TRANSFER_WRITE_BIT;
+			// By the game's image, bare already adds tiles to one of these lists (TunedHudBare.comp)
+			if (hud->bare.set && hud->lists == hud->watched)
+				Barrier(device, cmd);
 		}
 		Emit({ optical.motionMap, optical.mapLayout, optical.mapSet, optical.mapX, optical.mapY, 1 }, warp.words, warp.count);
 		if (hud)
@@ -333,19 +362,22 @@ void CommandList::FlushOptical(bool useOptical, bool map, const HudPasses* hud)
 			if (pass->set)
 				next[waiting++] = pass;
 	uint32_t done = 0;
+	bool launched = false; // the last thing recorded is the barrier after a launch, which the next one needs no other before
 	for (const Step& s : steps)
 	{
 		if (s.cuda)
 		{
 			uint64_t arguments[std::size(s.words) / 2];
 			memcpy(arguments, s.words, s.count * 4);
-			FullBarrier(device, cmd);
+			if (!std::exchange(launched, true))
+				FullBarrier(device, cmd);
 			if (done < waiting) // next to it
 				Emit(*next[done++], hud->words, MapWords);
 			Launch(device, cmd, *s.cuda, s.info.x, s.info.y, { arguments, s.count / 2 });
 			FullBarrier(device, cmd);
 			continue;
 		}
+		launched = false;
 		// The kernels of a layer with fewer products, one for every 16 channels of its output, run next to each other
 		const bool together = s.own && !s.waited && &s != &steps.back();
 		const bool more = !together && done < waiting;
@@ -373,7 +405,7 @@ bool CommandList::PrepareHud(HudImages& images)
 	if (!pso.hudMask || pso.hudFailed) // the last of its kernels to be created
 		return false;
 	const uint32_t width = optical.width, height = optical.height, tilesX = Groups(width, 16), tilesY = Groups(height, 16);
-	const auto keep = [&](Resource*& resource, Resource* created)
+	const auto release = [&](Resource*& resource, Resource* created = nullptr)
 	{
 		// Another output size: the GPU may still be using the one before
 		if (auto* old = std::exchange(resource, created))
@@ -381,6 +413,10 @@ bool CommandList::PrepareHud(HudImages& images)
 			std::scoped_lock lock(device->mutex);
 			device->held[device->poolSlot].push_back(old);
 		}
+	};
+	const auto keep = [&](Resource*& resource, Resource* created)
+	{
+		release(resource, created);
 		pso.hudFailed |= !created;
 	};
 	// A texel for every pixels x pixels of the output
@@ -410,8 +446,9 @@ bool CommandList::PrepareHud(HudImages& images)
 	// shaders/tuned/TunedHudLists.glsl: how each list starts, a uint per tile for each and for the pairs' stamps, two rows more, and what
 	// TunedHudBare.comp counts
 	const VkDeviceSize counted = HudLists * sizeof(HudListStart) + (VkDeviceSize(tilesX) * tilesY * (HudLists + 1) + tilesX * 2) * 4;
-	const VkDeviceSize bytes = counted + TunedMap::BareWatch::Bytes(tilesX, tilesY);
-	if (!pso.hudCounts || pso.hudBareTiles[0]->desc.Width != tilesX || pso.hudBareTiles[0]->desc.Height != tilesY)
+	// The small ones may be of another size with as many tiles
+	if (!pso.hudCounts || pso.hudBareTiles[0]->desc.Width != tilesX || pso.hudBareTiles[0]->desc.Height != tilesY ||
+		pso.hudSmalls[0]->desc.Width != Groups(width, 4) || pso.hudSmalls[0]->desc.Height != Groups(height, 4))
 	{
 		for (auto*& image : pso.hudBareTiles)
 			create(image, 16, DXGI_FORMAT_R8G8_UNORM);
@@ -419,7 +456,7 @@ bool CommandList::PrepareHud(HudImages& images)
 			create(image, 4, DXGI_FORMAT_R8_UNORM);
 		for (auto*& image : pso.hudSways)
 			create(image, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
-		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
+		keep(pso.hudLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Bytes(tilesX, tilesY)));
 		keep(pso.hudCounts, pso.hudFailed ? nullptr : CreateStorageBuffer(device, TunedMap::BareWatch::Counts * 4, D3D12_HEAP_TYPE_READBACK));
 		pso.hudPair = pso.barePair = 0; // nothing in them yet
 		pso.bareWatch = {};
@@ -455,6 +492,15 @@ bool CommandList::PrepareHud(HudImages& images)
 		if (images.byBare)
 		{
 			images.lists = images.bareLists;
+			if (pso.hudLayers[0] && (pso.hudLayers[0]->desc.Width != width || pso.hudLayers[0]->desc.Height != height))
+			{
+				// The ones of another size, which are of no use any more. They are created again if it doesn't go by the game's image
+				for (auto* image : { &pso.hudMasks[0], &pso.hudMasks[1], &pso.hudWides[0], &pso.hudWides[1], &pso.hudWays[0], &pso.hudWays[1],
+					&pso.hudLayers[0], &pso.hudLayers[1], &pso.hudScenes, &pso.hudTileMap, &pso.hudMades[0], &pso.hudMades[1], &pso.hudMadeTiles[0],
+					&pso.hudMadeTiles[1], &pso.hudMadeSmalls[0], &pso.hudMadeSmalls[1], &pso.hudMadeLists })
+					release(*image);
+				pso.hudPair = 0;
+			}
 			static std::atomic_bool logged = false;
 			if (!logged.exchange(true))
 				Log::Info("Cleaner UI: active, in the composition, by the game's HUDless image");
@@ -478,7 +524,7 @@ bool CommandList::PrepareHud(HudImages& images)
 		}
 		create(pso.hudScenes, 1, DXGI_FORMAT_R32_UINT);
 		create(pso.hudTileMap, 16, DXGI_FORMAT_R8_UNORM); // a group of the compositions
-		keep(pso.hudMadeLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, bytes));
+		keep(pso.hudMadeLists, pso.hudFailed ? nullptr : CreateStorageBuffer(device, counted + TunedMap::BareWatch::Bytes(tilesX, tilesY, false)));
 		pso.hudPair = 0; // nothing in them yet
 		return ready();
 	}
@@ -521,7 +567,8 @@ bool OverlapsResource(const Resource* a, const Resource* b)
 
 bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWriteDescriptorSet> writes, bool redirected)
 {
-	if (!info.set || !rootSignature || allocator || route.written || !Plugin::options.opticalCompose ||
+	// The last composition has none yet: here it takes one of its own (Dispatch)
+	if ((!info.set && !pipeline->finalComposition) || !rootSignature || allocator || route.written || !Plugin::options.opticalCompose ||
 		Plugin::options.profile || capturing || pipeline->rootWords > 51 ||
 		rootWords.size() != pipeline->rootWords)
 		return false;
@@ -645,7 +692,9 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		}
 		optical.fast = Plugin::options.fastWarp && pipeline->fastOptical;
 		optical.warp = { pipeline->optical, pipeline->layout, info.set, info.x, info.y, info.z };
-		if (optical.fast || !pipeline->optical)
+		if (optical.fast && pipeline->fastOwn && info.layout == pipeline->mapLayout) // Dispatch's OwnWarp, with the same descriptors
+			optical.warp = { pipeline->fastOptical, info.layout, info.set, info.x, info.y, info.z };
+		else if (optical.fast || !pipeline->optical)
 			optical.warp = OwnWarp(pipeline->fastOptical, info, writes);
 		if (!optical.warp.set)
 			return false;
@@ -832,14 +881,13 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 		passes.lists = images.lists.buffer;
 		std::copy_n(pc, MapWords, passes.words);
 		// The pair's stamp, and whether there's a mask of a pair before. By the game's image, whether there are the tiles of the one right
-		// before: if it's only looked at, it doesn't matter
-		passes.words[31] = uint32_t(device->uiPair % 255) + 1;
-		if (images.byBare ? pipeline->barePair + 1 == device->uiPair : TunedMap::Remembered(pipeline->hudPair, device->uiPair))
-			passes.words[31] += 256;
+		// before, also if it's only looked at
+		const uint32_t stamp = uint32_t(device->uiPair % 255) + 1, stampBare = stamp + (pipeline->barePair + 1 == device->uiPair ? 256 : 0);
+		passes.words[31] = images.byBare ? stampBare : stamp + (TunedMap::Remembered(pipeline->hudPair, device->uiPair) ? 256 : 0);
 		// Which of its two counts of a pair TunedHudBare.comp writes and TunedHudTiles.comp reads: the image of its tiles' number
 		std::copy_n(passes.words, MapWords, passes.bareWords);
 		passes.bareWords[0] = 2 * (pipeline->barePair == device->uiPair ? pipeline->bareCurrent : pipeline->bareCurrent ^ 1);
-		passes.bareWords[1] = 0;
+		passes.bareWords[1] = 0, passes.bareWords[31] = stampBare;
 		// Whether that one lists the tiles whose interface moves, v11.7's passes had a list there; the other counts, once per pair; and
 		// whether the image is known to be of use, as the ones made here are
 		if (images.byBare)
@@ -867,12 +915,11 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			passes.watched = images.bareLists.buffer;
 			passes.counts = images.counts;
 			passes.counted = images.counted;
-			pipeline->bareCurrent ^= 1;
-			pipeline->barePair = device->uiPair;
 			if (images.byBare)
 			{
 				// What the game draws in both images
 				n = 0;
+				addImage(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[0]);
 				addImage(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images.game.bare[1]);
 				addImage(19, VK_DESCRIPTOR_TYPE_SAMPLER, &optical.sampler);
 				addImage(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &optical.colors[0]);
@@ -1022,6 +1069,11 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 	const bool packed = optical.packed;
 	const auto plain = !sharp ? pipeline->quadList : optical.full ? pipeline->sharpFullList[optical.columns]
 		: optical.columns ? pipeline->sharpColumnsList : pipeline->sharpList;
+	if (passes.bare.set)
+	{
+		pipeline->bareCurrent ^= 1;
+		pipeline->barePair = device->uiPair;
+	}
 	FlushOptical(true, map, hud ? &passes : nullptr); // which forgets them
 	if (hud)
 	{
@@ -1036,6 +1088,17 @@ bool CommandList::OpticalDispatch(const DispatchInfo& info, std::span<const VkWr
 			tiles(pipeline->quadDrawn, DrawnTiles);
 			tiles(pipeline->quadMarks, MarkTiles);
 			tiles(pipeline->quadSway, MaskTiles);
+			if (Plugin::options.cleanUiOverlay && ReadyHudShow(*pipeline))
+			{
+				Barrier(device, cmd, {}, true); // over what they wrote
+				for (const auto list : { MaskTiles, LayerTiles, DrawnTiles, MarkTiles, ReadTiles })
+				{
+					uint32_t words[MapWords];
+					std::copy_n(pc, MapWords, words);
+					words[0] = list;
+					Emit({ pipeline->hudShow, pipeline->opticalLayout, set, HudListAt(list), 0, 0, images.lists.buffer }, words, MapWords);
+				}
+			}
 		}
 	}
 	else if (quads)

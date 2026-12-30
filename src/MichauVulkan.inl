@@ -10,7 +10,7 @@ constexpr uint32_t MichauStrength = 100; // of Cleaner UI, in %, his default
 const char* MichauKernelFailed(const uint8_t* blob)
 {
 	const auto among = [blob](std::initializer_list<const uint8_t*> kernels) { return std::ranges::find(kernels, blob) != kernels.end(); };
-	if (among({ XeFGCentre, SharpBlendCentre }))
+	if (among({ XeFGCentre, XeFGCentreSums, XeFGCentreMoves, SharpBlendCentre }))
 	{
 		port.centreFailed = true;
 		return "Cleaner UI's middle of the screen";
@@ -87,6 +87,9 @@ uint32_t MichauCentreSide(uint32_t width, uint32_t height)
 	return side < 128 ? (height >= 256 && width >= 256 ? 128u : 0u) : side > width ? 0u : side;
 }
 
+// Where it starts. On whole quads, and in the middle: XeFGCentre.hlsl looks for what is on both sides of it
+constexpr uint32_t MichauCentreFrom(uint32_t output, uint32_t side) { return (output - side) / 2 & ~1u; }
+
 // The square of the game's two images without interface, in buffers for XeFGCentre.hlsl. ten: the frames are of 10 bits. False: there are none
 // of the output's size and with the frames' values
 bool CopyCentres(Recording& r, uint32_t width, uint32_t height, uint32_t side, bool ten, uint32_t& format)
@@ -117,8 +120,7 @@ bool CopyCentres(Recording& r, uint32_t width, uint32_t height, uint32_t side, b
 	for (int i = 0; i < 2; i++)
 		if (!MichauBuffer(port.centreBare[i], uint64_t(side) * side * 4))
 			return false;
-	// On whole tiles and quads
-	const uint32_t left = (width - side) / 2 & ~7u, top = (height - side) / 2 & ~7u;
+	const uint32_t left = MichauCentreFrom(width, side), top = MichauCentreFrom(height, side);
 	const D3D12_BOX box{ left, top, 0, left + side, top + side, 1 };
 	// D3D12OnVk's images are in one layout for all of this, and its buffers in no state
 	for (int i = 0; i < 2; i++)
@@ -151,10 +153,10 @@ void RecordStillUi(Recording& r, const std::vector<uint32_t>& constants, bool ce
 	find(XeFGStillUi, (columns + 1) / 2, rows);
 	find(XeFGPanels, (panelColumns + 15) / 16, (panelRows + 7) / 8);
 
+	const uint32_t side = MichauCentreSide(width, height);
+	const uint32_t square[] = { width, height, MichauCentreFrom(width, side), MichauCentreFrom(height, side), side, port.centreFormat };
 	if (centre)
 	{
-		const uint32_t side = MichauCentreSide(width, height);
-		const uint32_t square[] = { width, height, (width - side) / 2 & ~7u, (height - side) / 2 & ~7u, side, port.centreFormat };
 		Use(r.list, K(XeFGCentre));
 		setConstants(r.list, 0, UINT(std::size(square)), square, 0);
 		setTable(r.list, 1, inputs[0]);
@@ -174,11 +176,23 @@ void RecordStillUi(Recording& r, const std::vector<uint32_t>& constants, bool ce
 			setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
 			dispatch(r.list, x, y, 1);
 		};
+	// The middle's own two, which go by its tiles alone: whether its interface moves (his c2ee449)
+	const auto middle = [&](const uint8_t* kernel)
+		{
+			if (!centre)
+				return;
+			Use(r.list, K(kernel));
+			setConstants(r.list, 0, UINT(std::size(square)), square, 0);
+			setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+			dispatch(r.list, (side / 8 + 7) / 8, (side / 8 + 7) / 8, 1);
+		};
 	UavBarrier(r.list);
 	settle(XeFGPanelsFound, (panelColumns + 15) / 16, (panelRows + 7) / 8);
 	settle(XeFGStillUiKnown, (columns + 7) / 8, (rows + 7) / 8);
+	middle(XeFGCentreSums);
 	UavBarrier(r.list);
 	settle(XeFGStillUiGrown, (columns + 7) / 8, (rows + 7) / 8);
+	middle(XeFGCentreMoves);
 }
 
 // XeFG's stem by the motion map, for which XeFG's own blend couldn't run afterwards: only once the sharp blend ran after this stem, which says
@@ -229,9 +243,10 @@ bool RecordMichauStem(Recording& r)
 		B(XeFGPanels), B(XeFGPanelsFound), MichauBlend(half, whole, true) });
 	if (still)
 	{
-		// Twenty words for each 16x16 pixels, for the panels eight for each 4x4, and the middle square's tiles and two images
+		// Twenty words for each 16x16 pixels, for the panels eight for each 4x4, and the middle square's tiles, six words
+		// each, and two images
 		const uint64_t size = uint64_t((shownWidth + 15) / 16) * ((shownHeight + 15) / 16) * 20 * 4 +
-			uint64_t((shownWidth + 3) / 4) * ((shownHeight + 3) / 4) * 8 * 4 + (uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2) * 4;
+			uint64_t((shownWidth + 3) / 4) * ((shownHeight + 3) / 4) * 8 * 4 + (uint64_t(side / 8) * (side / 8) * 6 + uint64_t(side) * side * 2) * 4;
 		// Its planes go by the output's size, and what is known is kept from pair to pair: of another one it would be read as interface that
 		// isn't there. A new buffer is all zeros
 		if (port.stillUi && (port.stillSize[0] != shownWidth || port.stillSize[1] != shownHeight))
@@ -252,7 +267,8 @@ bool RecordMichauStem(Recording& r)
 	{
 		// The copies go first, whatever is on the list
 		const bool ten = r.stem.shader->known->size == 42068;
-		port.centreMade = !port.centreFailed && r.uiBare[0] && r.uiBare[1] && Ready(device.Get(), { B(XeFGCentre), B(SharpBlendCentre) }) &&
+		port.centreMade = !port.centreFailed && r.uiBare[0] && r.uiBare[1] && Ready(device.Get(), { B(XeFGCentre), B(XeFGCentreSums),
+			B(XeFGCentreMoves), B(SharpBlendCentre) }) &&
 			CopyCentres(r, shownWidth, shownHeight, side, ten, port.centreFormat);
 	}
 
@@ -354,8 +370,8 @@ Result RecordMichauBlend(Recording& r, const Capture& blend)
 		const uint32_t side = MichauCentreSide((*s)[8], (*s)[9]);
 		uint32_t middle[std::size(constants)];
 		std::ranges::copy(constants, middle);
-		middle[30] = ((*s)[8] - side) / 2 & ~7u;
-		middle[31] = ((*s)[9] - side) / 2 & ~7u;
+		middle[30] = MichauCentreFrom((*s)[8], side);
+		middle[31] = MichauCentreFrom((*s)[9], side);
 		middle[32] = side;
 		UavBarrier(r.list);
 		run(SharpBlendCentre, middle, side / 16, side / 16);

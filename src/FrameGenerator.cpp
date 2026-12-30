@@ -10,8 +10,10 @@
 #include "NvCuda.h"
 #include "Plugin.h"
 #include "Util.h"
+#include "Vkd3d.h"
 #include "XeFGModel16.h"
 #include "XeFGModels.h"
+#include "shaders/Distort.h"
 #include "shaders/HalfInputs.h"
 #include "shaders/HdrConvert.h"
 #include "shaders/tuned/TunedScaledInputs.h"
@@ -59,6 +61,7 @@ static std::mutex creation;
 FrameGenerator::Context::Context()
 {
 	Plugin::hudlessColors = Plugin::HudlessColors::Own; // its first images are the game's
+	Plugin::hudlessTrust = 0, Plugin::hudlessRough = Plugin::hudlessHeld = false;
 }
 
 FrameGenerator::Context::~Context()
@@ -457,18 +460,39 @@ static DXGI_FORMAT VectorViewFormat(DXGI_FORMAT format)
 	}
 }
 
-// Whether CaptureHalf's shaders can read this depth and these motion vectors: plain 2D textures of formats with a view
+// The same for distortion fields, which come in low precision formats too
+static DXGI_FORMAT FieldViewFormat(DXGI_FORMAT format)
+{
+	switch (TypedFormat(format))
+	{
+	case DXGI_FORMAT_R16G16B16A16_UNORM:
+	case DXGI_FORMAT_R16G16B16A16_SNORM:
+	case DXGI_FORMAT_R16G16_UNORM:
+	case DXGI_FORMAT_R16G16_SNORM:
+	case DXGI_FORMAT_R10G10B10A2_UNORM:
+	case DXGI_FORMAT_R8G8B8A8_UNORM:
+	case DXGI_FORMAT_R8G8B8A8_SNORM:
+	case DXGI_FORMAT_R8G8_UNORM:
+	case DXGI_FORMAT_R8G8_SNORM:
+		return TypedFormat(format);
+	default:
+		return VectorViewFormat(format);
+	}
+}
+
+// Whether a shader can read a texture of the game's, in a format with a view: a plain 2D one
 // ponytail: on Vulkan the game's images are taken to allow sampling, a Vulkan image can't be asked for its usage
+static bool Readable(const D3D12_RESOURCE_DESC& desc)
+{
+	return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
+		!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+}
+
+// Whether CaptureHalf's shaders can read this depth and these motion vectors
 static bool InputsReadable(ID3D12Resource* depth, ID3D12Resource* mvecs)
 {
 	const auto depthDesc = depth->GetDesc(), vectorDesc = mvecs->GetDesc();
-	const auto readable = [](const D3D12_RESOURCE_DESC& desc)
-		{
-			return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 &&
-				!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
-		};
-
-	return readable(depthDesc) && readable(vectorDesc) && DepthViewFormat(depthDesc.Format) != DXGI_FORMAT_UNKNOWN &&
+	return Readable(depthDesc) && Readable(vectorDesc) && DepthViewFormat(depthDesc.Format) != DXGI_FORMAT_UNKNOWN &&
 		VectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
 }
 
@@ -768,20 +792,27 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	const std::span<const uint32_t> constants = scaled ? std::span<const uint32_t>(scaledConstants) : halfConstants;
 	ID3D12DescriptorHeap* heaps[] = { halfPass.heap.Get() };
 
-	Barrier(cmdList, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	Barrier(cmdList, mvecs, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	Barrier(cmdList, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Barrier(cmdList, frame.mvecs.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	// All four at once: on D3D12OnVk each call with an image of the game's is a barrier of its own
+	D3D12_RESOURCE_BARRIER barriers[4]{};
+	const auto transition = [&](uint32_t i, ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+		{
+			barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barriers[i].Transition = { resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
+		};
+	transition(0, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	transition(1, mvecs, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	transition(2, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	transition(3, frame.mvecs.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	cmdList->ResourceBarrier(4, barriers);
 	cmdList->SetDescriptorHeaps(1, heaps);
 	cmdList->SetComputeRootSignature(halfPass.rootSignature.Get());
 	cmdList->SetPipelineState(halfPass.pipeline.Get());
 	cmdList->SetComputeRoot32BitConstants(0, (UINT)constants.size(), constants.data(), 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	cmdList->Dispatch((half.x + 7) / 8, (half.y + 7) / 8, 1);
-	Barrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
-	Barrier(cmdList, mvecs, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
-	Barrier(cmdList, frame.depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
-	Barrier(cmdList, frame.mvecs.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
+	for (auto& barrier : barriers)
+		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+	cmdList->ResourceBarrier(4, barriers);
 
 	// The vectors are still in pixels of their source
 	data.motionVectorScale[0] *= (float)half.x / (float)vectorSize.x;
@@ -901,6 +932,144 @@ static xefgd_resource_t Subrect(const NGXParameter& params, const char* name, ID
 	}
 
 	return subrect;
+}
+
+// Distorts depth and motion vectors like the game's image, by the field it gives (shaders/Distort.hlsl): into
+// frame.distortedDepth and distortedMvecs, both of the depth's size and left in InputState like the game's own, and their
+// regions in frame.data. XeFG has no input for such a field, the two don't fit the image otherwise.
+//
+// From FakeMichau's 3c28bae. Never a second time: OptiScaler only distorts them for its own outputs, and where it gives the field
+// to a plugin the two are still the game's.
+//
+// False when that can't be done: they are used undistorted
+bool FrameGenerator::DistortInputs(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* field, const NGXParameter& params,
+	ID3D12Resource* depth, ID3D12Resource* mvecs, Frame& frame)
+{
+	auto& data = frame.data;
+	const auto depthDesc = depth->GetDesc(), vectorDesc = mvecs->GetDesc(), fieldDesc = field->GetDesc();
+	const DXGI_FORMAT fieldFormat = FieldViewFormat(fieldDesc.Format);
+	const bool integers = depthDesc.Format == DXGI_FORMAT_R32_UINT;
+	// valarck: CaptureHalf doesn't take a depth of integers (Streamline's copy, MakeReadableDepth), this pass has a shader for it
+	const DXGI_FORMAT depthFormat = integers ? DXGI_FORMAT_R32_UINT : DepthViewFormat(depthDesc.Format);
+	const DXGI_FORMAT vectorFormat = VectorViewFormat(vectorDesc.Format);
+	auto& pass = distortPasses[integers];
+
+	static bool logged = false;
+	if (!std::exchange(logged, true))
+		Log::Info("The game gives a distortion field: {}x{}, format {}, for depth {}x{} and motion vectors {}x{}", fieldDesc.Width,
+			fieldDesc.Height, (uint32_t)fieldDesc.Format, data.depth.size.x, data.depth.size.y, data.motionVectors.size.x,
+			data.motionVectors.size.y);
+
+	if (pass.failed)
+		return false;
+
+	if (!Readable(depthDesc) || !Readable(vectorDesc) || !Readable(fieldDesc) || depthFormat == DXGI_FORMAT_UNKNOWN ||
+		vectorFormat == DXGI_FORMAT_UNKNOWN || fieldFormat == DXGI_FORMAT_UNKNOWN)
+	{
+		static bool warned = false;
+		if (!std::exchange(warned, true))
+			Log::Warn("Distortion field: a shader can't read it (format {}, flags {:X}), depth {} ({:X}) or motion vectors {} ({:X}), "
+				"going without it", (uint32_t)fieldDesc.Format, (uint32_t)fieldDesc.Flags, (uint32_t)depthDesc.Format,
+				(uint32_t)depthDesc.Flags, (uint32_t)vectorDesc.Format, (uint32_t)vectorDesc.Flags);
+		return false;
+	}
+
+	if (!pass.pipeline)
+	{
+		const auto shader = integers ? D3D12_SHADER_BYTECODE{ DistortUint, sizeof(DistortUint) }
+			: D3D12_SHADER_BYTECODE{ Distort, sizeof(Distort) };
+		if (HRESULT hr = CreatePass(pass, shader, 5); FAILED(hr))
+		{
+			Log::Warn("Distortion field: the pass couldn't be created ({:X}), going without it", (uint32_t)hr);
+			return false;
+		}
+	}
+
+	const auto size = data.depth.size, vectorSize = data.motionVectors.size;
+	D3D12_RESOURCE_DESC desc{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, size.x, size.y, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 },
+		D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
+
+	if (!Ensure(device.Get(), frame.distortedDepth, desc))
+		return false;
+
+	desc.Format = DXGI_FORMAT_R16G16_FLOAT;
+
+	if (!Ensure(device.Get(), frame.distortedMvecs, desc))
+		return false;
+
+	auto region = Subrect(params, "BidirectionalDistortionField", field);
+	if (uint64_t(region.base.x) + region.size.x > fieldDesc.Width || uint64_t(region.base.y) + region.size.y > fieldDesc.Height)
+		region = { nullptr, {}, { (uint32_t)fieldDesc.Width, fieldDesc.Height } };
+
+	// Low precision formats come with a formula to convert them
+	float scale = 1.0f, bias = 0.0f;
+	if (params.GetOr<uint32_t>("DLSSG.BidirectionalDistortionFieldLowPrecision.IsLowPrecision", 0))
+	{
+		scale = params.GetOr("DLSSG.BidirectionalDistortionFieldLowPrecision.Scale", 1.0f);
+		bias = params.GetOr("DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", 0.0f);
+	}
+
+	const uint32_t increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	const uint32_t first = (pass.next++ % pass.sets) * 5;
+	auto cpu = pass.heap->GetCPUDescriptorHandleForHeapStart();
+	auto gpu = pass.heap->GetGPUDescriptorHandleForHeapStart();
+	cpu.ptr += size_t(first) * increment;
+	gpu.ptr += uint64_t(first) * increment;
+
+	const auto read = [&](ID3D12Resource* resource, DXGI_FORMAT format)
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC view{ format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING };
+			view.Texture2D.MipLevels = 1;
+			device->CreateShaderResourceView(resource, &view, cpu);
+			cpu.ptr += increment;
+		};
+	const auto write = [&](ID3D12Resource* resource, DXGI_FORMAT format)
+		{
+			const D3D12_UNORDERED_ACCESS_VIEW_DESC view{ format, D3D12_UAV_DIMENSION_TEXTURE2D };
+			device->CreateUnorderedAccessView(resource, nullptr, &view, cpu);
+			cpu.ptr += increment;
+		};
+
+	read(depth, depthFormat);
+	read(mvecs, vectorFormat);
+	read(field, fieldFormat);
+	write(frame.distortedDepth.Get(), DXGI_FORMAT_R32_FLOAT);
+	write(frame.distortedMvecs.Get(), DXGI_FORMAT_R16G16_FLOAT);
+
+	// The field is in the units of the motion vectors, the shader wants both in UVs
+	const float toUv[2] = { data.motionVectorScale[0] / vectorSize.x, data.motionVectorScale[1] / vectorSize.y };
+	const struct
+	{
+		xefgd_2d_t depthBase, depthSize, vectorBase, vectorSize, fieldBase, fieldSize;
+		float fieldScale[2], fieldBias[2], vectorScale[2];
+	} constants{ data.depth.base, size, data.motionVectors.base, vectorSize, region.base, region.size,
+		{ scale * toUv[0], scale * toUv[1] }, { bias * toUv[0], bias * toUv[1] }, { toUv[0], toUv[1] } };
+	static_assert(sizeof(constants) == 18 * 4);
+
+	ID3D12DescriptorHeap* heaps[] = { pass.heap.Get() };
+	ID3D12Resource* const sources[] = { depth, mvecs, field };
+	ID3D12Resource* const targets[] = { frame.distortedDepth.Get(), frame.distortedMvecs.Get() };
+
+	for (auto source : sources)
+		Barrier(cmdList, source, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	for (auto target : targets)
+		Barrier(cmdList, target, XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	cmdList->SetDescriptorHeaps(1, heaps);
+	cmdList->SetComputeRootSignature(pass.rootSignature.Get());
+	cmdList->SetPipelineState(pass.pipeline.Get());
+	cmdList->SetComputeRoot32BitConstants(0, sizeof(constants) / 4, &constants, 0);
+	cmdList->SetComputeRootDescriptorTable(1, gpu);
+	cmdList->Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
+	for (auto source : sources)
+		Barrier(cmdList, source, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
+	for (auto target : targets)
+		Barrier(cmdList, target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, InputState);
+
+	// The vectors are in pixels of the depth's size now
+	data.motionVectorScale[0] = data.motionVectorScale[1] = 1.0f;
+	data.depth = { nullptr, {}, size };
+	data.motionVectors = { nullptr, {}, size };
+	return true;
 }
 
 static XMFLOAT3 GetVector(const NGXParameter& params, const char* name)
@@ -1099,6 +1268,7 @@ int32_t FrameGenerator::PickModel(uint32_t frameCount)
 	{
 		const uint32_t gpu = RealVendor::PciIds(device.Get());
 		const bool intel = gpu >> 16 == RealVendor::Intel;
+		logsTimes = gpu >> 16 == 0x10DE && !D3D12OnVk::IsDevice(device.Get());
 		const bool xmx = intel && HasXmx(gpu & 0xFFFF, cm);
 		autoMultiFrame = intel && !xmx;
 		Plugin::intel = intel;
@@ -1260,130 +1430,6 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.unetThreeQuarters = dots;
 	// LinAlg's kernels are the only ones without a U-Net at 1/2
 	offers.unetScale = (port ? waveMatrix != WaveMatrix::Path::LinAlg : model == XeFGModels::Hlsl) && !failed.scale;
-}
-
-// NVIDIA's driver watches shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has no
-// time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's for
-// the whole device, the game's shaders too. It stays asked for as long as the rewritten warp is on: left to the driver again after a while,
-// as v18.1 to v21 did, an RTX card's cost went from 0.66 to 0.95 ms within four seconds (its log), and it never came down
-struct DriverRequest
-{
-	std::mutex mutex;
-	ID3D12Device* device = nullptr; // only to be compared, it may be gone
-	Microsoft::WRL::ComPtr<ID3D12Device6> asked; // the one it's asked of, for as long as it is
-	bool usable = false, watched = false;
-	BOOL more = FALSE;
-	ULONGLONG at = 0, seen = 0; // the last time it was asked, and the last time a frame was generated by the dll's warps
-	uint32_t lines = 0;
-
-	bool Logs()
-	{
-		constexpr uint32_t Lines = 40;
-		return lines < Lines && ++lines;
-	}
-
-	// With mutex held
-	void Leave(const char* why)
-	{
-		if (!asked)
-			return;
-		asked->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
-		asked = nullptr;
-		more = FALSE;
-		if (Logs())
-			Log::Info("Driver optimization: up to the driver again, {}", why);
-	}
-
-	// A game may stop generating frames without a word, in its menus or for good
-	void Watch()
-	{
-		constexpr ULONGLONG IdleMs = 10000;
-		if (watched)
-			return;
-		PinThisModule(); // the thread runs its code
-		try
-		{
-			std::thread([this]
-				{
-					for (;;)
-					{
-						Sleep(1000);
-						std::scoped_lock guard(mutex);
-						if (asked && GetTickCount64() - seen > IdleMs)
-							Leave("no frames are generated");
-						if (!asked)
-						{
-							watched = false;
-							return;
-						}
-					}
-				}).detach();
-			watched = true;
-		}
-		catch (const std::exception&) {} // it stays until the feature is released
-	}
-};
-
-// Never destroyed: at process exit the device may be gone before
-static DriverRequest& driver = *new DriverRequest;
-
-// warps: whether the dll's own are what runs, which it is for
-static void DriverOptimizes(ID3D12Device* device, bool warps)
-{
-	constexpr ULONGLONG IntervalMs = 1000, WatchMs = 60000;
-	auto& state = driver;
-	std::scoped_lock guard(state.mutex);
-
-	const ULONGLONG now = GetTickCount64();
-	if (state.device != device)
-	{
-		state.Leave("another device generates the frames");
-		state.device = device;
-		state.usable = !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE;
-	}
-	if (!state.usable)
-		return;
-
-	if (!Plugin::options.driverOptimizes || !warps)
-		return state.Leave("it isn't needed");
-	state.seen = now;
-	if (state.asked && now - state.at < IntervalMs)
-		return;
-
-	Microsoft::WRL::ComPtr<ID3D12Device6> device6 = state.asked;
-	if (!device6 && FAILED(device->QueryInterface(IID_PPV_ARGS(&device6))))
-	{
-		state.usable = false;
-		return;
-	}
-
-	BOOL more = FALSE;
-	const HRESULT result = device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS,
-		D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
-	state.at = now;
-	if (FAILED(result))
-	{
-		if (state.Logs())
-			Log::Warn("Driver optimization: it can't be asked for ({:08X})", uint32_t(result));
-		state.asked = nullptr;
-		state.usable = false;
-		return;
-	}
-	if ((!state.asked || !more != !state.more) && state.Logs())
-	{
-		Log::Info("Driver optimization: {}, the driver {}", state.asked ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
-		Timing::Watch(WatchMs); // to log what comes of it. Not every time it goes on: that has the GPU timed all along
-	}
-	state.asked = std::move(device6);
-	state.more = more;
-	state.Watch();
-}
-
-void FrameGenerator::LeaveDriver()
-{
-	std::scoped_lock guard(driver.mutex);
-	driver.Leave("frame generation is off");
-	driver.device = nullptr;
 }
 
 bool FrameGenerator::CreateContext()
@@ -1593,12 +1639,23 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.model = PickModel(frameCount);
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
+	// NVIDIA's driver may compile the same shaders again while they run: the log has the GPU times for a while after frame generation starts,
+	// or goes on after a menu
+	if (logsTimes)
+	{
+		constexpr ULONGLONG RestMs = 10000;
+		constexpr uint32_t WatchMs = 60000;
+		const ULONGLONG now = GetTickCount64();
+		if (!lastReal || now - lastReal > RestMs)
+			Timing::Watch(WatchMs);
+		lastReal = now;
+	}
 	// 16-bit HDR is HDR10 for XeFG (Hdr16). Not for other formats, which the dll's kernels don't write. Only what asks for them first makes a new context: turning them off and on again is a matter of not using them
-	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()) &&
+	const auto ownPasses = [&] { return !D3D12OnVk::IsDevice(device.Get()) &&
 		(wanted.format == DXGI_FORMAT_R8G8B8A8_UNORM || wanted.format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 			wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM || wanted.format == DXGI_FORMAT_R16G16B16A16_FLOAT) &&
-		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp));
-	DriverOptimizes(device.Get(), wanted.ownPasses && Plugin::offers.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp);
+		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp)); };
+	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && ownPasses();
 	static bool ownLogged = false;
 	if (const bool optical = Plugin::options.opticalCompose, fast = Plugin::options.fastWarp; !ownLogged && (optical || fast) &&
 		!wanted.ownPasses && wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()))
@@ -1630,6 +1687,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			settings.model = settings.model == XeFGModels::CmMultiFrame && !Plugin::ModelFailed(XeFGModels::Cm) ? XeFGModels::Cm
 				: XeFGModels::Hlsl;
 			settings.waveMatrix = PickWaveMatrix(device.Get(), settings.model);
+			settings.ownPasses = settings.model == XeFGModels::Hlsl && ownPasses(); // or the next real frame would make a new context for them
 			createFailed = !CreateContext();
 		}
 
@@ -1713,6 +1771,15 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	else if (!paired)
 		captured = Capture(device.Get(), copies, backbuffer, BackbufferState, frame.backbuffer);
 
+	// Ahead of everything that reads the two. From here on they are the distorted ones, in the same state
+	const auto field = params.GetOr<ID3D12Resource*>("DLSSG.BidirectionalDistortionField", nullptr);
+	const bool distorted = field && DistortInputs(cmdList, field, params, depth, mvecs, frame);
+	if (distorted)
+	{
+		depth = frame.distortedDepth.Get();
+		mvecs = frame.distortedMvecs.Get();
+	}
+
 	const bool inputPasses = XeFGModels::Get(settings.model).smallInputs;
 	const Reduce reduce = inputPasses ? HalfUsable(depth, mvecs, data) : Reduce::None;
 	const bool halfUsable = reduce != Reduce::None;
@@ -1772,7 +1839,19 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	Plugin::offers.columnSplatFits = depthInverted && (smallInputs() || (D3D12OnVk::IsDevice(device.Get()) && !(sharpAlone && Plugin::options.sharpBlend)));
 	frame.padSplat = inputPasses && smallInputs() && !columns;
 
-	if (!frame.halved)
+	if (distorted)
+	{
+		Barrier(cmdList, depth, InputState, XeFGInputState);
+		Barrier(cmdList, mvecs, InputState, XeFGInputState);
+
+		// The dll's own already, nothing to copy
+		if (!frame.halved)
+		{
+			std::swap(frame.depth, frame.distortedDepth);
+			std::swap(frame.mvecs, frame.distortedMvecs);
+		}
+	}
+	else if (!frame.halved)
 	{
 		captured &= Capture(device.Get(), copies, depth, InputState, frame.depth, true);
 		captured &= Capture(device.Get(), copies, mvecs, InputState, frame.mvecs);
@@ -1922,8 +2001,14 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (uploads && Plugin::options.xmxTimeTest && XeFG::SupportsTime())
 		time = uploads->Sets() % 2 ? 0.45f : 0.55f;
 
+	// Where the pair's first frame goes straight into the game's output, there's no use for a texture of ours for it
+	if (frameIndex == 1)
+		direct = DirectOutputUsable(output, frameCount);
 	for (uint32_t i = 0; i < frameCount; i++)
 	{
+		if (!i && (direct || (frameIndex > 1 && context->outputPtrs[0])))
+			continue;
+
 		if (!context->outputs[i])
 			context->outputs[i] = CreateTexture(device.Get(), outputDesc, OutputState, L"dlssg-to-xefg output");
 
@@ -1975,8 +2060,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			context->outputPtrs[i] = context->outputs[i].Get();
 	if (frameIndex == 1)
 	{
-		direct = DirectOutputUsable(output, frameCount);
-		context->firstOutput = direct && context->mfgCopies ? output : nullptr;
+		// A wrapped one would be gone with its evaluation, and the pair's others still give it to XeFG
+		context->firstOutput = direct && frameCount > 1 ? output : nullptr;
 		if (direct)
 			context->outputPtrs[0] = output;
 	}
@@ -2306,8 +2391,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		if (!context || !context->pairValid)
 			NetworkPort::ResetReuse();
 
+		// Only vkd3d-proton's own devices have this interface
+		Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice> interop;
+		const auto vkd3d = D3D12OnVk::IsDevice(device.Get()) ? D3D12OnVk::OnVkd3d(device.Get()) ? Plugin::Vkd3d::Vulkan : Plugin::Vkd3d::None
+			: SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&interop))) ? Plugin::Vkd3d::D3D12 : Plugin::Vkd3d::None;
 		Plugin::Report({ settings.width, settings.height, frameCount,
-			settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model, settings.waveMatrix, context == nullptr, Hdr16() });
+			settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model, settings.waveMatrix, context == nullptr, Hdr16(), vkd3d });
 
 		if (realAfterCapture)
 			writeReal();

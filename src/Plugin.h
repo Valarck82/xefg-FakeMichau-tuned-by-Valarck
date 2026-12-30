@@ -66,7 +66,8 @@ namespace Plugin
 		std::atomic_bool xmxTimeTest = false;
 		// Not saved
 		std::atomic_bool debugLines = false;
-		// FakeMichau's Show: colors what his Cleaner UI found, in the Vulkan games where that one runs (MichauVulkan.inl)
+		// Colors what Cleaner UI found: ours by the game's HUDless image (shaders/tuned/TunedHudShow.comp), and FakeMichau's in the Vulkan games
+		// where that one runs, as his Show did (MichauVulkan.inl)
 		std::atomic_bool cleanUiOverlay = false;
 
 		// This fork's speed-ups. Where nothing is saved, they're as Apply recommended leaves them: the ones that
@@ -101,28 +102,25 @@ namespace Plugin
 		// unetScale (NetworkPort's RecordUNet). Ini key UNetSideHalf. Off by default and left out of the presets
 		std::atomic_bool unetSideHalf = false;
 
-		// Part of Quality tweaks. The Vulkan path validates each warp/composition pair.
+		// Always on. The Vulkan path validates each warp/composition pair.
 		std::atomic_bool opticalCompose = true;
 		std::atomic_bool opticalActive = false; // Last composition, not persisted
 
 		// XeFG's warp (42068B) rewritten for RDNA 2 (TunedWarp.inl): the same bytes with about half the
 		// instructions. With opticalCompose none of its images is stored, and the composition blends the colors without the
 		// rounding to 10 bits they had there: up to 1/1023 of difference, towards the exact blend.
-		// Part of Quality tweaks.
+		// Always on.
 		// In the wave size the driver picks
 		std::atomic_bool fastWarp = true;
 		std::atomic<int32_t> fastWarpActive = 0; // Last warp: 0 XeFG's, 1 rewritten, 2 by the motion map. Not persisted
-		// With the rewritten warp on, NVIDIA's driver is asked to keep optimizing the shaders, whatever the CPU is doing
-		// (FrameGenerator.cpp). Not in the menu: only the ini key DriverOptimizes turns it off
-		std::atomic_bool driverOptimizes = true;
 
 		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
-		// (TunedProducts.h), at any size. Part of Quality tweaks
+		// (TunedProducts.h), at any size. Always on
 		std::atomic_bool fastNetworks = true;
-		// Dedicated RDNA 2 kernels. The preference is independent of Quality tweaks. Off unless chosen: damaged images were reported
-		// with it, and the cause isn't known
-		std::atomic_bool acoEnabled = false;
+		// Dedicated RDNA 2 kernels, on unless turned off in the menu. The damaged images that were reported with them up to v22.1 haven't
+		// been seen since every object has hashes of its own (aco/Flow.h), and NetworkPort compares what they write
+		std::atomic_bool acoEnabled = true;
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
@@ -131,10 +129,8 @@ namespace Plugin
 		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
 		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled && !acoDxWrong; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
-		// passes and the same bytes. Part of Quality tweaks
+		// passes and the same bytes. Always on
 		std::atomic_bool skipWaits = true;
-		// QualityTweaks controls the recommended group.
-		std::atomic_bool qualityTweaks = true;
 
 		// XeFG's motion vector splat for games with inverted depth, with half the writes (TunedSplat.inl): the same bytes for
 		// the motion map, the only one that reads it. With opticalCompose and fastWarp. Ini key ColumnSplat, off by default. Without
@@ -144,7 +140,7 @@ namespace Plugin
 
 		// The game's interface, which XeFG gets drawn into
 		// the frames, is found once per real frame (shaders/tuned/TunedHud.comp) and the composition takes neither its copies carried along
-		// with the scene nor a moved one where it is. Changes the image. With opticalCompose and fastWarp, part of Quality tweaks.
+		// with the scene nor a moved one where it is. Changes the image. With opticalCompose and fastWarp.
 		std::atomic_bool cleanUi = true;
 		// Last composition, not persisted. 1: the interface found in the two real frames, 2: by the game's HUDless image
 		// (shaders/tuned/TunedHudBare.comp), which it takes on its own wherever there's one that is of use, 3: by it, but nothing has moved yet
@@ -206,6 +202,13 @@ namespace Plugin
 	enum class HudlessColors { Own, Asked, Matched, Refused };
 	inline std::atomic<HudlessColors> hudlessColors = HudlessColors::Own;
 	inline std::atomic_bool hudlessUnmatched = false; // it was tried, and it isn't right either
+	// It's in use as the game gives it, but differs in more than the interface would, as with a film grain after it: with the change it's better
+	inline std::atomic_bool hudlessRough = false;
+	inline std::atomic_bool hudlessHeld = false; // another screen, as a menu, is over the scene
+	// How many times more the image with the change may turn out not to be right before what was learnt is thrown away. It starts at Trusted once
+	// it has been right, and what is over the scene for a while, as a menu, says nothing of it
+	constexpr int32_t Trusted = 64;
+	inline std::atomic<int32_t> hudlessTrust = 0;
 	// The mods in the game that may be why the image isn't right, or none, for the tab
 	std::string HudlessMods();
 	// The game's device is vkd3d-proton's and Options::vkd3dVulkan decides where XeFG runs
@@ -242,9 +245,13 @@ namespace Plugin
 	inline std::atomic_bool acoUNetFailed = false;
 	inline std::atomic_uint acoStatus = 0;
 
-	// Optical warp in composition and Rewritten warp haven't been seen running on this GPU's maker: they start off, unless they're saved or
-	// Cleaner UI needs them
+	// Optical warp in composition and Rewritten warp haven't been seen running on this GPU's maker: they start off, unless they were turned
+	// on before. Cleaner UI, which needs them, turns them on and off there
 	void LeaveWarpsOff();
+	inline std::atomic_bool warpsByCleanUi = false;
+
+	// Where XeFG runs in a game on vkd3d-proton: on its D3D12 or on the Vulkan device behind it
+	enum class Vkd3d { None, D3D12, Vulkan };
 
 	// One real frame of the frame generator that ran last
 	struct Status
@@ -257,6 +264,7 @@ namespace Plugin
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None;
 		bool failed = false; // no XeFG context
 		bool hdr16 = false;  // 16-bit HDR (scRGB) back buffer, XeFG gets it as HDR10
+		Vkd3d vkd3d = Vkd3d::None;
 	};
 
 	void Report(const Status& status);

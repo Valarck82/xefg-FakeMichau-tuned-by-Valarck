@@ -3,6 +3,42 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 36+vlck v24 (build 124)
+
+- **Scopes and binoculars**: Cleaner UI now keeps the marks and thin lines of a reticle whole and single in the generated frames while the
+  camera turns, also when the game draws them in its HUD-less image too, as S.T.A.L.K.E.R. 2 does. It works in any game that gives that
+  image, in DX12 and on RADV. It takes a little more GPU time only while there are such lines on the screen.
+- **Marks of another color**: that also goes for a mark whose color a mod such as RenoDX changes only in the shown image, as the red "^" of
+  S.T.A.L.K.E.R. 2's binoculars. For a moment after a scope opens, its thin lines can still show twice.
+- **Soft black borders and see-through gun sights**, as the border of those binoculars and some sights in Cyberpunk 2077, are left as XeFG
+  makes them.
+- **Menus with RenoDX or ReShade**: opening a menu no longer makes Cleaner UI learn the image's colors again from the start, which could
+  leave it off for half a minute after each one.
+- **Cleaner UI with film grain** or another small effect over the HUD-less image: it now adapts to that change too.
+- **Quality tweaks and Performance tweaks are always on** and no longer in the menu, as FakeMichau did in his own version. If you had them
+  off, they are on now. Cleaner UI and Sharper motion are still in **Advanced**. To compare without them, set `DLSSG_TO_XEFG_TWEAKS=0`, a
+  variable from FakeMichau's version.
+- **Better image in Monster Hunter Wilds**, by FakeMichau from his Build 36, and in other games that give a lens distortion field: less
+  ghosting near the edges of the screen. It takes a little GPU time only in those games.
+- **Status** now shows what Cleaner UI is doing. Hover over the line for the details. On vkd3d-proton it also says whether XeFG runs on its
+  Vulkan device or on its D3D12.
+- **Intel GPUs**: turning on Cleaner UI now also turns on the two warp optimizations, which still start off there.
+- **Crash at start fixed** when the path of `libxess_fg.dll` has letters that the system's code page doesn't have. By FakeMichau from his
+  Build 35.
+- **3X and up**: a possible crash is fixed with Direct output on and MFG copies off.
+- **Cleaner UI on Vulkan and vkd3d-proton**: its buffers now start empty, and a missing wait between two of its steps is added. Depending on
+  the driver, either could leave it off or leave wrong tiles.
+- **Less video memory with Direct output**: about 15 MB at 1440p and 33 MB at 4K.
+- **Cleaner UI** follows small changes of the window's size, and frees the memory of the size before.
+- **Vulkan games**: markers that cross the middle of the screen no longer show twice with Cleaner UI. By FakeMichau.
+- **ACO on DX12** (RDNA 2 on Windows) is on by default again. It can stutter in the first seconds after it's turned on, and it can be turned
+  off in **Advanced**. If you had it saved, your choice stays.
+- **NVIDIA on DX12**: the driver is no longer asked to keep optimizing shaders while frame generation runs, since that also affects the game
+  and may lower its frame rate. The ini key `DriverOptimizes` is gone.
+- **Show Cleaner UI detection**, in **Debug**: colors what Cleaner UI took for interface in the generated frames, to help report a problem. It's
+  not saved. The idea is FakeMichau's Show, and in the Vulkan games where that version of Cleaner UI runs it's still that one.
+- **Log**: the one of the session before is kept as `dlssg_to_xefg_intel_is_better.previous.log`.
+
 ## Build 34+vlck v23.1 (build 121)
 
 - **Cleaner UI is faster**, with the same image as in v23, in games that give a HUD-less image, in DX12 and on RADV. Finding where the UI

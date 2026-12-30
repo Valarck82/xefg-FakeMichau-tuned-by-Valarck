@@ -137,7 +137,7 @@ namespace
 					GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
 						GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(returnAddress), &hook);
 					Log::Info("Wave matrices: XeFG's pipelines reach the dll through {}'s hook",
-						hook ? ModulePath(hook).filename().string() : "another");
+						hook ? PathText(ModulePath(hook).filename()) : "another");
 				});
 		}
 

@@ -46,6 +46,8 @@ namespace D3D12OnVk
 	ID3D12GraphicsCommandList* WrapCommandBuffer(ID3D12Device* device, VkCommandBuffer commandBuffer);
 
 	bool IsDevice(ID3D12Device* device);
+	// and it's over vkd3d-proton's Vulkan device, not a Vulkan game's
+	bool OnVkd3d(ID3D12Device* device);
 
 	// Shaders can take 16-bit floats: the device is known to have enabled them, or is RADV's, which compiles SPIR-V by
 	// what the GPU can do

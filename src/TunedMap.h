@@ -39,6 +39,8 @@ namespace TunedMap
 		bool differs = false;          // most of it, and not as another frame would: its colors may be other ones, or it's of another screen
 		bool refused = false;          // looked at just now, and it isn't of use
 		bool same = false;             // as the frame, and nothing goes by it until it isn't: there's no interface now, or the image has it too
+		bool rough = false;            // in use without its colors having been learnt, and it differs in more than the interface mostly does
+		bool holds = false;            // it's known to be of use, but nothing is alike now: another screen, as a menu, is over the scene
 
 		bool again = false;            // the scene was cut just now: what was known of the one before is gone, and nothing is of this one yet
 
@@ -48,10 +50,13 @@ namespace TunedMap
 
 		static constexpr uint32_t Counts = 13; // that the GPU gives, the last one for itself
 		// What the lists' buffer has from there on, with what only the GPU reads: a word more, nine for each tile, another one, one for each
-		// square of 4 x 4 tiles, another one for each tile and two (shaders/tuned/TunedHudLists.glsl)
-		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY)
+		// square of 4 x 4 tiles, another one for each tile, six, two for each tile, 65 for each, 16 for each and five
+		// (shaders/tuned/TunedHudLists.glsl)
+		// drawn: with what TunedHudDrawn.comp keeps, the last five of those. Without the game's image it doesn't run, and nothing goes past
+		// the counts that it starts with
+		static constexpr uint64_t Bytes(uint32_t tilesX, uint32_t tilesY, bool drawn = true)
 		{
-			return (Counts + 2 + uint64_t(tilesX) * tilesY * 10 + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4) + 2) * 4;
+			return (Counts + 2 + uint64_t(tilesX) * tilesY * (drawn ? 93 : 10) + uint64_t((tilesX + 3) / 4) * ((tilesY + 3) / 4) + (drawn ? 11 : 6)) * 4;
 		}
 
 		// Once per pair of real frames with such an image. counts, since ever: tiles that move and differ there, pairs, tiles that move, and how
@@ -71,10 +76,10 @@ namespace TunedMap
 				*this = BareWatch{};
 			watchedPair = pair;
 			const uint32_t tiles = counts[0], pairs = counts[1], moved = counts[2], along = counts[3], lates = counts[10], earlies = counts[11];
-			constexpr uint32_t Enough = 8, Old = 512, Long = 16, First = 32, Most = 1024, MostLooks = 64, Settled = 1024, Restarted = 4096, MostShare = 35, Calm = 4, Along = 9;
-			const bool usedBefore = use, knownBefore = known, sameBefore = same;
+			constexpr uint32_t Enough = 8, Old = 512, Long = 16, First = 32, Most = 1024, MostLooks = 64, Settled = 1024, Restarted = 4096, MostShare = 35, Calm = 4, Along = 9, Held = 4096, Interface = 12, Rough = 32;
+			const bool usedBefore = use, knownBefore = known, sameBefore = same, heldBefore = holds, roughBefore = rough;
 			const uint32_t newer = pairs - rawPairs, off = tiles - rawTiles, movedNow = moved - rawMoved;
-			if (known && newer && newer <= 4) // mostly one, as the GPU gets there
+			if (known && !holds && newer && newer <= 4) // mostly one, as the GPU gets there
 			{
 				const bool was = std::exchange(wasOff, uint64_t(off) * 10 > uint64_t(movedNow) * 6); // BareFits in TunedHudLists.glsl
 				pairsSeen += newer, pairsOff += wasOff ? newer : 0, timesOff += wasOff && !was;
@@ -98,7 +103,7 @@ namespace TunedMap
 				matched = match, settles = match || use;
 				if (settles || only) // not what it was before a pause
 					left = 0;
-				use = known = lacks = differs = same = false, bad = good = calm = 0, strays = 0;
+				use = known = lacks = differs = same = holds = rough = false, bad = good = calm = held = much = 0, strays = 0;
 			}
 			if (!settles && !use && !look) // what comes now is from before it was looked at
 				start();
@@ -114,9 +119,9 @@ namespace TunedMap
 			{
 				// Each tile that goes along counts as nine that don't. A moment of it isn't enough to leave the image for good
 				// In a matched image it's what the map is wrong about, so none of it is fine
-				const int32_t much = int32_t(all / 16), goes = int32_t(along - lastAlong), fine = matched ? 0 : int32_t(moves / 4);
-				strays = std::clamp(strays + std::clamp(goes > 0 ? (std::max)(goes - fine, 0) : goes, -much, much / 4), -much, much);
-				const bool scene = strays >= much / 4 * 4;
+				const int32_t most = int32_t(all / 16), goes = int32_t(along - lastAlong), fine = matched ? 0 : int32_t(moves / 4);
+				strays = std::clamp(strays + std::clamp(goes > 0 ? (std::max)(goes - fine, 0) : goes, -most, most / 4), -most, most);
+				const bool scene = strays >= most / 4 * 4;
 				lacks = scene && !matched; // a matched one may only have colors that haven't been learnt
 				with = uint32_t(uint64_t((std::max)(goes, 0)) * 100 / Along / moves);
 				share = uint32_t(uint64_t(found) * 100 / moves);
@@ -127,15 +132,23 @@ namespace TunedMap
 				// Nothing alike: a loading screen or a menu, which says nothing of the image later on, or other colors. It isn't left out for long
 				const bool another = share >= 90 && late <= 10 && early <= 10;
 				same = only && !found && !known && !lacks;
+				// The shaders clean nothing in a pair like that (BareFits), and go on with the first one that is alike again. Without another way to
+				// clean, what is known of the image isn't thrown away for it, or closing a menu would take as long as the first time
+				held = only && known && use && another && !scene ? held + passed : 0;
+				holds = held && held <= Held;
+				much = known && use && fits && !matched && share > Interface ? much + passed : 0;
+				rough = much >= Rough;
 				if (lacks)
 					use = known = false, refused = true;
+				else if (holds || (heldBefore && !fits)) // or that has just gone, in the middle of what was counted
+					bad = 0;
 				else if (same) // and right in all that moved, which leaves little to find out
 					use = true, bad = 0, calm = (std::max)(calm, Calm - 1);
 				else if (fits) // without interface now is fine, once it has had some
 				{
 					// Where the scene doesn't go far, nothing tells: after a while, it's fine
 					calm += strays <= 0;
-					known = known || strays == -much || calm >= Calm;
+					known = known || strays == -most || calm >= Calm;
 					use = !matched || known, bad = 0;
 					if ((good += passed) >= Settled) // one that comes and goes is tried less and less often
 						wait = First;
@@ -149,7 +162,7 @@ namespace TunedMap
 						left = wait, wait = another ? wait : (std::min)(wait * 2, Most), good = 0, refused = true;
 				}
 				else
-					left = wait = another ? (std::max)(wait, (std::min)(wait * 2, MostLooks)) : (std::min)(wait * 2, Most), refused = true;
+					left = wait = another || matched ? (std::max)(wait, (std::min)(wait * 2, MostLooks)) : (std::min)(wait * 2, Most), refused = true;
 				if (!found && !use && !lacks) // it has the interface too, or there's none now: soon there may be
 					left = wait = First;
 			}
@@ -168,7 +181,7 @@ namespace TunedMap
 				retry = retry ? (std::min)(2 * retry, First) : 4u;
 			}
 			look = !use && !lacks && (!left || !--left);
-			return use != usedBefore || known != knownBefore || same != sameBefore || refused;
+			return use != usedBefore || known != knownBefore || same != sameBefore || holds != heldBefore || rough != roughBefore || refused;
 		}
 
 	private:
@@ -176,7 +189,7 @@ namespace TunedMap
 		uint32_t retry = 0;
 		uint32_t rawPairs = 0, rawTiles = 0, rawMoved = 0; // at the last call
 		bool wasOff = false;
-		uint32_t lastTiles = 0, lastPairs = 0, lastMoved = 0, lastAlong = 0, lastLates = 0, lastEarlies = 0, bad = 0, good = 0, wait = 32, left = 0, calm = 0;
+		uint32_t lastTiles = 0, lastPairs = 0, lastMoved = 0, lastAlong = 0, lastLates = 0, lastEarlies = 0, bad = 0, good = 0, wait = 32, left = 0, calm = 0, held = 0, much = 0;
 		int32_t strays = 0;
 		bool settles = false; // the image is another one since a moment ago
 	};
