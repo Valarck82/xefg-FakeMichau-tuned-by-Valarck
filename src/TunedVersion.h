@@ -4,9 +4,9 @@
 
 #define VLCK_BASE "Build 36"
 #define VLCK_VERSION "vlck v24"
-#define VLCK_BUILD 123
+#define VLCK_BUILD 124
 // Of the ones given to be tried before a version is out, in the menu, the log and the zip's name. Empty in the one that is published
-#define VLCK_BETA " BETA 2"
+#define VLCK_BETA ""
 
 // The commit and the day: written by the workflow that compiles it, never committed
 #if __has_include("BuildCommit.h")
