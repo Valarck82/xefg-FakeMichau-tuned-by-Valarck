@@ -1268,7 +1268,6 @@ int32_t FrameGenerator::PickModel(uint32_t frameCount)
 	{
 		const uint32_t gpu = RealVendor::PciIds(device.Get());
 		const bool intel = gpu >> 16 == RealVendor::Intel;
-		logsTimes = gpu >> 16 == 0x10DE && !D3D12OnVk::IsDevice(device.Get());
 		const bool xmx = intel && HasXmx(gpu & 0xFFFF, cm);
 		autoMultiFrame = intel && !xmx;
 		Plugin::intel = intel;
@@ -1430,6 +1429,138 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.unetThreeQuarters = dots;
 	// LinAlg's kernels are the only ones without a U-Net at 1/2
 	offers.unetScale = (port ? waveMatrix != WaveMatrix::Path::LinAlg : model == XeFGModels::Hlsl) && !failed.scale;
+}
+
+// NVIDIA's driver watches shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has no
+// time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's for
+// the whole device, the game's shaders too, so Advanced can turn it off. It stays asked for as long as the rewritten warp is on:
+// - v18.1 to v21 left it to the driver again after a while: an RTX 5080's cost went from 0.66 to 0.95 ms within four seconds (its log)
+// - v24 didn't ask: on an RTX 5080 the rewritten warp took 0.42 ms instead of 0.07, with the same shader (its logs of v23.1 and v24 BETA 2)
+struct DriverRequest
+{
+	std::mutex mutex;
+	ID3D12Device* device = nullptr; // only to be compared, it may be gone
+	Microsoft::WRL::ComPtr<ID3D12Device6> asked; // the one it's asked of, for as long as it is
+	bool usable = false, watched = false;
+	BOOL more = FALSE;
+	ULONGLONG at = 0, seen = 0; // the last time it was asked, and the last time a real frame came
+	uint32_t lines = 0;
+
+	bool Logs()
+	{
+		constexpr uint32_t Lines = 40;
+		return lines < Lines && ++lines;
+	}
+
+	// With mutex held
+	void Leave(const char* why)
+	{
+		if (!asked)
+			return;
+		asked->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
+		asked = nullptr;
+		more = FALSE;
+		if (Logs())
+			Log::Info("Driver optimization: up to the driver again, {}", why);
+	}
+
+	// A game may stop generating frames without a word, in its menus or for good
+	void Watch()
+	{
+		constexpr ULONGLONG IdleMs = 10000;
+		if (watched)
+			return;
+		PinThisModule(); // the thread runs its code
+		try
+		{
+			std::thread([this]
+				{
+					for (;;)
+					{
+						Sleep(1000);
+						std::scoped_lock guard(mutex);
+						if (asked && GetTickCount64() - seen > IdleMs)
+							Leave("no frames are generated");
+						if (!asked)
+						{
+							watched = false;
+							return;
+						}
+					}
+				}).detach();
+			watched = true;
+		}
+		catch (const std::exception&) {} // it stays until the feature is released
+	}
+};
+
+// Never destroyed: at process exit the device may be gone before
+static DriverRequest& driver = *new DriverRequest;
+
+// warps: whether the dll's own are what runs, which it is for
+static void DriverOptimizes(ID3D12Device* device, bool warps)
+{
+	constexpr ULONGLONG IntervalMs = 1000, WatchMs = 60000;
+	auto& state = driver;
+	std::scoped_lock guard(state.mutex);
+
+	const ULONGLONG now = GetTickCount64();
+	if (state.device != device)
+	{
+		state.Leave("another device generates the frames");
+		state.device = device;
+		state.usable = !D3D12OnVk::IsDevice(device) && RealVendor::VendorId(device) == 0x10DE;
+	}
+	Plugin::offers.driverOptimizes = state.usable;
+	if (!state.usable)
+		return;
+
+	// The log has the GPU times without it too: for a while after frame generation starts, or goes on after a menu
+	if (constexpr ULONGLONG RestMs = 10000; !state.seen || now - state.seen > RestMs)
+		Timing::Watch(WatchMs);
+	state.seen = now;
+	if (!warps)
+		return state.Leave("it isn't needed");
+	if (!Plugin::options.driverOptimizes)
+		return state.Leave("it's turned off in the menu");
+	if (state.asked && now - state.at < IntervalMs)
+		return;
+
+	Microsoft::WRL::ComPtr<ID3D12Device6> device6 = state.asked;
+	if (!device6 && FAILED(device->QueryInterface(IID_PPV_ARGS(&device6))))
+	{
+		state.usable = false;
+		return;
+	}
+
+	BOOL more = FALSE;
+	const HRESULT result = device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS,
+		D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
+	state.at = now;
+	if (FAILED(result))
+	{
+		if (state.Logs())
+			Log::Warn("Driver optimization: it can't be asked for ({:08X})", uint32_t(result));
+		state.asked = nullptr;
+		state.usable = false;
+		return;
+	}
+	if ((!state.asked || !more != !state.more) && state.Logs())
+	{
+		Log::Info("Driver optimization: {}, the driver {}", state.asked ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
+		Timing::Watch(WatchMs); // to log what comes of it. Not every time it goes on: that has the GPU timed all along
+	}
+	state.asked = std::move(device6);
+	state.more = more;
+	state.Watch();
+}
+
+void FrameGenerator::LeaveDriver()
+{
+	std::scoped_lock guard(driver.mutex);
+	driver.Leave("frame generation is off");
+	driver.device = nullptr;
+	driver.seen = 0;
 }
 
 bool FrameGenerator::CreateContext()
@@ -1639,23 +1770,13 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.model = PickModel(frameCount);
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model);
 	SetOffers(device.Get(), wanted.model, wanted.waveMatrix);
-	// NVIDIA's driver may compile the same shaders again while they run: the log has the GPU times for a while after frame generation starts,
-	// or goes on after a menu
-	if (logsTimes)
-	{
-		constexpr ULONGLONG RestMs = 10000;
-		constexpr uint32_t WatchMs = 60000;
-		const ULONGLONG now = GetTickCount64();
-		if (!lastReal || now - lastReal > RestMs)
-			Timing::Watch(WatchMs);
-		lastReal = now;
-	}
 	// 16-bit HDR is HDR10 for XeFG (Hdr16). Not for other formats, which the dll's kernels don't write. Only what asks for them first makes a new context: turning them off and on again is a matter of not using them
 	const auto ownPasses = [&] { return !D3D12OnVk::IsDevice(device.Get()) &&
 		(wanted.format == DXGI_FORMAT_R8G8B8A8_UNORM || wanted.format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 			wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM || wanted.format == DXGI_FORMAT_R16G16B16A16_FLOAT) &&
 		(settings.ownPasses || (Plugin::options.opticalCompose && Plugin::options.fastWarp)); };
 	wanted.ownPasses = wanted.model == XeFGModels::Hlsl && ownPasses();
+	DriverOptimizes(device.Get(), wanted.ownPasses && Plugin::offers.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp);
 	static bool ownLogged = false;
 	if (const bool optical = Plugin::options.opticalCompose, fast = Plugin::options.fastWarp; !ownLogged && (optical || fast) &&
 		!wanted.ownPasses && wanted.model == XeFGModels::Hlsl && !D3D12OnVk::IsDevice(device.Get()))

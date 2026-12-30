@@ -38,6 +38,9 @@ public:
 	// Destroys generator once the GPU is done with what it recorded (DeferredDestroy)
 	static void Retire(std::shared_ptr<FrameGenerator> generator);
 
+	// Without frame generation: the driver goes back to its own pace with the game's shaders (DriverOptimizes)
+	static void LeaveDriver();
+
 	// What the per-dispatch profile keeps on a D3D12OnVk device that is about to go
 	static void ReleaseProfile(ID3D12Device* device);
 
@@ -204,8 +207,6 @@ private:
 	std::shared_ptr<GpuProgress> progress = std::make_shared<GpuProgress>();
 	bool createFailed = false; // retried when the settings change
 	std::optional<bool> autoMultiFrame; // Auto takes model 16 above 2x on the device's GPU, unset until the first real frame
-	bool logsTimes = false;  // the log has the GPU times on the device's GPU
-	uint64_t lastReal = 0;   // when the last real frame was captured, in ms, where logsTimes
 	int32_t pickedModel = 0; // Plugin::options.model at the last real frame
 	uint32_t otherNetwork = 0; // real frames in a row whose frame count asked for the other network
 

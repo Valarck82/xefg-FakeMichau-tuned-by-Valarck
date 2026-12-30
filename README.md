@@ -129,6 +129,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   vectors and depth, if moving edges lose detail.
 - **Advanced** reveals **Cleaner UI** and **Sharper motion**, both on by default. Sharper motion restores texture detail in motion and may
   cost extra GPU time. Opening or closing Advanced leaves all settings unchanged.
+- On NVIDIA in DX12, Advanced also has **Keep driver optimization on**, on by default. It keeps the driver optimizing shaders while frame
+  generation runs, the game's too: if you get fewer FPS than you should, try with it off.
 - On Intel GPUs the two warp optimizations and Cleaner UI start off. Turning on Cleaner UI turns on all three.
 - **Lossy options** enables a separate preset for reuse, U-Net scaling and Faster splat. Uncheck it to stop
   these effects while retaining the preset. **Maximum savings** sets the strongest preset. **Restore defaults**
