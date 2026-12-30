@@ -958,6 +958,12 @@ namespace
 		AcoChecks acoChecks;
 		bool acoWrong = false;  // its kernels don't write what the regular ones do here: none run on this device
 		uint32_t acoBudget = 0; // objects that this recording may still make
+		// For the log, since ACO was turned on: the objects made, what the driver took for them, and the nets whose first check is recorded
+		struct AcoMade
+		{
+			uint32_t count = 0, slow = 0, nets = 0;
+			double ms = 0.0, most = 0.0;
+		} acoMade;
 		unsigned acoRejected = 0;
 		uint64_t acoUNetRejected[2]{}; // the workload that one of the U-Net's native objects failed for: its DXIL kernels run it
 		bool acoCoarse = false, newAco = false;
@@ -2025,6 +2031,31 @@ namespace
 		part.repacked = true;
 	}
 
+	// An object of a layer's. The log is flushed line by line, so that where the game freezes its last line tells whether the driver
+	// was creating the first one (here) or the GPU had got ACO's first work (SendAcoPiece)
+	HRESULT MakeNative(Aco22::Direct& direct, const Aco22::Args& args, Aco22::Grid grid, uint32_t layer)
+	{
+		constexpr double SlowMs = 20.0;
+		constexpr uint32_t SlowLines = 20;
+		auto& made = port.acoMade;
+		const char* const net = grid.image ? "U-Net" : "flow net";
+		if (!made.count)
+			Log::Info("ACO direct {}: creating its pipelines, first {} layer {}", port.acoTarget.name, net, layer);
+
+		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
+		const auto start = std::chrono::steady_clock::now();
+		creatingKernel = true;
+		const HRESULT hr = direct.Init(port.device, port.acoTarget, args, table, grid);
+		creatingKernel = false;
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		made.count++;
+		made.ms += ms;
+		made.most = (std::max)(made.most, ms);
+		if (ms > SlowMs && made.slow++ < SlowLines)
+			Log::Info("ACO direct {}: the driver took {:.1f} ms for the pipeline of {} layer {}", port.acoTarget.name, ms, net, layer);
+		return hr;
+	}
+
 	// Called with the recording lock. A different tensor address, extent or scale
 	// needs another immutable table. Leave the old one alive for queued frames.
 	// Making an object takes the driver a moment: Later once acoBudget of them are made in this recording
@@ -2046,10 +2077,7 @@ namespace
 		port.acoBudget--;
 
 		auto next = std::make_shared<Aco22::Direct>();
-		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
-		creatingKernel = true;
-		const HRESULT hr = next->Init(port.device, port.acoTarget, args, table, grid);
-		creatingKernel = false;
+		const HRESULT hr = MakeNative(*next, args, grid, layer);
 		if (FAILED(hr))
 		{
 			Log::Warn("ACO direct {}: kernel {} layer {} failed {:08X}", port.acoTarget.name, unsigned(grid.kind), layer, unsigned(hr));
@@ -2129,7 +2157,8 @@ namespace
 	void LogAcoPassed(uint32_t net)
 	{
 		if (const auto& check = port.acoChecks.nets[net]; check.Passed() && check.Compared())
-			Log::Info("ACO check: {}: its kernels write what the regular ones do, they may run", AcoNetNames[net]);
+			Log::Info("ACO check: {}: its kernels write what the regular ones do, they may run. {} pipelines created so far, {:.1f} ms in all, "
+				"{:.1f} ms the slowest", AcoNetNames[net], port.acoMade.count, port.acoMade.ms, port.acoMade.most);
 	}
 
 	// What the GPU has written for the piece in flight, compared. At the start of a recording, before anything of ACO's is chosen for
@@ -2314,6 +2343,11 @@ namespace
 		checks.flight = { true, watch, uint32_t(net), checks.nets[net].Generation(), layer, checks.ticket, 0, kernel, shape, window,
 			DeferredDestroy::currentDone };
 		checks.idle = 0;
+		if (auto& nets = port.acoMade.nets; !(nets & 1u << net))
+		{
+			nets |= 1u << net;
+			Log::Info("ACO check: {}: the first piece is recorded, layer {}, the GPU runs it next", AcoNetNames[net], layer);
+		}
 	}
 
 	// The machine code once more on what a regular kernel has just made tensor from, into the target, and a piece of both to where the
@@ -3727,10 +3761,7 @@ namespace
 			return NativeState::Failed;
 
 		auto next = std::make_shared<Aco22::Direct>();
-		auto table = CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD);
-		creatingKernel = true;
-		const HRESULT hr = next->Init(port.device, port.acoTarget, args, table, grid);
-		creatingKernel = false;
+		const HRESULT hr = MakeNative(*next, args, grid, layer);
 		if (FAILED(hr))
 		{
 			Log::Warn("ACO direct {}: U-Net layer {} failed {:08X}, keeping DXIL", port.acoTarget.name, layer, unsigned(hr));
@@ -5704,8 +5735,11 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	// Turned on again in the menu: what was measured before may have been in another moment of the game. Not while Measure
 	// turns the options on and off, whose times are to be those of the choice made
 	if (!Timing::MeasureState().running && !std::exchange(port.acoOn, r.allowAco) && r.allowAco)
+	{
+		port.acoMade = {};
 		for (auto* test : { &port.coarseTest, &port.refineTest, &port.unetTest[0], &port.unetTest[1] })
 			test->Restart();
+	}
 	if (time > 0.0f && !shareOff)
 	{
 		r.pair = pair.key;
