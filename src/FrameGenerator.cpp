@@ -1423,7 +1423,7 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 	offers.networksFailed = dots && failed.networks;
 	offers.portFailed = port && failed.port;
 	offers.sharpPassFailed = model == XeFGModels::Hlsl && failed.sharpPass;
-	offers.fastNetworks = dots && !failed.networks && (vulkan ? D3D12OnVk::DotSubgroupSize(device) == 32 : WaveMatrix::DotWaveSize() == 32 &&
+	offers.fastNetworks = dots && !failed.networks && (vulkan ? D3D12OnVk::DotSubgroupSize(device) == 32 && !D3D12OnVk::Llpc(device) : WaveMatrix::DotWaveSize() == 32 &&
 		WaveMatrix::Prepare(device).dots.dots == D3D12OnVk::DotProducts::Preferred); // NetworkPort.cpp's FastNetworks()
 	offers.skipWaits = vulkan;
 	offers.reuse = port || model == XeFGModels::Hlsl; // with Stock on XeFG's own networks

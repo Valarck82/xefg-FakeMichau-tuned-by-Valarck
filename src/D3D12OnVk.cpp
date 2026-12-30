@@ -366,6 +366,7 @@ namespace
 		bool vulkanMemoryModel = false; // assumed enabled, DXIL shaders using Device scope are translated to it
 		bool cooperativeMatrices = false; // see D3D12OnVk::CooperativeMatrices
 		D3D12OnVk::DotSupport dots;       // see D3D12OnVk::IntegerDotProducts and DotSubgroupSize
+		bool llpc = false;                // see D3D12OnVk::Llpc
 		bool fuseDots = false;          // see FuseDotAccumulate
 		bool depthColorCopies = false;  // see DeviceInfo::depthColorCopies
 		bool halfFloats = false;        // see D3D12OnVk::HalfFloats
@@ -3592,7 +3593,8 @@ namespace
 // AMD's GPUs are told apart by what their ISA has, not by name: GFX11 on (RDNA3, RDNA4) accelerates mixed-signedness
 // dot products, the older ones don't; of those, RADV has ray tracing from GFX10.3 (RDNA2) on, and the one other GPU
 // with its instructions (GFX1013) has no dot products. On AMD's Windows driver RDNA2 goes by PCI device id, like on
-// D3D12 there. Both of these by FakeMichau (his build 34, 3e12da8)
+// D3D12 there: Llpc's kernels took 22% less time than XeFG's shaders on an RX 6600. By FakeMichau (his builds 34 and 37, 3e12da8 and
+// 5ce0216)
 D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getInstanceProcAddr, VkInstance instance,
 	VkPhysicalDevice physicalDevice)
 {
@@ -3622,7 +3624,7 @@ D3D12OnVk::DotSupport D3D12OnVk::GpuDotProducts(PFN_vkGetInstanceProcAddr getIns
 		(properties11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
 	auto support = DotSettings(usable, rdna2, gfx11 ? 64 : 32, properties13.minSubgroupSize, properties13.maxSubgroupSize);
 	support.radvRdna2 = radvRdna2;
-	if (support.dots == DotProducts::Usable && gfx11 && (radv || windows))
+	if (support.dots == DotProducts::Usable && gfx11 && radv)
 		support.dots = DotProducts::Fallback;
 	return support;
 }
@@ -3698,6 +3700,9 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	// ponytail: like integer dot products, assumes the device enabled the subgroup size control the GPU has
 	if (device->integerDotProduct)
 		device->dots = GpuDotProducts(info.getInstanceProcAddr, info.instance, info.physicalDevice);
+	device->llpc = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || driver.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
+	if (device->llpc)
+		device->dots.subgroupSize = 32;
 	// vkd3d-proton enables shaderInt16. Whether a game's device did can't be asked: RADV has run them so far, on other
 	// drivers nobody has tried
 	device->shortIntegers = features.features.shaderInt16 && (info.vkd3d || driver.driverID == VK_DRIVER_ID_MESA_RADV);
@@ -3779,6 +3784,8 @@ bool D3D12OnVk::Rdna2Aco(ID3D12Device* device)
 	const auto& dots = As<Device>(device)->dots;
 	return dots.radvRdna2 && dots.dots != DotProducts::None && dots.subgroupSize == 32;
 }
+
+bool D3D12OnVk::Llpc(ID3D12Device* device) { return IsDevice(device) && As<Device>(device)->llpc; }
 
 uint32_t D3D12OnVk::DotSubgroupSize(ID3D12Device* device) { return IsDevice(device) ? As<Device>(device)->dots.subgroupSize : 32; }
 

@@ -107,7 +107,7 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
 - **Variant** (Auto): which kernels run model `18`, the image is the same with all of them. It isn't saved: every start of the game is
   in Auto.
   - `Stock`: XeFG's own shaders.
-  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2, and in Vulkan games on RDNA3 and RDNA4 where the matrices can't run.
+  - `DP4a (AMD)`: INT8 dot products, Auto's pick on RDNA2, and in Vulkan games on RDNA3 and RDNA4 with RADV where the matrices can't run.
   - `WMMA (AMD)`, or `Coop matrix` on Vulkan: INT8 matrices, Auto's pick on RDNA3 and RDNA4.
     **Advanced → Lossy options → U-Net resolution → 1/2** and the half-size side frames work here too.
   - `Cuda (Nvidia)`: the tensor cores of RTX cards, Auto's pick there.
