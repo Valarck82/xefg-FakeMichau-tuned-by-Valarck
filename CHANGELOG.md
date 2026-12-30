@@ -8,11 +8,10 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
 - **Scopes and binoculars**: Cleaner UI now keeps the marks and thin lines of a reticle whole and single in the generated frames while the
   camera turns, also when the game draws them in its HUD-less image too, as S.T.A.L.K.E.R. 2 does. It works in any game that gives that
   image, in DX12 and on RADV. It takes a little more GPU time only while there are such lines on the screen.
-- **Scopes and binoculars, after the first beta of v24**: a mark whose color a mod such as RenoDX changes only in the shown image, as the red
-  "^" of S.T.A.L.K.E.R. 2's binoculars, is told as such and no longer leaves copies at full strength. The lines are found a little sooner
-  after a scope opens, and a soft black border around it is left to XeFG instead of being cut in blocks with bright spots.
-- **See-through gun sights** that belong to the scene, as some in Cyberpunk 2077, are left as XeFG makes them. The first beta of v24 cut them
-  in strips.
+- **Marks of another color**: that also goes for a mark whose color a mod such as RenoDX changes only in the shown image, as the red "^" of
+  S.T.A.L.K.E.R. 2's binoculars. For a moment after a scope opens, its thin lines can still show twice.
+- **Soft black borders and see-through gun sights**, as the border of those binoculars and some sights in Cyberpunk 2077, are left as XeFG
+  makes them.
 - **Menus with RenoDX or ReShade**: opening a menu no longer makes Cleaner UI learn the image's colors again from the start, which could
   leave it off for half a minute after each one.
 - **Cleaner UI with film grain** or another small effect over the HUD-less image: it now adapts to that change too.
@@ -30,7 +29,7 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
 - **Cleaner UI on Vulkan and vkd3d-proton**: its buffers now start empty, and a missing wait between two of its steps is added. Depending on
   the driver, either could leave it off or leave wrong tiles.
 - **Less video memory with Direct output**: about 15 MB at 1440p and 33 MB at 4K.
-- **Cleaner UI** follows small changes of the window's size, and on DX12 frees the memory of the size before.
+- **Cleaner UI** follows small changes of the window's size, and frees the memory of the size before.
 - **Vulkan games**: markers that cross the middle of the screen no longer show twice with Cleaner UI. By FakeMichau.
 - **ACO on DX12** (RDNA 2 on Windows) is on by default again. It can stutter in the first seconds after it's turned on, and it can be turned
   off in **Advanced**. If you had it saved, your choice stays.

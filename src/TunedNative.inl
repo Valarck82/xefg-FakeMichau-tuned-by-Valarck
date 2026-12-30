@@ -776,7 +776,7 @@ bool RecordNativeStem(Recording& r)
 	const bool finds = (bare || look) && native->barePair != r.uiPair, pair = hud && !bare && native->hudPair != r.uiPair;
 	const bool raws = pair && !(native->hudPair && native->hudPair + 1 == r.uiPair); // the older frame isn't one made with the pair right before
 	uint32_t pass[TunedMap::CompositionWords]{}, bareTurn = 0; // the number that the look at the game's image has in place of pass's first
-	bool follows = false; // and whether there was one with the pair right before, which isn't whether there's a mask of it
+	bool follows = false; // whether that image was also looked at in the pair right before. Not the same as hudRemembered, of the masks
 	if (hud)
 	{
 		TunedMap::CompositionNumbers(w, pass);
