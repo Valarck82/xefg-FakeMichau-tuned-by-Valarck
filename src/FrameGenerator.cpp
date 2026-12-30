@@ -1433,7 +1433,7 @@ static void SetOffers(ID3D12Device* device, int32_t model, WaveMatrix::Path wave
 
 // NVIDIA's driver watches shaders run and compiles them again in the background with what it saw, but not while it thinks that the CPU has no
 // time for it: the same shaders then stay slow, the rewritten warp's above all. Asked for measurements at any cost it doesn't stop. That's for
-// the whole device, the game's shaders too. It stays asked for as long as the rewritten warp is on: left to the driver again after a while,
+// the whole device, the game's shaders too, so it's only done with the ini's DriverOptimizes. Then it stays asked for as long as the rewritten warp is on: left to the driver again after a while,
 // as v18.1 to v21 did, an RTX card's cost went from 0.66 to 0.95 ms within four seconds (its log), and it never came down
 struct DriverRequest
 {
