@@ -269,6 +269,7 @@ headers = {
         "SharpBlend": "-DHALF=0", "SharpBlendHalf": "-DHALF=1 -enable-16bit-types",
     }),
     "HalfInputs.h": ("HalfInputs.hlsl", "cs_6_0", "dxc", {"HalfInputs": "", "HalfInputsGrouped": "-DGROUPED=1"}),
+    "Distort.h": ("Distort.hlsl", "cs_6_0", "dxc", {"Distort": "", "DistortUint": "-DUINT=1"}),
     "HdrConvert.h": ("HdrConvert.hlsl", "cs_6_0", "dxc", {"HdrConvert": ""}),
     "XeFGSplatPadded.h": ("XeFGSplatPadded.hlsl", "cs_6_0", "dxc", {"XeFGSplatPadded": ""}),
     "XeFGSplatPaddedInverted.h": ("XeFGSplatPadded.hlsl", "cs_6_0", "dxc", {"XeFGSplatPaddedInverted": "-DINVERTED=1"}),
