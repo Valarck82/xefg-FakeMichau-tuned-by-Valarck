@@ -171,7 +171,6 @@ namespace
 	struct KmtCloseAdapter { UINT adapter; };
 	constexpr UINT KmtPhysicalAdapterDeviceIds = 31; // KMTQAITYPE_PHYSICALADAPTERDEVICEIDS
 
-	// The vendor by its driver: Mesa can be told to report another vendorID (force_vk_vendor), for games
 	uint32_t VulkanPciIds(ID3D12DXVKInteropDevice* interop)
 	{
 		VkInstance instance = VK_NULL_HANDLE;
@@ -190,13 +189,7 @@ namespace
 		VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
 		getProperties(physicalDevice, &properties);
 
-		uint32_t vendor = properties.properties.vendorID;
-		if (driver.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
-			vendor = RealVendor::Intel;
-		else if (driver.driverID == VK_DRIVER_ID_MESA_RADV)
-			vendor = RealVendor::Amd;
-
-		return vendor << 16 | (properties.properties.deviceID & 0xFFFF);
+		return RealVendor::VulkanVendor(driver.driverID, properties.properties.vendorID) << 16 | (properties.properties.deviceID & 0xFFFF);
 	}
 
 	uint32_t FindPciIds(ID3D12Device* device)
@@ -244,6 +237,22 @@ namespace
 			});
 	}
 } // namespace
+
+uint32_t RealVendor::VulkanVendor(uint32_t driver, uint32_t reported)
+{
+	switch (driver)
+	{
+	case VK_DRIVER_ID_MESA_RADV:
+	case VK_DRIVER_ID_AMD_PROPRIETARY:
+	case VK_DRIVER_ID_AMD_OPEN_SOURCE:
+		return Amd;
+	case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
+	case VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS:
+		return Intel;
+	default:
+		return reported;
+	}
+}
 
 uint32_t RealVendor::KernelPciIds(LUID luid)
 {

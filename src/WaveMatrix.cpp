@@ -722,8 +722,10 @@ WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)
 
 			const bool amdIntrinsics = EnableAmdIntrinsics(device);
 			linAlgShape = CheckLinAlg(device);
-			const Support found{ amdIntrinsics, linAlgShape != LinAlgShape::None, dots,
-				NvCuda::Supported(device, RealVendor::PciIds(device) & 0xFFFF) };
+			// Not on an AMD GPU that is shown as NVIDIA's, whose NVAPI may answer as one's. Without a device id it's only a guess that it's AMD's
+			const uint32_t pci = RealVendor::PciIds(device);
+			const bool amd = pci >> 16 == RealVendor::Amd && (pci & 0xFFFF);
+			const Support found{ amdIntrinsics, linAlgShape != LinAlgShape::None, dots, !amd && NvCuda::Supported(device, pci & 0xFFFF) };
 
 			if (linAlgShape == LinAlgShape::M16K32N8 || linAlgShape == LinAlgShape::M16K32N8Emulated)
 			{
