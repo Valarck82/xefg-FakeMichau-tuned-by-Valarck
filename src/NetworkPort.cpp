@@ -5731,7 +5731,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	std::scoped_lock guard(lock);
 	CollectAcoCheck();
 	r.allowAco = r.allowAco && !port.acoWrong;
-	port.acoBudget = 3;
+	port.acoBudget = 1; // each one keeps the game's thread waiting for the driver. DXIL runs until a set is complete
 	// Turned on again in the menu: what was measured before may have been in another moment of the game. Not while Measure
 	// turns the options on and off, whose times are to be those of the choice made
 	if (!Timing::MeasureState().running && !std::exchange(port.acoOn, r.allowAco) && r.allowAco)
