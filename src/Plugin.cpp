@@ -754,7 +754,8 @@ namespace
 		bool debugLines = Plugin::options.debugLines;
 		if (api->Checkbox("Debug lines", &debugLines))
 			Plugin::options.debugLines = debugLines;
-		api->ItemTooltip("XeFG draws debug lines into the frames it generated. Not saved.");
+		api->ItemTooltip("XeFG draws debug lines into the frames it generated. Not saved.\n"
+			"Cleaner UI is off while this is on: XeFG only draws them in its own last pass.");
 
 		bool overlay = Plugin::options.cleanUiOverlay;
 		if (api->Checkbox("Show Cleaner UI detection", &overlay))
@@ -763,7 +764,7 @@ namespace
 			"Green: UI that is held. Yellow: marked too, but it changes or is next to UI, XeFG interpolates it.\n"
 			"Purple: a see-through panel. Blue: scene that a copy of the UI is kept out of."
 			: "Colors what Cleaner UI found, only in fake frames, so it flickers. After FakeMichau's Show. Not saved.\n"
-			"Needs Cleaner UI on, in a game that gives a HUDless image.\n"
+			"Needs Cleaner UI on and Debug lines off, in a game that gives a HUDless image.\n"
 			"Green: UI that stays. Yellow: UI that moves, changes, comes or goes.\n"
 			"Purple: marks that the game draws in its HUDless image too, as a scope's lines.\n"
 			"Blue dots: scene made without copies of the UI next to it. No color: left to XeFG.");
