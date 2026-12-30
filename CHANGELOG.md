@@ -9,7 +9,7 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
   DP4a there. It now runs kernels made for AMD's Windows driver. On an RX 6600 they took 22% less time than XeFG's own shaders. By
   FakeMichau, from his Build 37, and measured by him.
 - **RDNA 3 and RDNA 4 in Vulkan games on Windows**: Auto no longer picks DP4a where the matrices can't run, as nobody has timed it there. It
-  can still be picked by hand.
+  can still be picked by hand. Also by FakeMichau, from his Build 37.
 - **NVIDIA on DX12**: v24 could take more GPU time on some RTX cards, because it no longer asked the driver to keep optimizing shaders. It
   asks again, as v23.1 did. On a tester's RTX 5080, that's 0.56 ms per generated frame instead of 0.86, and 210 FPS instead of 205 at 3X. It
   also affects the game's shaders, so at 2X it may cost a little: 145 FPS instead of 147 there. If you play at 2X or get fewer FPS than you
