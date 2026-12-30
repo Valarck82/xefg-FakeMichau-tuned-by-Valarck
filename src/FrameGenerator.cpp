@@ -1513,7 +1513,16 @@ static void DriverOptimizes(ID3D12Device* device, bool warps)
 	if (!state.usable)
 		return;
 
-	if (!Plugin::options.driverOptimizes || !warps)
+	if (!Plugin::options.driverOptimizes)
+	{
+		// The log has the GPU times without it too: for a while after frame generation starts, or goes on after a menu
+		constexpr ULONGLONG RestMs = 10000;
+		if (!state.seen || now - state.seen > RestMs)
+			Timing::Watch(WatchMs);
+		state.seen = now;
+		return;
+	}
+	if (!warps)
 		return state.Leave("it isn't needed");
 	state.seen = now;
 	if (state.asked && now - state.at < IntervalMs)
@@ -1553,6 +1562,7 @@ void FrameGenerator::LeaveDriver()
 	std::scoped_lock guard(driver.mutex);
 	driver.Leave("frame generation is off");
 	driver.device = nullptr;
+	driver.seen = 0;
 }
 
 bool FrameGenerator::CreateContext()
