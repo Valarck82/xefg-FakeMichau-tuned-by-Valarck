@@ -9,6 +9,8 @@ The first entry is the next release: pushing it to `valarck` publishes the zip t
   our simulations, so they show double for a shorter moment. The first generated frames after opening one can still show them double.
 - **AMD cards on Linux with D4R**: Auto picks the right variant again, such as Coop matrix on RDNA 3 and RDNA 4. The card was taken for an
   NVIDIA one, so Auto tried Cuda and ended on Stock. Reported by burton0126.
+- **NVIDIA**: **Keep driver optimization on** is now only shown and used on Windows, and no longer asks where XeFG couldn't start.
+- **AMD cards older than RDNA in Vulkan games**: picking DP4a by hand no longer asks for shader waves that they don't have.
 - Everything else is the same as in v24.1.
 
 ## Build 37+vlck v24.1 (build 126)
