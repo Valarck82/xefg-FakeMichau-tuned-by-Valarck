@@ -465,6 +465,7 @@ namespace
 		// XeFG's barriers right after the two and the U-Net, and the one of them that the next ones are after
 		std::vector<D3D12_RESOURCE_BARRIER> stemBarriers, splatBarriers, tailBarriers, *after = nullptr;
 		DeferredTail tail;
+		ID3D12Resource* output = nullptr; // OwnPasses's
 
 		// BeginCm's, see CmPairFlows
 		bool cm = false;
@@ -481,6 +482,7 @@ namespace
 
 	thread_local Recording current;
 	thread_local Recording* recording = nullptr; // it, between Begin and End
+	thread_local bool wroteOutput = false; // Wrote
 
 	Recording* On(ID3D12GraphicsCommandList* list)
 	{
@@ -6021,6 +6023,7 @@ NetworkPort::HeapScope::~HeapScope()
 void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat, bool sharp, OwnPasses own,
 	bool stock)
 {
+	wroteOutput = false;
 	// A new pair of real frames (every evaluation at 2X), whatever this evaluation records
 	if (pair.first || !pair.key)
 		pairTick++;
@@ -6086,6 +6089,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	r.own = own.on, r.uiPair = own.on ? own.uiPair : 0;
 	r.uiBare[0] = own.uiBare[0], r.uiBare[1] = own.uiBare[1];
 	r.stillUi = own.stillUi, r.stillFirst = pair.first;
+	r.output = own.on && r.allowAco && AcoMatrices(path) ? own.output : nullptr;
 	recording = &r;
 	Profile::Begin(list);
 
@@ -6134,8 +6138,11 @@ bool NetworkPort::CmFlowsOnHlsl()
 	return on;
 }
 
+bool NetworkPort::Wrote() { return wroteOutput; }
+
 float NetworkPort::BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pair, bool paddedSplat)
 {
+	wroteOutput = false;
 	for (auto& ported : partPorted)
 		ported = false;
 

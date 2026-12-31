@@ -125,6 +125,8 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   networks on the kernels of [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) (GPLv3), compiled from their
   source. That project is derived from FakeMichau's dlssg-to-xefg. RDNA 3.5 doesn't have it. With the U-Net at a lower resolution
   (**Lossy options**), its first and last layers stay on the regular kernels.
+  With Cleaner UI off, that last layer and the composition can also run in one kernel of theirs, and at 3x and above it writes straight into
+  the game's output. With Cleaner UI on, both run as usual.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
 - **Always on**, each where it's supported: Direct output, optimized MFG copies, both warp optimizations, faster networks, fewer waits, and
   motion vectors and depth at a lower resolution. Flow networks are shared at 3x and above on compatible models.

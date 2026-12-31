@@ -1,4 +1,4 @@
-# Handoff: test build 131 (vlck v25 test), in progress
+# Handoff: test build 131 (vlck v25 test)
 
 Build 131 adds Overclockers' final step to build 130: the U-Net's last layer and the composition in one kernel. State:
 
@@ -6,14 +6,18 @@ Build 131 adds Overclockers' final step to build 130: the U-Net's last layer and
       map. Compiled into `src/aco/OverclockersObjects.h` as `Kernel::TailCompose` (generator: `experiments/aco-win-rdna2/overclockers_objects.py`).
 - [x] `Overclockers::UNetCompose` (`src/aco/Overclockers.h`) makes its pass. Emulator (`check_overclockers.cpp`, `Compose`): all six chips
       pass, at most 1 of 1023 away from `TunedCompositionQuads.comp` in floats.
-- [ ] Its root signature and pipeline (`OverclockersDirect.h`): 48 constants and ten tables, the order is in the kernel's `layout(set = ...)`.
-- [ ] `RecordUNet` leaves out the last layer (`DeferTail`), XeFG's composition records the kernel (`RecordCompose`). If anything else comes,
-      the last layer runs late (`LateTail`). Only with Cleaner UI off, a U-Net at full resolution and its ACO kernels already chosen. Timed
-      against the separate passes by an `AcoTest` of its own.
-- [ ] Menu: "ACO: measuring".
-- [ ] Final go through the list of image faults, build number, CHANGELOG, one build.
+- [x] Its root signature and pipeline (`OverclockersDirect.h`): 48 constants and ten tables, the order is in the kernel's `layout(set = ...)`.
+- [x] `RecordUNet` leaves out the last layer (`DeferTail`), XeFG's composition records the kernel (`RecordCompose`). If anything else comes,
+      the last layer runs late (`LateTail`). Only with Cleaner UI off, a U-Net at full resolution and its ACO kernels already chosen.
+      `MeasureCompose` first compares its image with `NativeQuads`' and then times it against the separate passes, both in private images.
+- [x] Direct output at 3X and up, RDNA 3/4 with ACO on (`GameOutput`, `NetworkPort::Wrote`): XeFG still gets only the dll's textures. The
+      dll's own composition, in one pass, writes the game's output and says so. Otherwise the copy runs. Not with Cleaner UI by tiles.
+- [x] Menu: "ACO: measuring". The profile adds " ACO" to the passes that run on it.
+- [x] Build number, CHANGELOG, README, the workflow's notes.
+- [ ] The captures of the list of image faults, with this code (Cleaner UI's shaders are the same as in v25).
+- [ ] One build (push without `[skip ci]`), not published. Nothing here has run on a real GPU.
 
-Left out: their warp (RDNA 4 only, waves of 64) and their Direct output at 3X, where XeFG writes the game's texture itself.
+Left out: their warp (RDNA 4 only, waves of 64). About 95 of 540 us on an RX 9070.
 
 # Build 130
 

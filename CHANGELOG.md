@@ -3,16 +3,23 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
-## Build 37+vlck v25 test (build 130)
+## Build 37+vlck v25 test (build 131)
 
 Only to be tried, not published.
 
 - **ACO on RDNA 3 and RDNA 4** (Windows, DX12), off by default in **Advanced → ACO**: the networks run on the kernels of
   [Overclockers' XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO), compiled from their source. All credit for them goes to
   Overclockers. Their project is derived from FakeMichau's dlssg-to-xefg. The plugin still compares them with the regular shaders, and keeps
-  the faster. Cleaner UI and the lossy options work with it. No tester has measured it yet.
+  the faster. On a tester's RX 9070 the U-Net was faster with them, and the two flow networks weren't, so those stay on the regular ones.
+- **Their final step too**: the U-Net's last layer and the composition of the image run in one kernel, also by Overclockers, adapted to this
+  plugin. It's used only after its image has been compared with the regular one's and it has been measured faster. With **Cleaner UI** on, or
+  with the U-Net at a lower resolution in **Lossy options**, that step stays on the regular shaders and the rest of ACO keeps working. Not
+  measured on a GPU yet.
+- **Their safe direct output, at 3X and up**: with ACO on and Cleaner UI off, the composition writes the generated frame straight into the
+  game's output. Whenever it hasn't, the frame is copied as in build 130.
+- The menu says **ACO: measuring** while it's comparing both.
 - The menu says when ACO isn't faster on your GPU and the regular shaders run.
-- **3X and up on DX12**: every generated frame now goes through the plugin's own textures and is copied. It's meant for a frozen image that
+- **3X and up on DX12**: every generated frame now goes through the plugin's own textures and is copied, except as above. It's meant for a frozen image that
   alternated with the game in Wuthering Waves on an RX 9070. Not confirmed yet.
 - **NVIDIA on DX12**: **Keep driver optimization on** is now off by default. If you used the switch before, your choice stays. The warp's
   network weights are now declared constant, so the driver can optimize it without that option. Not measured yet.

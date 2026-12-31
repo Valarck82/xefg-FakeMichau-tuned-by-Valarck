@@ -69,6 +69,8 @@ namespace NetworkPort
 		uint64_t uiPair = 0; // the pair of real frames for Cleaner UI, 0: off
 		ID3D12Resource* uiBare[2]{}; // the older and the newer of them without interface, null if the game doesn't give both
 		bool stillUi = false; // Cleaner UI is on, for FakeMichau's passes in Vulkan games (MichauVulkan.inl), whatever on says
+		// The game's output for this frame, null: XeFG's own is copied to it. On RDNA 3 and 4 with ACO the dll's composition may write it (Wrote)
+		ID3D12Resource* output = nullptr;
 	};
 	//
 	// stock: the reuse options and the U-Net at 1/2 act on XeFG's own networks too, model 18's, where path is None
@@ -79,6 +81,8 @@ namespace NetworkPort
 	// be given for it, 0 where it has to run as it is. DLSSG_TO_XEFG_FLOW_TIME=0 turns this off too
 	float BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pair, bool paddedSplat);
 	void End();
+	// Whether the generated frame that this thread has just recorded is in OwnPasses::output. Otherwise it's where XeFG was told, as always
+	bool Wrote();
 
 	// While it lives, and with on, the descriptor heap that XeFG creates on this thread has room for the descriptors of OwnPasses
 	class HeapScope

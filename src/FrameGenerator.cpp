@@ -2131,7 +2131,8 @@ bool FrameGenerator::DirectOutputUsable(ID3D12Resource* output, uint32_t frameCo
 	// up). One copy per pair. On Vulkan the writes are followed to the image (D3D12OnVk::BeginMfgOutput)
 	if (frameCount > 1 && !D3D12OnVk::IsDevice(device.Get()))
 	{
-		static const bool told = (Log::Info("Direct output: not at 3X and up on D3D12, each generated frame is copied to the game's output"), true);
+		static const bool told = (Log::Info("Direct output: XeFG doesn't get the game's output at 3X and up on D3D12, each generated frame is copied to it unless the "
+			"dll's own composition writes it (ACO on RDNA 3 and 4)"), true);
 		(void)told;
 		return false;
 	}
@@ -2293,12 +2294,15 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		if (last.exchange(context.get()) != context.get())
 			NetworkPort::ResetReuse();
 
+		// At 3X and up, where XeFG never gets the game's output (DirectOutputUsable)
+		ID3D12Resource* const target = frameCount > 1 && !direct && Plugin::options.directOutput >= 2 && !D3D12OnVk::IsDevice(device.Get()) &&
+			CompatibleOutput(output->GetDesc()) ? output : nullptr;
 		// Not while a shot is recorded: it has to have XeFG's composition, which the sharper pass runs instead of
 		NetworkPort::Begin(cmdList, settings.waveMatrix,
 			scaleFlows ? flowTime : 0.0f, { scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1, frameIndex - 1, frameCount },
 			context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !Timing::CurrentShot().number,
 			{ settings.ownPasses && Plugin::options.opticalCompose && Plugin::options.fastWarp && !Timing::CurrentShot().number,
-				cleanPair, { bare[0], bare[1] }, Plugin::options.cleanUi && settings.uiMode == XEFGD_UI_MODE_AUTO },
+				cleanPair, { bare[0], bare[1] }, Plugin::options.cleanUi && settings.uiMode == XEFGD_UI_MODE_AUTO, target },
 			settings.model == XeFGModels::Hlsl);
 	}
 
@@ -2316,6 +2320,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	if (route)
 		direct = D3D12OnVk::EndMfgOutput(cmdList);
 	NetworkPort::End();
+	direct |= NetworkPort::Wrote();
 	if (motionGrid)
 	{
 		D3D12OnVk::MotionGrid(cmdList, 0, 0, false);

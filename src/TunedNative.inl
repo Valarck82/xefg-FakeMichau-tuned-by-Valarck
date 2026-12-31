@@ -36,7 +36,8 @@ constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBare
 // The three of "Show Cleaner UI detection" are among the ones of the compositions
 constexpr uint32_t NativeBareShowAt = NativeBareCompositionAt + 2;
 static_assert(std::ranges::equal(NativeHudShowOwn, std::span(NativeQuadsSwayOwn).subspan(2, 3)));
-constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets + 2 * NativeSets; // the last ones are MeasureCompose's
+constexpr uint32_t NativeOutputs = 64; // more generated frames than the GPU can be behind
+constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets + 2 * NativeSets + NativeOutputs; // the last ones are MeasureCompose's, and GameOutput's
 constexpr uint32_t ComposeRounds = 3; // of its pieces
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
@@ -99,7 +100,7 @@ struct Native
 	static constexpr uint32_t ConstantAfter = 240;
 	uint32_t warps = 0;
 	NativeImage checks[2]; // what MeasureCompose writes
-	uint32_t checkSet = 0;
+	uint32_t checkSet = 0, outputView = 0; // the second: which of GameOutput's is next
 
 	// The composition can go by quads, which Sharper motion inside of it and Cleaner UI need: XeFG doesn't add the HUD's image itself
 	bool Quads() const { return !(uiMode >= 2 && uiMode <= 5) && !debug; }
@@ -947,7 +948,8 @@ bool KnownNativeBlend(const Capture& stem, const Capture& blend)
 
 // Two images of the output's size for MeasureCompose, and their descriptors
 constexpr uint32_t NativeCheckAt = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
-static_assert(NativeCheckAt + 2 * NativeSets == NativeHeapDescriptors);
+constexpr uint32_t NativeOutputAt = NativeCheckAt + 2 * NativeSets;
+static_assert(NativeOutputAt + NativeOutputs == NativeHeapDescriptors);
 
 D3D12_GPU_DESCRIPTOR_HANDLE CheckTarget(const Native& native, uint32_t image)
 {
@@ -1057,6 +1059,16 @@ void RecordCompose(ID3D12GraphicsCommandList* list, const Overclockers::Pass& pa
 	if (Profile::open)
 		xefgLabel = "the U-Net's last layer and the composition in one (ACO)";
 	dispatch(list, pass.x, pass.y, pass.z);
+}
+
+// Direct output as Overclockers' checks it: XeFG always gets a texture of the dll's, and only a composition of the dll's own writes the
+// game's. Unless one has said so (wroteOutput), what XeFG was given is copied to the game's as before. So what the game had there never
+// stays on the screen. The descriptor is this frame's alone
+D3D12_GPU_DESCRIPTOR_HANDLE GameOutput(Native& native, ID3D12Resource* output)
+{
+	const uint64_t at = native.first + NativeOutputAt + native.outputView++ % NativeOutputs;
+	port.device->CreateUnorderedAccessView(output, nullptr, nullptr, { native.heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(at) * port.increment });
+	return { native.heap->GetGPUDescriptorHandleForHeapStart().ptr + at * port.increment };
 }
 
 // The pieces that MeasureCompose has recorded, once the GPU is through them
@@ -1236,6 +1248,8 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 		port.composeRejected = true;
 		LateTail(r);
 	}
+	if (r.output && !hud && quads && !hudless)
+		handles[14] = GameOutput(*r.native, r.output), wroteOutput = true;
 	if (hud)
 	{
 		// A tile is of one of them: at the same time
