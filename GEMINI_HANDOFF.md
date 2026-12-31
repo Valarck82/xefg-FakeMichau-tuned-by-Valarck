@@ -1,4 +1,4 @@
-# Handoff: test build 130 (vlck v25 test 2)
+# Handoff: test build 130 (vlck v25 test)
 
 Branch `claude/project-thread-otrjpo`. Not on `main`, not published. This file is updated with each step; delete it before the branch is
 merged.

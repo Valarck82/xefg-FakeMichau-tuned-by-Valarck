@@ -3,7 +3,7 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
-## Build 37+vlck v25 test 2 (build 130)
+## Build 37+vlck v25 test (build 130)
 
 Only to be tried, not published.
 
