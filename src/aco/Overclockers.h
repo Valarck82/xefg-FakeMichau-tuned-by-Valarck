@@ -120,9 +120,9 @@ namespace Overclockers
     {
         constexpr Kernel large[]{ Kernel::Pool0, Kernel::Pool1, Kernel::Pool2, Kernel::Pool3, Kernel::Conv4, Kernel::Up5, Kernel::Conv6,
             Kernel::Up7, Kernel::Conv8, Kernel::Up9, Kernel::Conv10, Kernel::TailInterior };
-        constexpr Kernel small[]{ Kernel::Pool0Parity, Kernel::Pool1Direct, Kernel::Pool2Direct, Kernel::Pool3Direct };
+        constexpr Kernel narrow[]{ Kernel::Pool0Parity, Kernel::Pool1Direct, Kernel::Pool2Direct, Kernel::Pool3Direct };
         const bool qhd = t.matrices == Matrices::Rdna4 && W <= 1280;
-        return qhd && layer == UNetLast ? Kernel::TailRows : qhd && layer < 4 ? small[layer] : large[layer];
+        return qhd && layer == UNetLast ? Kernel::TailRows : qhd && layer < 4 ? narrow[layer] : large[layer];
     }
 
     // Layers 0 to 10. in: the layer before, null for the first one, whose input is XeFG's texture (table 1) of W x H. skip: of the up
