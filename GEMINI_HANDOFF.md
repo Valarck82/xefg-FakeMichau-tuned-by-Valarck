@@ -14,8 +14,8 @@ Build 131 adds Overclockers' final step to build 130: the U-Net's last layer and
       dll's own composition, in one pass, writes the game's output and says so. Otherwise the copy runs. Not with Cleaner UI by tiles.
 - [x] Menu: "ACO: measuring". The profile adds " ACO" to the passes that run on it.
 - [x] Build number, CHANGELOG, README, the workflow's notes.
-- [ ] The captures of the list of image faults, with this code (Cleaner UI's shaders are the same as in v25).
-- [ ] One build (push without `[skip ci]`), not published. Nothing here has run on a real GPU.
+- [x] The captures of the list of image faults, run with a9a5a7c: `REPASO_131.md`. None is worse than v25. They do not cover the new kernel.
+- [x] One build, started by this commit, not published. Nothing here has run on a real GPU.
 
 Left out: their warp (RDNA 4 only, waves of 64). About 95 of 540 us on an RX 9070.
 
