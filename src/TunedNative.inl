@@ -36,7 +36,8 @@ constexpr uint32_t NativeBareCompositionAt = 0, NativeBareFindAt = 6, NativeBare
 // The three of "Show Cleaner UI detection" are among the ones of the compositions
 constexpr uint32_t NativeBareShowAt = NativeBareCompositionAt + 2;
 static_assert(std::ranges::equal(NativeHudShowOwn, std::span(NativeQuadsSwayOwn).subspan(2, 3)));
-constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
+constexpr uint32_t NativeHeapDescriptors = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets + 2 * NativeSets; // the last ones are MeasureCompose's
+constexpr uint32_t ComposeRounds = 3; // of its pieces
 
 // Cleaner UI's lists of tiles (shaders/tuned/TunedHudLists.glsl): the compositions' and TunedHudLayer.comp's, and how each starts
 enum NativeList : uint32_t { PlainTiles, MaskTiles, LayerTiles, TrialTiles, DrawnTiles, MarkTiles, ReadTiles, NativeLists };
@@ -97,6 +98,8 @@ struct Native
 	// the same numbers for as long as the context lives
 	static constexpr uint32_t ConstantAfter = 240;
 	uint32_t warps = 0;
+	NativeImage checks[2]; // what MeasureCompose writes
+	uint32_t checkSet = 0;
 
 	// The composition can go by quads, which Sharper motion inside of it and Cleaner UI need: XeFG doesn't add the HUD's image itself
 	bool Quads() const { return !(uiMode >= 2 && uiMode <= 5) && !debug; }
@@ -937,6 +940,262 @@ bool KnownNativeBlend(const Capture& stem, const Capture& blend)
 		blend.groups[0] == TunedMap::Groups(width, 8) && blend.groups[1] == TunedMap::Groups(height, 8) && blend.groups[2] == 1;
 }
 
+// ---- RDNA 3 and 4 with ACO: the U-Net's last layer and the composition in one kernel, Overclockers' (aco/Overclockers.h, UNetCompose). It
+// makes the image that NativeQuads does, without the network's output texture in between. The layer is left out when the U-Net is recorded
+// and the composition records both. If that isn't the one that was expected, the layer runs late, before anything reads its output.
+// Only where the whole image has one composition: not with Cleaner UI, which has several, by tiles, that all read that texture.
+
+// Two images of the output's size for MeasureCompose, and their descriptors
+constexpr uint32_t NativeCheckAt = NativeDescriptors * NativeSets + NativeBareDescriptors * NativeBareSets;
+static_assert(NativeCheckAt + 2 * NativeSets == NativeHeapDescriptors);
+
+D3D12_GPU_DESCRIPTOR_HANDLE CheckTarget(const Native& native, uint32_t image)
+{
+	return { native.heap->GetGPUDescriptorHandleForHeapStart().ptr + uint64_t(native.first + NativeCheckAt + 2 * native.checkSet + image) * port.increment };
+}
+
+bool PrepareCheckImages(Native& native, uint32_t width, uint32_t height)
+{
+	if (const auto& texture = native.checks[1].texture)
+		if (const auto desc = texture->GetDesc(); desc.Width == width && desc.Height == height)
+			return true;
+	native.checkSet = (native.checkSet + 1) % NativeSets;
+	D3D12_CPU_DESCRIPTOR_HANDLE handle = native.heap->GetCPUDescriptorHandleForHeapStart();
+	handle.ptr += SIZE_T(native.first + NativeCheckAt + 2 * native.checkSet) * port.increment;
+	for (auto& image : native.checks)
+	{
+		if (!CreateNativeImage(image, width, height, DXGI_FORMAT_R10G10B10A2_UNORM))
+			return false;
+		const D3D12_UNORDERED_ACCESS_VIEW_DESC view{ DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_UAV_DIMENSION_TEXTURE2D };
+		port.device->CreateUnorderedAccessView(image.texture.Get(), nullptr, &view, handle);
+		handle.ptr += port.increment;
+	}
+	return true;
+}
+
+void DropCheckImages(Native& native)
+{
+	for (auto& image : native.checks)
+		if (image.texture)
+			port.retired.push_back(std::move(image.texture));
+}
+
+// The U-Net has got to its last layer on ACO. True: it's left out, for the composition. False: it has to be recorded, but the composition
+// may still try the kernel that has both (MeasureCompose)
+bool DeferTail(Recording& r, uint32_t W, uint32_t H, const Overclockers::Tensor& in, const Overclockers::Memory& weights,
+	const Overclockers::Memory& params, const Overclockers::Pass& layer, const Overclockers::Tables& tables)
+{
+	r.tail = {};
+	if (port.composeRejected || !r.native || r.nativeHud || r.uiPair || !r.native->Quads() || port.increment != 32)
+		return false;
+	uint32_t w[51], pc[TunedMap::CompositionWords]{};
+	NativeWords(r.stem, w);
+	TunedMap::CompositionNumbers(w, pc);
+	const auto pass = Overclockers::UNetCompose(W, H, in, weights, params, w[38], w[39], pc + TunedMap::CompositionWords - Overclockers::ComposeNumbers);
+	const auto state = PreparePasses({ &pass, 1 });
+	if (state == NativeState::Failed)
+	{
+		port.composeRejected = true;
+		Log::Warn("ACO {}: the U-Net's last layer and the composition stay apart", port.acoTarget.name);
+	}
+	if (state != NativeState::Ready)
+		return false;
+	r.tail.both = pass, r.tail.layer = layer, r.tail.tables = tables;
+	r.tail.known = true;
+	// All that changes what the regular composition costs
+	r.tail.key = 1u | (r.sharp ? 2u : 0u) | (r.ownSplat.shader ? 4u : 0u) | (r.stem.shader->layer == Layer::Stem ? 8u : 0u) |
+		(TenBits(*r.stem.shader) ? 16u : 0u);
+	const auto& trial = port.composeTest.trial;
+	r.tail.on = port.composeCheck.passed >= ComposeRounds && trial.Settled(w[38], w[39], r.tail.key) && trial.selected;
+	r.tailBarriers.clear();
+	r.after = &r.tailBarriers;
+	return r.tail.on;
+}
+
+// The last layer after all: its texture goes back to be written, as XeFG's barriers after it left it, and then forth. The caller sets
+// XeFG's state again
+void LateTail(Recording& r)
+{
+	r.tail.on = false;
+	NativeBarriers(r.list, r.tailBarriers, true);
+	if (Profile::open)
+		xefgLabel = "the U-Net's last layer, late (ACO)";
+	RunPass(r.list, r.tail.layer, r.tail.tables);
+	NativeBarriers(r.list, r.tailBarriers, false);
+	static std::atomic_bool logged = false;
+	if (!logged.exchange(true))
+		Log::Info("ACO {}: the composition wasn't the one expected, the U-Net's last layer ran on its own before it", port.acoTarget.name);
+}
+
+// Whether this composition of XeFG's, one that RecordNativeBlend does by quads in one pass, can be that kernel
+bool ComposeFits(const Recording& r, const std::vector<uint32_t>& b, const NativeHandles& handles)
+{
+	// It takes d20 as the descriptor after d19, and the unmoved frames from their first pixel on
+	if (!r.tail.known || b[6] || b[7] || handles.at(7).ptr != handles.at(6).ptr + port.increment)
+		return false;
+	// The U-Net's input, which the warp has written, is still there to be read
+	const auto to = [](const auto& barriers, ID3D12Resource* resource, bool write)
+		{
+			return std::ranges::any_of(barriers, [&](const auto& x) { return x.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && x.Transition.pResource == resource &&
+				((write ? x.Transition.StateAfter : x.Transition.StateBefore) & D3D12_RESOURCE_STATE_UNORDERED_ACCESS); });
+		};
+	return std::ranges::none_of(r.stemBarriers, [&](const auto& x)
+		{ return x.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && to(r.stemBarriers, x.Transition.pResource, false) && to(r.tailBarriers, x.Transition.pResource, true); });
+}
+
+// maps: the motion map's descriptors
+void RecordCompose(ID3D12GraphicsCommandList* list, const Overclockers::Pass& pass, const Overclockers::Tables& layer, const NativeHandles& handles,
+	D3D12_GPU_DESCRIPTOR_HANDLE target, D3D12_GPU_DESCRIPTOR_HANDLE maps)
+{
+	const Overclockers::ComposeHandles tables{ handles.at(17), target, layer.at[0], handles.at(5), handles.at(6), handles.at(11), handles.at(12),
+		handles.at(29), handles.at(31), maps };
+	setRootSignature(list, port.acoPipelines->compose.Get());
+	setPipelineState(list, port.acoPipelines->pso[size_t(pass.kernel)].Get());
+	setConstants(list, 0, pass.used, pass.words, 0);
+	for (UINT i = 0; i < Overclockers::ComposeTables; i++)
+		setTable(list, i + 1, tables[i]);
+	if (Profile::open)
+		xefgLabel = "the U-Net's last layer and the composition in one (ACO)";
+	dispatch(list, pass.x, pass.y, pass.z);
+}
+
+// The pieces that MeasureCompose has recorded, once the GPU is through them
+constexpr uint32_t ComposePieceX = 256, ComposePieceY = 64;
+void CollectComposeCheck()
+{
+	constexpr uint32_t MostRecordings = 600, MostLooks = 60;
+	constexpr int Near = 5;  // of 1023. The kernel works in halves, and leaves out the colors that have a share of less than 1 of 2048
+	constexpr uint64_t Piece = uint64_t(ComposePieceX) * ComposePieceY * 4;
+	auto& check = port.composeCheck;
+	if (!check.flight)
+		return;
+	if (++check.recordings <= 2 || !check.done || !check.done())
+	{
+		if (check.recordings > MostRecordings) // a list that never ran
+			check.flight = false, port.retired.push_back(std::move(check.readback));
+		return;
+	}
+	check.flight = false;
+	const uint8_t* data = nullptr;
+	if (FAILED(check.readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data)))))
+		return;
+	uint32_t apart = 0, least = 1023, most = 0;
+	int furthest = 0;
+	for (uint32_t i = 0; i < ComposePieceX * ComposePieceY; i++)
+	{
+		uint32_t regular, one;
+		std::memcpy(&regular, data + 4 * i, 4);
+		std::memcpy(&one, data + Piece + 4 * i, 4);
+		int off = 0;
+		for (uint32_t c = 0; c < 30; c += 10)
+		{
+			const int a = int(regular >> c & 1023), b = int(one >> c & 1023);
+			off = (std::max)(off, std::abs(a - b));
+			least = (std::min)(least, uint32_t(a)), most = (std::max)(most, uint32_t(a));
+		}
+		apart += off > Near, furthest = (std::max)(furthest, off);
+	}
+	constexpr D3D12_RANGE nothing{};
+	check.readback->Unmap(0, &nothing);
+	check.looks++;
+	if (apart * 200 > ComposePieceX * ComposePieceY) // half a percent of the pixels
+	{
+		port.composeRejected = true;
+		Log::Warn("ACO {}: the U-Net's last layer and the composition in one don't make the regular image here: {} of {} pixels differ, by up to {} "
+			"of 1023. They stay apart", port.acoTarget.name, apart, ComposePieceX * ComposePieceY, furthest);
+	}
+	else if (most - least >= 64 || check.looks >= MostLooks) // a piece of a black screen says nothing
+	{
+		if (++check.passed == ComposeRounds)
+			Log::Info("ACO {}: the U-Net's last layer and the composition in one make the regular image, at most {} of 1023 apart in the last piece",
+				port.acoTarget.name, furthest);
+	}
+	check.wait = 20;
+}
+
+// After the regular composition. First the kernel that has the last layer too makes its image next to NativeQuads', and pieces of both go to
+// the CPU. Then both ways are timed, neither of them in what is shown: with Sharper motion they aren't the same image, and one after another
+// they would flicker. kernel and the rest: the regular composition
+void MeasureCompose(Recording& r, Native& native, const NativeHandles& handles, const uint32_t* pc, const NativeKernel& kernel, uint32_t own)
+{
+	const uint32_t width = r.tail.both.words[10], height = r.tail.both.words[11];
+	const uint32_t x = TunedMap::Groups(width, 16), y = TunedMap::Groups(height, 16);
+	auto& check = port.composeCheck;
+	auto& test = port.composeTest;
+	auto* const list = r.list;
+	const D3D12_GPU_DESCRIPTOR_HANDLE maps{ native.heap->GetGPUDescriptorHandleForHeapStart().ptr +
+		uint64_t(native.first + native.set * NativeDescriptors + own) * port.increment };
+	if (check.size != (uint64_t(width) << 32 | height))
+		check = { std::move(check.readback), uint64_t(width) << 32 | height, 0, 0, 0, 0, check.flight, std::move(check.done) };
+	if (width < ComposePieceX || height < ComposePieceY)
+		return;
+	const auto prepare = [&]
+		{
+			if (PrepareCheckImages(native, width, height))
+				return true;
+			port.composeRejected = true;
+			Log::Warn("ACO {}: no memory to try the U-Net's last layer and the composition in one, they stay apart", port.acoTarget.name);
+			return false;
+		};
+	port.composeSettling = true;
+	if (check.passed < ComposeRounds)
+	{
+		if (check.flight || (check.wait && check.wait--))
+			return;
+		constexpr uint32_t Pitch = ComposePieceX * 4;
+		static_assert(Pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 && Pitch * ComposePieceY % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0);
+		if (!DeferredDestroy::currentDone || !Ready(port.device, { NativeQuads.blob }) || port.failed || !prepare() ||
+			(!check.readback && !(check.readback = CreateBuffer(uint64_t(2 * Pitch) * ComposePieceY, D3D12_HEAP_TYPE_READBACK))))
+			return;
+		NativeHandles to = handles;
+		to[14] = CheckTarget(native, 0);
+		RecordNative(list, native, NativeQuads, pc, to, own, x, y, "own composition, to compare");
+		RecordCompose(list, r.tail.both, r.tail.tables, handles, CheckTarget(native, 1), maps);
+		// Somewhere else each time: a corner of the frame, its middle
+		const uint32_t place = check.looks % 5;
+		const uint32_t left = place == 4 ? (width - ComposePieceX) / 2 : place & 1 ? width - ComposePieceX : 0;
+		const uint32_t top = place == 4 ? (height - ComposePieceY) / 2 : place & 2 ? height - ComposePieceY : 0;
+		const D3D12_BOX box{ left, top, 0, left + ComposePieceX, top + ComposePieceY, 1 };
+		for (uint32_t i = 0; i < 2; i++)
+		{
+			auto* const image = native.checks[i].texture.Get();
+			Turn(list, image, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			D3D12_TEXTURE_COPY_LOCATION from{ image, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, into{ check.readback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+			from.SubresourceIndex = 0;
+			into.PlacedFootprint = { uint64_t(i) * Pitch * ComposePieceY, { DXGI_FORMAT_R10G10B10A2_UNORM, ComposePieceX, ComposePieceY, 1, Pitch } };
+			list->CopyTextureRegion(&into, 0, 0, 0, &from, &box);
+			Turn(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		}
+		check.flight = true, check.recordings = 0;
+		check.done = DeferredDestroy::currentDone;
+		return;
+	}
+
+	if (test.trial.Settled(width, height, r.tail.key))
+	{
+		port.composeSettling = false;
+		DropCheckImages(native);
+		return;
+	}
+	if (!prepare())
+		return;
+	UavBarrier(list);
+	const unsigned pick = test.Begin(port.device, list, width, height, r.slot, "last U-Net layer and composition", "apart", "in one", nullptr, r.tail.key);
+	if (!test.measuring)
+		return;
+	if (pick)
+		RecordCompose(list, r.tail.both, r.tail.tables, handles, CheckTarget(native, 1), maps);
+	else
+	{
+		LateTail(r); // the same bytes once more
+		NativeHandles to = handles;
+		to[14] = CheckTarget(native, 0);
+		RecordNative(list, native, kernel, pc, to, own, x, y, "own composition, timed");
+	}
+	UavBarrier(list);
+	test.timer.End(list);
+}
+
 // XeFG's composition, after RecordNativeStem. False: XeFG's has to run, with its warp (LateStem)
 bool RecordNativeBlend(Recording& r, const Capture& blend)
 {
@@ -969,6 +1228,14 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 	}
 	const uint32_t at = NativeCompositionAt + 5 * r.native->hudCurrent, width = w[38], height = w[39];
 	const uint32_t tilesX = TunedMap::Groups(width, 16), tilesY = TunedMap::Groups(height, 16);
+	const auto& kernel = !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.ownSplat.shader, hudless) : NativeQuads;
+	const bool compose = !hud && quads && !hudless && ComposeFits(r, b, handles);
+	if (r.tail.on && !compose)
+	{
+		// What it's measured with would leave the layer out again in the next frame
+		port.composeRejected = true;
+		LateTail(r);
+	}
 	if (hud)
 	{
 		// A tile is of one of them: at the same time
@@ -999,9 +1266,18 @@ bool RecordNativeBlend(Recording& r, const Capture& blend)
 			}
 		}
 	}
+	else if (r.tail.on)
+	{
+		RecordCompose(r.list, r.tail.both, r.tail.tables, handles, handles.at(14), { r.native->heap->GetGPUDescriptorHandleForHeapStart().ptr +
+			uint64_t(r.native->first + r.native->set * NativeDescriptors + at) * port.increment });
+		r.tail.on = false;
+	}
 	else
-		RecordNative(r.list, *r.native, !quads ? NativeMapComposition : r.sharp ? NativeSharper(full, r.ownSplat.shader, hudless) : NativeQuads, pc,
-			handles, at, quads ? tilesX : blend.groups[0], quads ? tilesY : blend.groups[1], "own composition");
+	{
+		RecordNative(r.list, *r.native, kernel, pc, handles, at, quads ? tilesX : blend.groups[0], quads ? tilesY : blend.groups[1], "own composition");
+		if (compose)
+			MeasureCompose(r, *r.native, handles, pc, kernel, at);
+	}
 
 	Plugin::options.opticalActive = true;
 	Plugin::options.fastWarpActive = 2;
@@ -1076,9 +1352,16 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 	const bool splat = r.shader && r.shader->layer == Layer::Splat;
 	const bool network = r.shader && (r.shader->layer >= Layer::UNet0 && r.shader->layer <= Layer::UNet10 || r.shader->layer == Layer::UNetOther);
 	r.after = nullptr;
-	if (network)
+	if (network && !r.tail.on)
 		return false;
 	std::scoped_lock guard(lock);
+	if (r.tail.on && !blend) // it may read what the U-Net's last layer writes
+	{
+		LateTail(r);
+		Apply(r.list, r.rootSignature, r.pso, r.args);
+	}
+	if (network)
+		return false;
 	if (r.native && !blend) // what comes may read the warp's images
 		LateStem(r);
 	if (warp)
@@ -1122,6 +1405,8 @@ bool NativeSeen(Recording& r, UINT x, UINT y, UINT z)
 			Apply(r.list, r.rootSignature, r.pso, r.args);
 			return true;
 		}
+		if (r.tail.on)
+			LateTail(r);
 		LateStem(r);
 	}
 	Plugin::options.opticalActive = false;

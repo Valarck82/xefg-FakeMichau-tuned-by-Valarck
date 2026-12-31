@@ -281,9 +281,13 @@ namespace
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
 				if (current.waveMatrix == (Plugin::options.acoDxMatrices ? WaveMatrix::Path::AmdIntrinsics : WaveMatrix::Path::DotProduct) &&
-					Plugin::options.UseDedicatedAco() &&
-					(Plugin::options.acoDxStatus == 1 || ((Plugin::acoStatus | Plugin::acoUNet) & 3u)))
-					line += " ACO";
+					Plugin::options.UseDedicatedAco())
+				{
+					if (Plugin::options.acoDxStatus == 1 || ((Plugin::acoStatus | Plugin::acoUNet) & 3u))
+						line += " ACO";
+					else if (Plugin::options.acoDxMeasuring)
+						line += " ACO: measuring";
+				}
 				// XeFG's own shaders run the other parts, all of them until the kernels are compiled
 				if (const uint32_t ported = NetworkPort::PortedParts();
 					current.waveMatrix != WaveMatrix::Path::None && ported < NetworkPort::Parts)
@@ -626,7 +630,7 @@ namespace
 			{
 				enabled = aco;
 				o.acoDxStatus = 0;
-				o.acoDxSlower = false;
+				o.acoDxSlower = o.acoDxMeasuring = false;
 				Plugin::acoStatus = 0;
 				Plugin::acoUNet = 0;
 				NetworkPort::ResetReuse();
@@ -637,7 +641,9 @@ namespace
 				"Runs the networks on Overclockers' kernels (XeFG-Native-ACO), made with ACO, Mesa's compiler, where they are faster than the regular ones and give the same result. New on RDNA 3 and 4, so it starts off: if the game freezes with it, leave it off. There may be some stutter for the first seconds after it turns on, about 30: it is comparing both." :
 				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. The regular ones take over if they don't. There may be some stutter for the first seconds after it turns on, about 30, also when the game starts: it is comparing both.");
 			api->Disabled(false);
-			if (aco && o.acoDxSlower)
+			if (aco && o.acoDxMeasuring)
+				api->TextDisabled("ACO: measuring");
+			else if (aco && o.acoDxSlower)
 				api->TextDisabled("ACO: not faster on this GPU, using the regular shaders");
 			if (o.acoDxWrong)
 			{

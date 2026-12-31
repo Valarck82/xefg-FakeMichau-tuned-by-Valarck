@@ -134,6 +134,7 @@ namespace Plugin
 		std::atomic_bool acoDxAvailable = false;
 		// Measured, and the regular kernels stay in every net: they were at least as fast
 		std::atomic_bool acoDxSlower = false;
+		std::atomic_bool acoDxMeasuring = false; // RDNA 3 and 4: which kernels are faster isn't settled yet
 		// This GPU's driver doesn't run the native kernels right (NetworkPort's CollectAcoCheck), they stay off
 		std::atomic_bool acoDxWrong = false;
 		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.

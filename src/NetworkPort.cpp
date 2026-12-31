@@ -407,6 +407,16 @@ namespace
 
 	struct Native; // TunedNative.inl
 
+	// The U-Net's last layer on RDNA 3 and 4 when it can go into the composition (DeferTail in TunedNative.inl)
+	struct DeferredTail
+	{
+		bool known = false; // this evaluation's composition can be the kernel that has both
+		bool on = false;    // the layer is left out for it so far
+		Overclockers::Pass both, layer;
+		Overclockers::Tables tables; // the layer's
+		uint64_t key = 0; // what is measured
+	};
+
 	// What XeFG set on the list it records into, from Begin to End
 	struct Recording
 	{
@@ -452,8 +462,9 @@ namespace
 		bool nativeHud = false;   // with Cleaner UI's passes
 		bool nativeBare = false;  // the ones by the game's image without interface
 		Capture ownSplat;         // XeFG's motion vector splat, when theirs ran instead (Faster splat)
-		// XeFG's barriers right after the two, and the one of them that the next ones are after
-		std::vector<D3D12_RESOURCE_BARRIER> stemBarriers, splatBarriers, *after = nullptr;
+		// XeFG's barriers right after the two and the U-Net, and the one of them that the next ones are after
+		std::vector<D3D12_RESOURCE_BARRIER> stemBarriers, splatBarriers, tailBarriers, *after = nullptr;
+		DeferredTail tail;
 
 		// BeginCm's, see CmPairFlows
 		bool cm = false;
@@ -514,6 +525,7 @@ namespace
 		std::unordered_map<ID3D12PipelineState*, std::pair<size_t, uint64_t>> blobs;
 		std::mutex blobLock;
 		thread_local const char* part = nullptr; // the port's part being recorded
+		thread_local const char* suffix = ""; // of the port's dispatch that is recorded: which kernels it's from
 		thread_local uint32_t partDispatch = 0;
 
 		bool Enabled()
@@ -696,7 +708,7 @@ namespace
 		if (!Profile::open || list != Profile::list)
 			return;
 		if (Profile::part)
-			Profile::Stamp(list, std::format("port {} #{:02} ({}x{}x{})", Profile::part, Profile::partDispatch++, x, y, z));
+			Profile::Stamp(list, std::format("port {} #{:02}{} ({}x{}x{})", Profile::part, Profile::partDispatch++, Profile::suffix, x, y, z));
 		else
 			Profile::Stamp(list, std::format("{} ({}x{}x{})", xefgLabel.empty() ? std::string("XeFG ?") : xefgLabel, x, y,
 				z));
@@ -859,11 +871,14 @@ namespace
 			notBefore = Clock::now() + Settle;
 		}
 
+		bool measuring = false; // the last Begin has started an interval
+
 		// place: the generated frame's in its pair
 		unsigned Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list, unsigned w, unsigned h, unsigned place,
 			const char* net, const char* regular, const char* preferred, const char* alternate = nullptr,
 			uint64_t radvKey = 0, bool reuse = false)
 		{
+			measuring = false;
 			if (trial.Configure(w, h, alternate ? 3u : 2u, radvKey))
 				notBefore = Clock::now() + Settle;
 			if (trial.done || reuse || Plugin::options.profile || Timing::MeasureState().running || Clock::now() < notBefore)
@@ -902,6 +917,7 @@ namespace
 				Timing::ResetWindow();
 				return trial.selected;
 			}
+			measuring = true;
 			return pick;
 		}
 	};
@@ -963,6 +979,18 @@ namespace
 		std::shared_ptr<Overclockers::Pipelines> acoPipelines;
 		bool refineKept = false; // the refinement net's last full run left its layer 7's output, which a reused one reads
 		AcoTest coarseTest, refineTest, unetTest[2]; // independent main and reduced side-frame samples
+		AcoTest composeTest; // the U-Net's last layer and the composition: apart, or in one kernel
+		// The one kernel's image against the regular composition's, before it's timed and used (MeasureCompose in TunedNative.inl)
+		struct ComposeCheck
+		{
+			ComPtr<ID3D12Resource> readback; // a piece of each
+			uint64_t size = 0;               // of the frame that it's for
+			uint32_t passed = 0, wait = 0, recordings = 0, looks = 0;
+			bool flight = false;
+			std::function<bool()> done;
+		} composeCheck;
+		bool composeRejected = false;
+		bool composeSettling = false; // the last recording compared or timed them, or waited for it
 		bool acoOn = false; // allowAco of the last recording
 		AcoChecks acoChecks;
 		bool acoWrong = false;  // its kernels don't write what the regular ones do here: none run on this device
@@ -2344,7 +2372,9 @@ namespace
 		setRootSignature(list, native.pipeline.root.Get());
 		setPipelineState(list, native.pipeline.pso.Get());
 		setConstants(list, 0, 48, native.args.words, 0);
+		Profile::suffix = " ACO";
 		dispatch(list, native.grid.x, native.grid.y, 1);
+		Profile::suffix = "";
 		UavBarrier(list);
 		Turn(list, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		Turn(list, out, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2425,6 +2455,10 @@ namespace
 		return { MemoryOf(t.buffer.Get()), t.width, t.height, t.channels, t.padded, t.rows };
 	}
 
+	// TunedNative.inl
+	bool DeferTail(Recording& r, uint32_t W, uint32_t H, const Overclockers::Tensor& in, const Overclockers::Memory& weights,
+		const Overclockers::Memory& params, const Overclockers::Pass& layer, const Overclockers::Tables& tables);
+
 	// The pipelines of all the passes. Making one takes the driver a moment, as PrepareDirect's
 	NativeState PreparePasses(std::span<const Overclockers::Pass> passes)
 	{
@@ -2475,7 +2509,9 @@ namespace
 		for (UINT i = 0; i < 4; i++)
 			if (tables.at[i].ptr)
 				setTable(list, i + 1, tables.at[i]);
+		Profile::suffix = " ACO";
 		dispatch(list, pass.x, pass.y, pass.z);
+		Profile::suffix = "";
 		UavBarrier(list);
 	}
 
@@ -4538,6 +4574,9 @@ namespace
 			if (reuse && i >= DeepFirst && i <= DeepLast)
 				continue;
 			const Tensor* out = outputOf(i);
+			if (i == UNetLayers - 1 && onPass(i) && test.trial.Settled(W, H, nativeKey) && test.trial.selected &&
+				DeferTail(r, W, H, TensorOf(*inputOf(i)), MemoryOf(part.weights[i].Get()), MemoryOf(part.params[i].Get()), passOf(i), passTables(i)))
+				continue;
 			if (onPass(i))
 				RunPass(list, passOf(i), passTables(i));
 			else
@@ -6052,6 +6091,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 
 	std::scoped_lock guard(lock);
 	CollectAcoCheck();
+	CollectComposeCheck();
 	r.allowAco = r.allowAco && !port.acoWrong;
 	port.acoBudget = 1; // each one keeps the game's thread waiting for the driver. DXIL runs until a set is complete
 	// Turned on again in the menu: what was measured before may have been in another moment of the game. Not while Measure
@@ -6059,11 +6099,15 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	if (!Timing::MeasureState().running && !std::exchange(port.acoOn, r.allowAco) && r.allowAco)
 	{
 		port.acoMade = {};
-		for (auto* test : { &port.coarseTest, &port.refineTest, &port.unetTest[0], &port.unetTest[1] })
+		for (auto* test : { &port.coarseTest, &port.refineTest, &port.unetTest[0], &port.unetTest[1], &port.composeTest })
 			test->Restart();
 	}
 	{
 		const auto regular = [](const AcoTest& test) { return test.trial.done && !test.trial.selected; };
+		// RDNA 3 and 4: some of it still has to be compared or timed, for which the regular kernels run most of the time
+		const bool settling = (!port.coarseTest.trial.done && !port.acoFlowRejected[0]) || (!port.refineTest.trial.done && !port.acoFlowRejected[1]) ||
+			(!port.unetTest[0].trial.done && !port.acoUNetRejected[0]) || std::exchange(port.composeSettling, false);
+		Plugin::options.acoDxMeasuring = r.allowAco && AcoMatrices(path) && settling;
 		Plugin::options.acoDxSlower = r.allowAco && regular(port.coarseTest) && regular(port.refineTest) && regular(port.unetTest[0]);
 	}
 	if (time > 0.0f && !shareOff)
@@ -6213,6 +6257,13 @@ void NetworkPort::End()
 		Log::Error("Network port: {} of XeFG's dispatches left over, recording them", recording->captured.size());
 		partOff[PartOf(recording->captured.front().shader->layer)] = true;
 		Replay(*recording);
+		Apply(recording->list, recording->rootSignature, recording->pso, recording->args);
+	}
+	if (recording && recording->tail.on)
+	{
+		// XeFG's composition never came
+		std::scoped_lock guard(lock);
+		LateTail(*recording);
 		Apply(recording->list, recording->rootSignature, recording->pso, recording->args);
 	}
 	if (recording)
