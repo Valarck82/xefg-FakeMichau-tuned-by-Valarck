@@ -16,12 +16,29 @@ merged.
   options run on theirs. Cleaner UI's passes are the port's own, not touched.
 - Emulator: the same bytes as the regular kernels on gfx1100 to gfx1103, gfx1200 and gfx1201.
 
+## Results of build 130 (commit ac12f0b)
+
+The build compiled and is a draft release, not published. First log, from a tester's RX 9070 at 1440p and 3X with ACO on, no errors:
+
+| Network | Regular | ACO | Chosen |
+| --- | --- | --- | --- |
+| U-Net | 192 to 197 us | 151 to 155 us | ACO, every time both series were completed |
+| Coarse flow | 57 us | 64 us | regular |
+| Refinement flow | 62 us | 75 us | regular |
+
+One card and one game so far.
+
 ## Missing
 
-- The one test build, if `Actions` has no successful run for this branch's last commit: fix what fails and push again.
-- Testers' results: RX 9070 with ACO on (speed and check in the log), and 3X in Wuthering Waves.
-- If ACO is still slower on an RX 9070, compare with Overclockers' own choices that aren't here: the refinement net's tensor layout above
-  1440p, and their image passes.
+- Small: between the first and the second series about 10 s pass in which ACO disappears from the status line, and that looks like a
+  failure. The menu should say something like "ACO: measuring" until it's settled (`src/Plugin.cpp`, next to `acoDxSlower`; the state is in
+  `AcoTest` and `Aco22::Trial`, `src/NetworkPort.cpp` and `src/aco/Trial.h`).
+- The two flow nets are slower on ACO on that RX 9070. Overclockers' own choices that aren't here: the refinement net's tensor layout
+  above 1440p, and their image passes.
+- A tester's answer about the frozen image at 3X in Wuthering Waves (RX 9070).
+- An RTX 5080 with **Keep driver optimization on** off.
+- Before v25.1: the captures of the list of fixed image faults, run again with the final code. They weren't run again for build 130.
+- Ask VALLARk before compiling again, and before publishing anything.
 
 ## Rules
 
@@ -46,5 +63,5 @@ draft as a draft.** Don't push to `testing` or `valarck`: those are for publishe
 
 ## Not checked
 
-- None of Overclockers' kernels has run on a real GPU from this port.
+- Overclockers' kernels on RDNA 3 and on Navi 44: only in the emulator, no real GPU yet.
 - The heads of the flow nets and the U-Net's last layer write XeFG's own resources: they are compared in the emulator, not in the game.
