@@ -154,6 +154,30 @@ namespace Overclockers
         return Make(UNetKernel(t, UNetLast, W), t, c, 4, { in.memory, weights, params, in.memory }, Over(W, 32), Over(H, 16), 1);
     }
 
+    // The last layer and the composition in one, which writes the generated frame of width x height itself. numbers: the 28 that this
+    // port's compositions by the motion map have from their 21st constant on (TunedMap::CompositionNumbers). Its tables are ComposeTables
+    constexpr uint32_t ComposeNumbers = 28;
+    inline Pass UNetCompose(uint32_t W, uint32_t H, const Tensor& in, const Memory& weights, const Memory& params, uint32_t width,
+        uint32_t height, const uint32_t* numbers)
+    {
+        Pass p;
+        p.kernel = Kernel::TailCompose;
+        uint32_t at = 0;
+        for (const auto* m : { &in.memory, &weights, &params })
+        {
+            p.valid = p.valid && m->va && !(m->va >> 48) && !(m->va & 15) && m->bytes;
+            p.words[at++] = uint32_t(m->va);
+            p.words[at++] = uint32_t(m->va >> 32);
+        }
+        for (const uint32_t w : { in.padded, 0u, W, H, width, height })
+            p.words[at++] = w;
+        std::copy_n(numbers, ComposeNumbers, p.words + at);
+        p.used = at + ComposeNumbers;
+        p.valid = p.valid && W == Over(width, 2) && H == Over(height, 2) && in.width == W && in.height == H;
+        p.x = Over(W, 16), p.y = Over(H, 8);
+        return p;
+    }
+
     inline const Object* Find(const Target& target, Kernel kernel)
     {
         for (const auto& o : Objects)

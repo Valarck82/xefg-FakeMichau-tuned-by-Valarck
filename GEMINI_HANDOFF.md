@@ -1,4 +1,21 @@
-# Handoff: test build 130 (vlck v25 test)
+# Handoff: test build 131 (vlck v25 test), in progress
+
+Build 131 adds Overclockers' final step to build 130: the U-Net's last layer and the composition in one kernel. State:
+
+- [x] `src/aco/overclockers/tail_compose.comp`: their kernel 793 (`tail_compose_map.comp`) with this port's descriptors, numbers and motion
+      map. Compiled into `src/aco/OverclockersObjects.h` as `Kernel::TailCompose` (generator: `experiments/aco-win-rdna2/overclockers_objects.py`).
+- [x] `Overclockers::UNetCompose` (`src/aco/Overclockers.h`) makes its pass. Emulator (`check_overclockers.cpp`, `Compose`): all six chips
+      pass, at most 1 of 1023 away from `TunedCompositionQuads.comp` in floats.
+- [ ] Its root signature and pipeline (`OverclockersDirect.h`): 48 constants and ten tables, the order is in the kernel's `layout(set = ...)`.
+- [ ] `RecordUNet` leaves out the last layer (`DeferTail`), XeFG's composition records the kernel (`RecordCompose`). If anything else comes,
+      the last layer runs late (`LateTail`). Only with Cleaner UI off, a U-Net at full resolution and its ACO kernels already chosen. Timed
+      against the separate passes by an `AcoTest` of its own.
+- [ ] Menu: "ACO: measuring".
+- [ ] Final go through the list of image faults, build number, CHANGELOG, one build.
+
+Left out: their warp (RDNA 4 only, waves of 64) and their Direct output at 3X, where XeFG writes the game's texture itself.
+
+# Build 130
 
 Branch `claude/project-thread-otrjpo`. Not on `main`, not published. This file is updated with each step; delete it before the branch is
 merged.

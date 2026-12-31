@@ -55,7 +55,12 @@ kernels = {
        for layer, number, channels in ((5, 669, 64), (7, 670, 32), (9, 671, 16))},
     'TailRows': (681, 'tail_low_tile', '-DCACHE_COLUMNS=32 -DCOLUMN_LOAD=1 -DBLEND_SHIFT=1 -DPADDED_READS=1 -DREUSE_INPUT_ROWS=1', (0, 1, 4), new),
     'TailInterior': (680, 'tail_low_tile', '-DCACHE_COLUMNS=32 -DCOLUMN_LOAD=1 -DBLEND_SHIFT=1 -DPADDED_READS=1 -DINTERIOR_TILES=1', (0, 1, 4), both),
+    # The last layer and the composition in one, their resource 793. Its tables are ComposeTables
+    'TailCompose': (793, 'tail_compose', '-DCACHE_COLUMNS=16 -DTILE_HEIGHT=8 -DCOLUMN_LOAD=1 -DBLEND_SHIFT=1 -DPADDED_READS=1 -DINTERIOR_TILES=1',
+                    tuple(range(1, 11)), both),
 }
+# XeFG's descriptors take 32 bytes each in its heap, a buffer's too, of which RADV's take 16: two for one
+ComposeTables, ComposePush = 'b,i,t,b,bbb,ts,t,t,t,tt', 160
 
 
 def change(text, a, b):
@@ -88,7 +93,7 @@ def adapt(name, src):
         'flow_patch': r'(total)\[(i)\]', 'input_window': r'(total)\[(j)\]', 'refine_output': r'(sums)\[(j|4\+j)\]',
         'channel_conv': r'(sums\[o\]\[r\]|headSum)\[(j(?:\+4)?)\]', 'stripe_conv': r'(sums\[r\])\[(j)\]',
         'decoder_cells': r'(sums\[r\])\[(j)\]', 'pool_stripe': r'(sums\[[0-3]\])\[(j)\]', 'pool_pairs': r'(sums\[o\]\[[0-3]\])\[(j)\]',
-        'tail_low_tile': r'(sums\[r(?:\+j)?\])\[(i)\]',
+        'tail_low_tile': r'(sums\[r(?:\+j)?\])\[(i)\]', 'tail_compose': r'(sums\[r\])\[(i)\]',
     }
     if name in patterns:
         start = src.index('    uvec2 packed=uvec2(0);') if name == 'stripe_conv' else 0
@@ -116,6 +121,9 @@ def spirv(job):
     _, source, defines, _, _ = kernels[name]
     path = lab / f'{family}{name}.comp'
     text = (sources / (source + '.comp')).read_text()
+    # The port's own motion map, whose two images are declared there
+    own = (repo / 'src/shaders/tuned/TunedMotionMap.glsl').read_text()
+    text = text.replace('//MAP//\n', re.sub(r'layout\(.*\n', '', own))
     # GL_EXT_integer_dot_product needs a newer glslang: the same instruction, OpSDot
     text = text.replace('#extension GL_EXT_integer_dot_product : require\n', '''#extension GL_EXT_spirv_intrinsics : require
 spirv_instruction(extensions=["SPV_KHR_integer_dot_product"], capabilities=[6018, 6019], id=4450) int packedDot(int a, int b, spirv_literal int format);
@@ -135,7 +143,9 @@ def build(job):
     env = dict(os.environ, RADV_FORCE_FAMILY=chip, VK_DRIVER_FILES=str(icd), MESA_SHADER_CACHE_DISABLE='true',
                VK_LOADER_LAYERS_DISABLE='~implicit~')
     tables = 'bbbb' if source in ('head_reduce', 'refine_output') or 'FUSE_HEAD' in defines or 'REFINE=1' in defines else 'tbbi'
-    device = sp.run([lab / 'compile', lab / f'{family}{name}.spv', tables], cwd=path, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
+    compose = name == 'TailCompose'
+    arguments = [ComposeTables, str(ComposePush)] if compose else [','.join(tables)]
+    device = sp.run([lab / 'compile', lab / f'{family}{name}.spv', *arguments], cwd=path, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
     assert chip.upper().encode() in device.upper(), device
     c = json.loads((path / 'config.json').read_text())
     body = (path / 'body.bin').read_bytes()
@@ -148,8 +158,14 @@ def build(job):
     # constants, of which the last 32 are set 0's descriptors
     lines = ['s_mov_b64 s[8:9], s[2:3]', 's_mov_b64 s[10:11], s[4:5]', 's_mov_b32 s12, s6', 's_getpc_b64 s[0:1]', nop[family],
              's_sext_i32_i16 s3, s1']
-    lines += [f's_mov_b32 s{4 + i}, s{7 + table}' if table else f's_add_u32 s{4 + i}, s12, 80' for i, table in enumerate(sets)]
-    lines += [f's_add_u32 s{4 + len(sets)}, s12, 16', nop[family]]
+    if compose:
+        # The tables after the fourth aren't in registers: they come after the 48 constants in what is spilled
+        lines += ['s_mov_b64 s[20:21], s[8:9]', 's_mov_b64 s[22:23], s[10:11]', 's_mov_b32 s24, s12', 's_mov_b32 s25, s3', nop[family],
+                  's_load_dwordx4 s[8:11], s[24:25], 224', 's_load_dwordx2 s[12:13], s[24:25], 240',
+                  's_wait_kmcnt 0' if family == 'Rdna4' else 's_waitcnt lgkmcnt(0)', 's_mov_b64 s[4:5], s[20:21]', 's_mov_b64 s[6:7], s[22:23]']
+    else:
+        lines += [f's_mov_b32 s{4 + i}, s{7 + table}' if table else f's_add_u32 s{4 + i}, s12, 80' for i, table in enumerate(sets)]
+    lines += [f's_add_u32 s{4 + len(sets)}, s{24 if compose else 12}, 16', nop[family]]
     text = sp.run(['glslangValidator', '-E', *defines.split(), lab / f'{family}{name}.comp'], check=True, stdout=sp.PIPE, text=True).stdout
     axes = 3 if re.search(r'gl_WorkGroupID\s*\.\s*z', text) else 2 if 'gl_WorkGroupID' in text else 1
     if family == 'Rdna3':
@@ -165,6 +181,8 @@ def build(job):
     ident = hashlib.sha256(b'overclockers-' + gfx.encode() + name.encode() + entry.encode() + body).digest()[:16]
     meta = msgpack.unpackb(note, strict_map_key=False)
     p, = meta['amdpal.pipelines']
+    if compose:
+        p['.user_data_limit'] = 4 + 48 + len(sets)
     hw, compute = p['.hardware_stages']['.cs'], p['.compute_registers']
     assert hw['.user_data_reg_map'][2:7] == [52, 53, 54, 55, 0x10000002]
     threads = 128

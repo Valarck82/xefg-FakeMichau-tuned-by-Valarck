@@ -1,6 +1,6 @@
 // Compile one SPIR-V kernel with the patched RADV of patch_mesa.py on its null device: body.bin and config.json in the
-// current directory. usage: compile_null <file.spv> [tables]. With tables there are four sets of one descriptor more, which are XeFG's own
-// (overclockers_objects.py): a letter each, b: buffer, t: sampled image, i: storage image. Nothing is dispatched and no GPU is needed.
+// current directory. usage: compile_null <file.spv> [tables [push constants' bytes]]. The tables are sets of descriptors more, which are XeFG's own
+// (overclockers_objects.py), with commas between them and a letter for each descriptor, b: buffer, t: sampled image, i: storage image. Nothing is dispatched and no GPU is needed.
 #include <vulkan/vulkan.h>
 #include <cstdio>
 #include <cstdlib>
@@ -28,9 +28,14 @@ int main(int c,char**v){
  vector<VkDescriptorSetLayoutBinding> b;for(uint32_t i=0;i<8;i++)b.push_back({i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0});
  VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,8,b.data()};VkDescriptorSetLayout L;CK(vkCreateDescriptorSetLayout(D,&lc,0,&L));
  vector<VkDescriptorSetLayout> sets{L};
- for(const char*t=c>2?v[2]:"";*t;t++){VkDescriptorSetLayoutBinding o{0,*t=='t'?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:*t=='i'?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0};
-  VkDescriptorSetLayoutCreateInfo oc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,1,&o};sets.emplace_back();CK(vkCreateDescriptorSetLayout(D,&oc,0,&sets.back()));}
- VkPushConstantRange r{VK_SHADER_STAGE_COMPUTE_BIT,0,c>2?64u:48u};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,0,0,uint32_t(sets.size()),sets.data(),1,&r};VkPipelineLayout PL;CK(vkCreatePipelineLayout(D,&pl,0,&PL));
+ // A set for each group between the commas. s: XeFG's linear sampler that clamps, a constant in the code
+ VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,0,0,VK_FILTER_LINEAR,VK_FILTER_LINEAR,VK_SAMPLER_MIPMAP_MODE_LINEAR,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+ sc.maxAnisotropy=1;sc.maxLod=VK_LOD_CLAMP_NONE;VkSampler S;CK(vkCreateSampler(D,&sc,0,&S));
+ for(const char*t=c>2?v[2]:"";*t;){vector<VkDescriptorSetLayoutBinding> o;
+  for(;*t&&*t!=',';t++)o.push_back({uint32_t(o.size()),*t=='s'?VK_DESCRIPTOR_TYPE_SAMPLER:*t=='t'?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:*t=='i'?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,*t=='s'?&S:0});
+  if(*t)t++;
+  VkDescriptorSetLayoutCreateInfo oc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,uint32_t(o.size()),o.data()};sets.emplace_back();CK(vkCreateDescriptorSetLayout(D,&oc,0,&sets.back()));}
+ VkPushConstantRange r{VK_SHADER_STAGE_COMPUTE_BIT,0,c>3?uint32_t(atoi(v[3])):c>2?64u:48u};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,0,0,uint32_t(sets.size()),sets.data(),1,&r};VkPipelineLayout PL;CK(vkCreatePipelineLayout(D,&pl,0,&PL));
  ifstream f(v[1],ios::binary);vector<char> s((istreambuf_iterator<char>(f)),{});
  VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,0,0,s.size(),(uint32_t*)s.data()};VkShaderModule M;CK(vkCreateShaderModule(D,&m,0,&M));
  VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sg{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,0,32};
