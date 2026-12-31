@@ -19,8 +19,10 @@ It's a simulation that runs Cleaner UI's kernels on captured frames of the games
 | 5, 6 | Stellar Blade, a large sight added | Lines 16, text and box 2, no part missing. In v25's check this step ran out of memory, and its figures from the later run alone weren't kept. v24 BETA 2 had 14 and 2 |
 | 7, 17 | Stellar Blade, interface also in the HUDless image | Same: error 13.1 on it and 45.2 next to it |
 | 1, 2, 3, 16 | STALKER 2 with the binoculars open, slow and fast turns | Same |
-| 1, 10, 15 | STALKER 2, the "^" in its other shapes and colors, 13 so far | Same |
+| 1, 10, 15 | STALKER 2, the "^" in its other shapes and colors, 14 variants, and other colors in all four takes | Same |
+| 11, 18 | STALKER 2's black rim, 125 and 300 pixels per frame | Same |
+| 9 | NTE and Stellar Blade, 59 pairs in a row | Same error in the two NTE outputs (8.632 and 11.461), and the same figures in Stellar Blade |
 
 ## Still running
 
-Rows 11, 12, 13, 14, 18, 19 and 21: STALKER 2's black rim and its opening, Cyberpunk 2077, the long take of NTE; and the "^" of the remaining takes.
+Rows 12, 13, 14, 19 and 21: STALKER 2's opening, Cyberpunk 2077, and the count of wrongly taken places in NTE's long take.
