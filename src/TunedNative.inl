@@ -92,6 +92,11 @@ struct Native
 	// Times in a row that XeFG's splat, or its warp, had to run after all. At MostUndone the dll's stops: both would run every frame
 	static constexpr uint32_t MostUndone = 8;
 	uint32_t undone = 0, late = 0;
+	// Warps recorded with this heap, which is of one XeFG context. NVIDIA's take the kernel that calls the network's weights constant
+	// (static_tables.py) after ConstantAfter. When XeFG writes them isn't known, but by then the GPU has long run the first lists, and they are
+	// the same numbers for as long as the context lives
+	static constexpr uint32_t ConstantAfter = 240;
+	uint32_t warps = 0;
 
 	// The composition can go by quads, which Sharper motion inside of it and Cleaner UI need: XeFG doesn't add the HUD's image itself
 	bool Quads() const { return !(uiMode >= 2 && uiMode <= 5) && !debug; }
@@ -179,6 +184,11 @@ const char* NativeKernelFailed(const uint8_t* blob)
 	{
 		port.nativeFailed |= OwnCleanUiShow;
 		return "Show Cleaner UI detection";
+	}
+	if (among({ &NativeWarpMapStatic, &NativeWarpMapHdrStatic }))
+	{
+		port.constantWarpFailed = true;
+		return "The warp with constant weights (the usual one goes on)";
 	}
 	if (among({ &NativeHudMask, &NativeHudGrow, &NativeHudNear, &NativeHudLayer, &NativeHudMadeRaw, &NativeHudMade, &NativeHudMadeOlder,
 		&NativeHudBareMade, &NativeHudTilesBare, &NativeQuadsMade, &NativeQuadsReadsMade }))
@@ -719,6 +729,7 @@ bool RecordNativeStem(Recording& r)
 		return false;
 	const auto& mapKernel = full ? NativeMotionMapFull : normal ? NativeMotionMapNormal : columns ? NativeMotionMapColumns : NativeMotionMap;
 	const auto& warpKernel = w[48] == 1 ? NativeWarpMapHdr : NativeWarpMap;
+	const auto& constantWarp = w[48] == 1 ? NativeWarpMapHdrStatic : NativeWarpMapStatic;
 	bool hud = r.uiPair && quads && !(port.nativeFailed & CleanUiNeeds(r.sharp));
 	const auto& composition = NativeComposition(*native, r.sharp, full, columns);
 	if (!Ready(device.Get(), { mapKernel.blob, warpKernel.blob, composition.blob }) || port.failed)
@@ -851,7 +862,15 @@ bool RecordNativeStem(Recording& r)
 		NativeAccess(r.list, { &n.sways[0] }, { &lists });
 		RecordNative(r.list, n, NativeSwayCoarse, pass, sources, n.BareAt(NativeBareCoarseAt), lists, TrialTiles, "own UI sway");
 	}
-	RecordNative(r.list, n, warpKernel, numbers, warpHandles, NativeCompositionAt, stem.groups[0], stem.groups[1], "own warp");
+	// The same code with another root signature
+	const bool constant = n.warps >= Native::ConstantAfter && !port.constantWarpFailed && RealVendor::VendorId(device.Get()) == 0x10DE &&
+		Ready(device.Get(), { constantWarp.blob });
+	if (n.warps < Native::ConstantAfter)
+		n.warps++;
+	if (static std::atomic_bool logged = false; constant && !logged.exchange(true))
+		Log::Info("Rewritten warp: its weights are constant to the driver from now on");
+	RecordNative(r.list, n, constant ? constantWarp : warpKernel, numbers, warpHandles, NativeCompositionAt, stem.groups[0], stem.groups[1],
+		constant ? "own warp, constant weights" : "own warp");
 	if (pair)
 	{
 		RecordNative(r.list, n, NativeHudGrow, pass, sources, NativeGrowAt + 6 * i, TunedMap::Groups(width, 32), TunedMap::Groups(height, 32),

@@ -989,6 +989,7 @@ namespace
 		std::vector<ComPtr<ID3D12Resource>> retired; // tensors of other sizes, maybe still in flight
 		bool failed = false;                      // nothing of the dll's runs on this device
 		bool networkFailed = false;               // a kernel of the network's couldn't be created: XeFG's networks run, the rest goes on
+		bool constantWarpFailed = false;         // TunedNative.inl's warp for NVIDIA, the usual one goes on
 		uint32_t nativeFailed = 0;                // or of TunedNative.inl's: a bit for what goes without them (NativeOption)
 		bool scaleFailed = false;                 // or one that only a U-Net at a reduced resolution has: it runs at XeFG's
 		bool sharpFailed = false;                 // or SharpBlend.hlsl's, for Sharper motion in a pass of its own
