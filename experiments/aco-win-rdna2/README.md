@@ -75,6 +75,25 @@ cause fits all that was seen, but only a run on the GPU can show it.
 
 At XeFG's resolution layers 0 and 11 stay on DXIL, since they use XeFG's textures. At 3/4 and 1/2 all twelve have one.
 
+## RDNA 3 and RDNA 4
+
+`src/aco/MatrixObjects.h` has the networks' cooperative matrix kernels, FakeMichau's, which the port runs on Vulkan: the same tensors, weights
+and constants as the `WMMA (AMD)` ones on DX12. `src/aco/Matrix.h` says which kernel each layer takes, and which GPUs have them.
+
+```bash
+python3 patch_mesa.py /path/to/mesa-25.2.8
+python3 matrix_objects.py /path/to/mesa-25.2.8 ../../obj/aco/matrix
+g++ -O2 -std=c++23 check_matrix.cpp -o ../../obj/aco/check_matrix
+../../obj/aco/check_matrix
+```
+
+A kernel has one object for all the chips of a generation whose code is the same, or two. The registers a group starts with on GFX11 and
+GFX12 and the metadata of their objects follow Overclockers/XeFG-Native-ACO v14-preview. `check_matrix.cpp` runs every object, on all six
+machines, on the emulator of `check_unet.cpp` and compares every output byte. It doesn't see waits, hazards, the driver's import or the speed.
+The coarse net at 4K on RDNA 4 takes the 1440p kernel, since its own needs more registers than there are.
+
+In the game the same comparisons and the same timing as on RDNA 2 decide whether they are used.
+
 The PAL argument layout and network root signature come from
 [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) under GPLv3.
 The AMD extension headers come from the

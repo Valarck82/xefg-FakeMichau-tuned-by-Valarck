@@ -4,7 +4,7 @@ name: Build test
 
 on:
   push:
-    branches: [claude/project-thread-50ofd9]
+    branches: [claude/project-thread-otrjpo]
     paths: [.github/workflows/test-artifact.yml, src/**, third_party/**, .gitmodules, dlssg-to-xefg.sln, dlssg-to-xefg.vcxproj, LICENSE]
 
 permissions:
@@ -85,8 +85,7 @@ jobs:
           for id in $(gh api "$releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id"); do
             gh api -X DELETE "$releases/$id"
           done
-          # The notes that release.yml gives it, to read them before
-          awk '/^## / { entry++; next } entry == 1' CHANGELOG.md | sed '/./,$!d' | awk -f .github/unwrap.awk > notes.md
+          echo "Only to be tried: ACO on RDNA 3 and RDNA 4. Not a version of its own, not to be published." > notes.md
           printf '\n%s · build %s · %s · %s · GPLv3\n' "$title" "$build" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)" "${GITHUB_SHA::7}" >> notes.md
           gh release create "$tag" "out/$zip" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "$title" --notes-file notes.md

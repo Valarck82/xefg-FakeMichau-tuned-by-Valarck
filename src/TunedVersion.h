@@ -3,10 +3,10 @@
 #pragma once
 
 #define VLCK_BASE "Build 37"
-#define VLCK_VERSION "vlck v25"
-#define VLCK_BUILD 127
+#define VLCK_VERSION "vlck v25 test"
+#define VLCK_BUILD 128
 // Of the ones given to be tried before a version is out, in the menu, the log and the zip's name. Empty in the one that is published
-#define VLCK_BETA ""
+#define VLCK_BETA " ACO RDNA 3/4"
 
 // The commit and the day: written by the workflow that compiles it, never committed
 #if __has_include("BuildCommit.h")
