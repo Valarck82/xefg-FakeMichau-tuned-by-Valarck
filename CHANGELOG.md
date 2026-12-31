@@ -19,8 +19,8 @@ Only to be tried, not published.
   game's output. Whenever it hasn't, the frame is copied as in build 130.
 - The menu says **ACO: measuring** while it's comparing both.
 - The menu says when ACO isn't faster on your GPU and the regular shaders run.
-- **3X and up on DX12**: every generated frame now goes through the plugin's own textures and is copied, except as above. It's meant for a frozen image that
-  alternated with the game in Wuthering Waves on an RX 9070. Not confirmed yet.
+- **3X and up on DX12**: every generated frame now goes through the plugin's own textures and is copied, except as above. It's
+  meant for a frozen image that alternated with the game in Wuthering Waves on an RX 9070. Not confirmed yet.
 - **NVIDIA on DX12**: **Keep driver optimization on** is now off by default. If you used the switch before, your choice stays. The warp's
   network weights are now declared constant, so the driver can optimize it without that option. Not measured yet.
 
