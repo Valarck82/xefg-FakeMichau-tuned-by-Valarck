@@ -1,4 +1,4 @@
-// RDNA 2 on native D3D12, and RDNA 3 and 4 with Matrix.h's kernels. Import the ACO flow kernels with a direct argument table.
+// RDNA 2 on native D3D12: import the ACO kernels with a direct argument table. The import is RDNA 3's and 4's too (OverclockersDirect.h)
 #pragma once
 #include <windows.h>
 #include <dxgi1_4.h>
@@ -25,7 +25,7 @@ namespace Aco22
     {
         ComPtr<ID3D12RootSignature> root;
         ComPtr<ID3D12PipelineState> pso;
-        HRESULT Create(ID3D12Device* dev,const unsigned char* object, size_t bytes, UINT threads)
+        HRESULT Create(ID3D12Device* dev,const unsigned char* object, size_t bytes, UINT threads, ID3D12RootSignature* use = nullptr)
         {
             HMODULE amd=GetModuleHandleW(L"amdxc64.dll");
             auto proc=amd ? GetProcAddress(amd,"AmdExtD3DCreateInterface") : nullptr;
@@ -41,7 +41,8 @@ namespace Aco22
             if (FAILED(hr) || !ext) return E_NOINTERFACE;
             hr=ext->CheckExtFeatureSupport(AmdExtD3DCheckFeatureSupportType::Flags,&flags,sizeof(flags));
             if (FAILED(hr) || !flags.pipelinePalElf) return DXGI_ERROR_UNSUPPORTED;
-            hr=dev->CreateRootSignature(0,rootBlob,sizeof(rootBlob),IID_PPV_ARGS(&root));
+            root=use;
+            if (!use) hr=dev->CreateRootSignature(0,rootBlob,sizeof(rootBlob),IID_PPV_ARGS(&root));
             if (FAILED(hr)) return hr;
             if (!root) return E_FAIL;
             AmdExtD3DPipelineElfInfo info{};

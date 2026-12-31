@@ -1,17 +1,11 @@
-// RDNA 3 and 4 on native D3D12: the port's cooperative matrix kernels for Vulkan compiled by ACO (MatrixObjects.h), for the tensors, the
-// weights and the constants that the AMD intrinsics' DXIL kernels have. How such an object is built for these GPUs follows Overclockers'
-// XeFG-Native-ACO (https://github.com/Overclockers/XeFG-Native-ACO), made from FakeMichau's dlssg-to-xefg. The kernels are FakeMichau's
+// Which GPUs have native objects: RDNA 2 (Flow.h, UNet.h) and, for their matrix units, RDNA 3 and 4 (Overclockers.h)
 #pragma once
-#include "../shaders/PortCoopRdna3.h"
-#include "../shaders/tuned/TunedUNetWmma.h"
-#include "MatrixObjects.h"
-#include "UNet.h"
-#include <algorithm>
-#include <span>
+#include "DirectTargets.h"
+#include <cstdint>
 
 namespace Aco22
 {
-    // How an invocation's accumulator elements lie, which the kernels are written for
+    // How a wave holds a matrix, which the kernels are written for
     enum class Matrices : unsigned char { None, Rdna3, Rdna4 };
 
     // Only the real kernel PCI IDs are eligible, never an adapter name or an override.
@@ -56,70 +50,4 @@ namespace Aco22
     }
     static_assert(Select(0x100273df).object==upload && Select(0x100273bf).object==gfx1030);
     static_assert(!Select(0x100273f0).machine && !Select(0x10de73df).machine && !Select(0).machine);
-
-    // A kernel and the defines that its dispatch depends on
-    struct MatrixKernel
-    {
-        const uint8_t* blob = nullptr;
-        uint32_t MT = 0, NT = 0, WAVES = 0, KSPLIT = 1;
-        bool fused = false; // an up layer that computes its input itself
-    };
-
-    // Of the layers 2 .. 7 of the coarse net (wide: 224 channels) or of the refinement one (64)
-    inline MatrixKernel MatrixConv(Matrices matrices, bool wide, unsigned sizeClass)
-    {
-        if (matrices == Matrices::None || sizeClass >= 3)
-            return {};
-        const bool old = matrices == Matrices::Rdna3;
-        // RDNA 4's at 4K has no object, ACO ran out of registers with its tiles
-        const auto& c = (old ? PortCoopRdna3Convs : PortCoopConvs)[wide ? 0 : 2][!old && wide && sizeClass == 2 ? 1 : sizeClass];
-        return { c.blob, c.MT, c.NT, c.WAVES, c.KSPLIT, false };
-    }
-
-    // Of a U-Net's layer. scaled: a network at a reduced resolution, whose first and last layer work on the port's tensors. The last one
-    // is layer 9's kernel of fullClass, the size class of the whole resolution, as in RecordUNet. Unscaled those two have XeFG's
-    // textures, which no object has
-    inline MatrixKernel MatrixUNet(Matrices matrices, unsigned layer, unsigned sizeClass, unsigned fullClass, bool scaled)
-    {
-        if (matrices == Matrices::None || layer >= UNetLayerCount || sizeClass >= 3 || fullClass >= 3)
-            return {};
-        const bool old = matrices == Matrices::Rdna3;
-        if (layer == 0) // build_unet_wmma.py's tiles
-            return scaled ? MatrixKernel{ old ? TunedUNetFirstCoopRdna3 : TunedUNetFirstCoop, 2, 1, 2, 1, false } : MatrixKernel{};
-        if (layer == UNetLayerCount - 1 && !scaled)
-            return {};
-        const auto& sizes = old ? PortUNetCoopRdna3Layers : PortUNetCoopLayers;
-        const auto& v = layer == UNetLayerCount - 1 ? sizes[fullClass][9] : sizes[sizeClass][layer];
-        return { v.blob, v.MT, v.NT, v.WAVES, 1, v.fused };
-    }
-
-    // units: positions of a kernel's tiles in the image, unitsX * unitsY or unitsX * H of the constants
-    inline Grid MatrixGrid(const Target& target, const MatrixKernel& kernel, uint64_t units, Flow kind = Flow::Legacy)
-    {
-        const auto find = [&](std::span<const UNetObject> objects) -> Grid
-            {
-                const uint64_t perGroup = kernel.WAVES / kernel.KSPLIT, x = (units + perGroup - 1) / perGroup;
-                // A kernel can have two objects, for chips that don't share their code
-                for (const auto& object : objects)
-                    if (object.spirv == kernel.blob && object.threads == 32 * kernel.WAVES && x && x <= 65535 &&
-                        std::ranges::any_of(object.image.targets, [&](const FlowTarget& t) { return t.machine == target.machine; }))
-                        return { kind, object.threads, unsigned(x), unsigned(x), object.blocks, &object.image };
-                return {};
-            };
-        return !kernel.blob ? Grid{} : target.matrices == Matrices::Rdna3 ? find(Rdna3Objects) : find(Rdna4Objects);
-    }
-
-    // As RecordConv's units, of a flow net's output of width x height
-    inline uint32_t MatrixUnitsX(const MatrixKernel& kernel, uint32_t width) { return ((width + 15) / 16 + kernel.MT - 1) / kernel.MT; }
-
-    // As RecordUNet's, of an output of width x height
-    struct MatrixUnits { uint32_t x, y; };
-    inline MatrixUnits UNetMatrixUnits(const MatrixKernel& kernel, bool pool, uint32_t width, uint32_t height)
-    {
-        const uint32_t tiles = ((pool ? 2 * width : width) + 15) / 16;
-        if (pool)
-            return { tiles, height };
-        return kernel.fused ? MatrixUnits{ tiles, (height + kernel.MT - 1) / kernel.MT } :
-            MatrixUnits{ (tiles + kernel.MT - 1) / kernel.MT, height };
-    }
 }

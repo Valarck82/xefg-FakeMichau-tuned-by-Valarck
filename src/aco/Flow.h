@@ -8,12 +8,12 @@
 
 namespace Aco22
 {
-    enum class Flow : unsigned { Legacy, Refine, Small, Medium, Large, Matrix }; // Matrix: RDNA 3's and 4's (Matrix.h)
+    enum class Flow : unsigned { Legacy, Refine, Small, Medium, Large };
     struct Grid
     {
         Flow kind = Flow::Legacy;
         unsigned threads = 0, spatial = 0, x = 0, y = 0;
-        const FlowImage* image = nullptr; // the U-Net's kernels (UNet.h) and the matrix ones (Matrix.h), kind doesn't say which then
+        const FlowImage* image = nullptr; // the U-Net's kernels (UNet.h), kind doesn't say which then
     };
 
     constexpr Grid DispatchGrid(Flow kind, unsigned width, unsigned height)

@@ -125,7 +125,7 @@ namespace Plugin
 		// Dedicated RDNA 2 kernels, on unless turned off in the menu. The damaged images that were reported with them up to v22.1 haven't
 		// been seen since every object has hashes of its own (aco/Flow.h), and NetworkPort compares what they write
 		std::atomic_bool acoEnabled = true;
-		// The same for RDNA 3 and 4, whose networks run on wave matrices (aco/Matrix.h). Off until it's turned on in the menu: nobody has run
+		// The same for RDNA 3 and 4, whose networks run on wave matrices (aco/Overclockers.h). Off until it's turned on in the menu: nobody has run
 		// these on a GPU yet
 		std::atomic_bool acoMatricesEnabled = false;
 		std::atomic_bool acoDxMatrices = false; // this GPU's native kernels are the matrix ones
