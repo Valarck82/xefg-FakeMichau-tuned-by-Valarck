@@ -15,7 +15,8 @@ Build 131 adds Overclockers' final step to build 130: the U-Net's last layer and
 - [x] Menu: "ACO: measuring". The profile adds " ACO" to the passes that run on it.
 - [x] Build number, CHANGELOG, README, the workflow's notes.
 - [x] The captures of the list of image faults, run with a9a5a7c: `REPASO_131.md`. None is worse than v25. They do not cover the new kernel.
-- [x] One build, started by this commit, not published. Nothing here has run on a real GPU.
+- [x] One build: 6fd0858, run 52946827345, compiled on MSVC and in a draft release, not published. Nothing here has run on a real GPU.
+- [ ] Testers: an RX 7000 or 9000 with ACO on and Cleaner UI off (image, log), 3X in Wuthering Waves, an RTX 5080 with the driver option off.
 
 Left out: their warp (RDNA 4 only, waves of 64). About 95 of 540 us on an RX 9070.
 
