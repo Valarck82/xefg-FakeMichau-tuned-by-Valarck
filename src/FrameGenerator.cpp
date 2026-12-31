@@ -2128,7 +2128,7 @@ bool FrameGenerator::DirectOutputUsable(ID3D12Resource* output, uint32_t frameCo
 	// At 3X and up on D3D12 the generated frames always go through the dll's own textures, as upstream has them. XeFG gets one array of
 	// outputs for all of a pair's evaluations, and with the game's in it, nothing says whether XeFG has written it: what the game
 	// had there stays on the screen where it hasn't (suspected in Wuthering Waves on an RX 9070: old images between the new ones, only at 3X and
-	// up). One copy per pair. On Vulkan the writes are followed to the image (D3D12OnVk::BeginMfgOutput)
+	// up). Then each is copied, unless the dll's own composition says that it wrote it (NetworkPort::Wrote). On Vulkan the writes are followed to the image (D3D12OnVk::BeginMfgOutput)
 	if (frameCount > 1 && !D3D12OnVk::IsDevice(device.Get()))
 	{
 		static const bool told = (Log::Info("Direct output: XeFG doesn't get the game's output at 3X and up on D3D12, each generated frame is copied to it unless the "
