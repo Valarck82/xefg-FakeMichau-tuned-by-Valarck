@@ -421,6 +421,40 @@ static void LogHudless(ID3D12Resource* hudless)
 		Log::Info("HUDless image: none");
 }
 
+// Where OptiScaler has a set's frames written at 3X and up, for the log: the images by letters, for the first sets after the multiplier
+// changes. An old image between the new ones can also come from one that isn't given, or given twice
+static void LogOutputs(ID3D12Resource* output, ID3D12Resource* real, uint32_t index, uint32_t count)
+{
+	constexpr uint32_t Sets = 4, Changes = 6;
+	static std::mutex lock;
+	static std::vector<ID3D12Resource*> seen; // only compared
+	static std::string line;
+	static uint32_t last = 0, sets = 0, changes = 0;
+
+	std::scoped_lock guard(lock);
+	if (index == 1 && std::exchange(last, count) != count)
+		sets = 0, changes += count > 1, seen.clear();
+	if (count < 2 || changes > Changes || sets >= Sets)
+		return;
+	const auto letter = [&](ID3D12Resource* image) -> std::string
+		{
+			if (!image)
+				return "none";
+			const auto at = std::ranges::find(seen, image) - seen.begin();
+			if (size_t(at) == seen.size())
+				seen.push_back(image);
+			return at < 26 ? std::string(1, char('A' + at)) : std::to_string(at);
+		};
+	if (index == 1)
+		line.clear();
+	line += std::format("{}{} {}{}", line.empty() ? "" : ", ", index, letter(output), real ? " (real " + letter(real) + ")" : "");
+	if (index == count)
+	{
+		Log::Info("Outputs at {}X, set {}: {}", count + 1, ++sets, line);
+		line.clear();
+	}
+}
+
 // The format a shader reads a depth buffer's depth through, UNKNOWN for what isn't one
 static DXGI_FORMAT DepthViewFormat(DXGI_FORMAT format)
 {
@@ -2091,6 +2125,17 @@ bool FrameGenerator::DirectOutputUsable(ID3D12Resource* output, uint32_t frameCo
 	if (mode == 0 || !output || (mode == 1 && frameCount > 1))
 		return false;
 
+	// At 3X and up on D3D12 the generated frames always go through the dll's own textures, as upstream has them. XeFG gets one array of
+	// outputs for all of a pair's evaluations, and with the game's in it, nothing says whether XeFG has written it: what the game
+	// had there stays on the screen where it hasn't (suspected in Wuthering Waves on an RX 9070: old images between the new ones, only at 3X and
+	// up). One copy per pair. On Vulkan the writes are followed to the image (D3D12OnVk::BeginMfgOutput)
+	if (frameCount > 1 && !D3D12OnVk::IsDevice(device.Get()))
+	{
+		static const bool told = (Log::Info("Direct output: not at 3X and up on D3D12, each generated frame is copied to the game's output"), true);
+		(void)told;
+		return false;
+	}
+
 	const auto desc = output->GetDesc();
 	const auto& bb = context->frames[context->current].data.backBuffer;
 	const bool usable = CompatibleOutput(desc);
@@ -2424,12 +2469,14 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	// 1-based positions. A cooperative caller may release the game immediately after capture.
 	const uint32_t frameCount = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	const uint32_t frameIndex = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1), 1u, frameCount);
+	LogOutputs(output, outputReal, frameIndex, frameCount);
 	const bool interpolation = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0;
 	const bool inputs = interpolation && params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) &&
 		params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr);
 	const bool capture = frameIndex == 1 && (first || !copiesOnly);
 	const bool separate = captureTo != cmdList;
-	const bool batch = inputs && capture && frameCount > 1 && Plugin::options.mfgCopies;
+	// On D3D12 it only saved barriers, and there the captures are upstream's at every multiplier
+	const bool batch = inputs && capture && frameCount > 1 && Plugin::options.mfgCopies && D3D12OnVk::IsDevice(device.Get());
 
 	const auto writeReal = [&]()
 		{

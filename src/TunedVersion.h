@@ -3,8 +3,8 @@
 #pragma once
 
 #define VLCK_BASE "Build 37"
-#define VLCK_VERSION "vlck v25 test"
-#define VLCK_BUILD 129
+#define VLCK_VERSION "vlck v25 test 2"
+#define VLCK_BUILD 130
 // Of the ones given to be tried before a version is out, in the menu, the log and the zip's name. Empty in the one that is published
 #define VLCK_BETA " ACO RDNA 3/4"
 
