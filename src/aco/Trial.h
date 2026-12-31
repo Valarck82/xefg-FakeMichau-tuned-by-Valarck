@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <utility>
 
 namespace Aco22
 {
@@ -20,6 +21,7 @@ namespace Aco22
         std::array<unsigned char, (Warmup + Rounds) * 3> places{};
         unsigned generation = 0, issued = 0, variants = 0;
         unsigned width = 0, height = 0;
+        bool leaning = false; // the last series was for another variant than the regular one
         uint64_t workload = 0; // Nonzero for RADV and the native U-Net. The native flow nets retain their original policy.
         // In every adjacent pair of rounds, each variant sees both early and late positions.
         unsigned Candidate(unsigned n) const
@@ -76,7 +78,9 @@ namespace Aco22
             return { ratios[count / 2], wins * 5 >= 3 * count };
         }
 
-        // Another series from the selection so far. Results of the ones before are told apart by the generation
+        unsigned Start() const { return workload ? 0u : 1u; }
+
+        // Another series. Results of the ones before are told apart by the generation
         void Again()
         {
             ++generation;
@@ -108,7 +112,10 @@ namespace Aco22
             // and test 2, then 0. Another variant takes a lower median and consistent wins at the same places.
             // Where only some of that is so, the times say nothing yet: another series decides, the last one
             // without the wins.
-            bool unclear = false;
+            // The regular path is variant 0. Anything else is only taken when two series in a row say that it's
+            // faster: while something else has the GPU, a whole series can come out wrong (an RX 9070's U-Net: DXIL
+            // 531 us once, 273 to 372 in all the others, and ACO's 375 was taken for faster)
+            bool unclear = false, leans = false;
             const auto order = workload ? std::array<unsigned, 3>{ 1, 2, 0 } : std::array<unsigned, 3>{ 2, 0, 1 };
             for (unsigned i : order)
             {
@@ -117,21 +124,31 @@ namespace Aco22
                 const auto c = Compare(i, selected);
                 if (Lower(i) && c.ratio < Less && (c.consistent || series >= Series))
                     selected = i;
+                leans |= i && !selected && Lower(i) && c.ratio < Less;
             }
             // Only against what was taken in the end: what one of them left open with the one before doesn't matter any more
             for (unsigned i = 0; i < variants; ++i)
                 unclear |= i != selected && (Lower(i) || Compare(i, selected).ratio < Less);
-            if (unclear && series < Series)
+            const bool before = std::exchange(leaning, selected || leans);
+            const bool first = selected && !before;
+            confirming = 0;
+            if ((unclear || first) && series < Series)
             {
+                if (!unclear)
+                    confirming = selected;
+                selected = selected && first ? Start() : selected;
                 ++series;
                 Again();
             }
+            else if (first)
+                selected = 0;
         }
 
     public:
         static constexpr unsigned Places = 8;
         unsigned selected = 1, pairs = 0;
         unsigned series = 1; // the one that is being measured
+        unsigned confirming = 0; // what the last series was won by, clearly, while another one has to say so too
         bool done = false;
         Row median{};
 
@@ -152,7 +169,9 @@ namespace Aco22
         void Restart()
         {
             Again();
-            selected = workload ? 0u : 1u;
+            selected = Start();
+            leaning = false;
+            confirming = 0;
             pairs = 0;
             series = 1;
             median = {};

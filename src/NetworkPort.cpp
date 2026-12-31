@@ -893,8 +893,11 @@ namespace
 						net, w, h, trial.pairs, regular, trial.median[0] * 1000, preferred, trial.median[1] * 1000,
 						alternate ? std::format(", {} {:.2f}", alternate, trial.median[2] * 1000) : std::string(),
 						again ? "for now" : "selected", choices[trial.selected],
-						again ? std::format(", the times contradict each other, measuring again ({} of {})", trial.series,
-							Aco22::Trial::Series) : std::string());
+						!again ? std::string() : trial.confirming ?
+							std::format(", {} was faster, another series has to say so too ({} of {})", choices[trial.confirming],
+								trial.series, Aco22::Trial::Series) :
+							std::format(", the times contradict each other, measuring again ({} of {})", trial.series,
+								Aco22::Trial::Series));
 				Timing::ResetWindow();
 				return trial.selected;
 			}

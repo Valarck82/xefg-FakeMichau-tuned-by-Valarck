@@ -3,6 +3,7 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 using Aco22::Trial;
 
@@ -17,23 +18,26 @@ unsigned Simulate(unsigned count, std::array<float, 3> times, bool missing = fal
     Trial trial;
     Pending ring[32]{};
     unsigned issued[3]{};
-    for (unsigned i = 0; i < 160; ++i)
+    unsigned series = 1, start = 0;
+    for (unsigned i = 0; i < 1200; ++i)
     {
         trial.Configure(160, 90, count, workload);
+        if (trial.series != series)
+            series = trial.series, start = i;
         uint64_t tag;
         unsigned v = trial.Next(tag);
         assert(v < count && tag);
         auto& prev = ring[i % 32];
         trial.Read(prev.tag, prev.ms);
         // Ignore warmup, missing command lists, and a few very expensive frames.
-        float ms = times[v] * (((i + 2) % 17 == 0 || i < count * 4) ? 8.0f : 1.0f);
+        float ms = times[v] * (((i + 2) % 17 == 0 || i - start < count * 4) ? 8.0f : 1.0f);
         prev = { tag, missing || i % 41 == 0 ? 0.0f : ms };
         if (i < 29 * count)
             ++issued[v];
         if (trial.done)
         {
             for (unsigned j = 0; j < count; ++j)
-                assert(issued[j] == 29);
+                assert(issued[j] >= 29);
             assert(trial.Next(tag) == trial.selected && !tag);
             if (!missing)
                 assert(trial.pairs >= 20);
@@ -45,7 +49,7 @@ unsigned Simulate(unsigned count, std::array<float, 3> times, bool missing = fal
 }
 
 // Three generated frames per pair, each with its own time: what an RX 6700M's U-Net measured at 4X, where the choice stayed
-// on DXIL. from, to: calls whose times are turned around, as when something else takes the GPU
+// on DXIL. All but the regular path take a second series. from, to: calls whose times are turned around, as when something else takes the GPU
 unsigned Places(std::array<float, 3> times, std::array<float, 3> places, unsigned& series, unsigned from = 0, unsigned to = 0)
 {
     Trial trial;
@@ -67,9 +71,9 @@ unsigned Places(std::array<float, 3> times, std::array<float, 3> places, unsigne
 int main()
 {
     unsigned series;
-    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 1.0f, 1.0f}, series) == 1 && series == 1);
-    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 1.5f, 1.2f}, series) == 1 && series == 1);
-    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 2.0f, 3.0f}, series) == 1 && series == 1);
+    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 1.0f, 1.0f}, series) == 1 && series == 2);
+    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 1.5f, 1.2f}, series) == 1 && series == 2);
+    assert(Places({1.384f, 1.161f, 1.295f}, {1.0f, 2.0f, 3.0f}, series) == 1 && series == 2);
     assert(Places({1.0f, 1.05f, 1.04f}, {1.0f, 2.0f, 3.0f}, series) == 0);
     // Half of a series says the opposite: it isn't settled with that one
     assert(Places({1.0f, 0.8f, 1.2f}, {1.0f, 1.0f, 1.0f}, series, 12, 52) == 1);
@@ -93,7 +97,7 @@ int main()
             const auto v = again.Next(tag);
             again.Read(tag, v ? 0.8f : 1.0f);
         }
-        assert(again.done && again.selected == 1);
+        assert(again.done && again.selected == 1); // both were for it, the first one less clearly
         again.Restart();
         assert(!again.done && again.selected == 0 && again.series == 1 && !again.Configure(1280, 720, 2, 5));
     }
@@ -108,8 +112,37 @@ int main()
             const bool odd = i / 3 % 2;
             open.Read(tag, v == 2 ? 0.5f : v ? (odd ? 1.2f : 0.9f) : (odd ? 0.95f : 1.2f));
         }
-        assert(open.done && open.series == 1 && open.selected == 2);
+        assert(!open.done && open.series == 2 && open.selected == 0 && open.confirming == 2);
+        for (unsigned i = 0; i < 87; ++i)
+        {
+            const auto v = open.Next(tag);
+            open.Read(tag, v == 2 ? 0.5f : 1.0f);
+        }
+        assert(open.done && open.selected == 2 && !open.confirming);
     }
+    // An RX 9070's series, one after another: which is taken after them
+    const auto play = [](std::initializer_list<std::array<float, 3>> all, uint64_t workload, bool done = true)
+    {
+        Trial t;
+        t.Configure(1280, 720, 3, workload);
+        for (const auto& times : all)
+            for (unsigned i = 0; i < 87; ++i)
+            {
+                uint64_t tag;
+                const auto v = t.Next(tag);
+                t.Read(tag, times[v]);
+            }
+        assert(t.done == done);
+        return t.selected;
+    };
+    assert(play({{0.273f, 0.340f, 0.317f}}, 5) == 0);
+    assert(play({{0.531f, 0.433f, 0.375f}}, 5, false) == 0); // was taken with this one
+    assert(play({{0.531f, 0.433f, 0.375f}, {0.297f, 0.370f, 0.312f}}, 5) == 0);
+    assert(play({{0.531f, 0.433f, 0.375f}, {0.531f, 0.433f, 0.375f}}, 5) == 2);
+    // The flow nets, which start on ACO: neither is that kept after one series
+    assert(play({{0.200f, 0.107f, 0.150f}, {0.075f, 0.107f, 0.150f}}, 0) == 0);
+    assert(play({{0.075f, 0.107f, 0.150f}}, 0) == 0);
+    assert(play({{0.200f, 0.107f, 0.150f}, {0.200f, 0.107f, 0.150f}}, 0) == 1);
     assert(Simulate(2, {0.7f, 0.9f, 0.0f}) == 0);
     assert(Simulate(2, {0.9f, 0.7f, 0.0f}) == 1);
     assert(Simulate(3, {0.5f, 0.8f, 0.6f}) == 0);
@@ -128,7 +161,7 @@ int main()
     mainNet.Configure(1280, 720, 3, 5);
     sideNet.Configure(640, 360, 2, 5);
     uint64_t previous = 0;
-    for (int i = 0; i < 87; ++i)
+    for (int i = 0; i < 174; ++i)
     {
         auto v = mainNet.Next(previous);
         mainNet.Read(previous, v == 2 ? 0.75f : 1.0f);
