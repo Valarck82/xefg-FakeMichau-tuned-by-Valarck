@@ -125,13 +125,17 @@ namespace Plugin
 		// Dedicated RDNA 2 kernels, on unless turned off in the menu. The damaged images that were reported with them up to v22.1 haven't
 		// been seen since every object has hashes of its own (aco/Flow.h), and NetworkPort compares what they write
 		std::atomic_bool acoEnabled = true;
+		// The same for RDNA 3 and 4, whose networks run on wave matrices (aco/Matrix.h). Off until it's turned on in the menu: nobody has run
+		// these on a GPU yet
+		std::atomic_bool acoMatricesEnabled = false;
+		std::atomic_bool acoDxMatrices = false; // this GPU's native kernels are the matrix ones
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
 		// This GPU's driver doesn't run the native kernels right (NetworkPort's CollectAcoCheck), they stay off
 		std::atomic_bool acoDxWrong = false;
 		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
-		bool UseDedicatedAco() const { return fastNetworks && acoDxAvailable && acoEnabled && !acoDxWrong; }
+		bool UseDedicatedAco() const { return acoDxAvailable && (acoDxMatrices ? acoMatricesEnabled.load() : fastNetworks && acoEnabled) && !acoDxWrong; }
 		// XeFG's passes that share no memory run beside each other, without the barrier between them (TunedWaits.h): the same
 		// passes and the same bytes. Always on
 		std::atomic_bool skipWaits = true;

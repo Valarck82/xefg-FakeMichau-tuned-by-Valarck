@@ -1,4 +1,4 @@
-// RDNA 2 on native D3D12. Import the ACO flow kernels with a direct argument table.
+// RDNA 2 on native D3D12, and RDNA 3 and 4 with Matrix.h's kernels. Import the ACO flow kernels with a direct argument table.
 #pragma once
 #include <windows.h>
 #include <dxgi1_4.h>
@@ -9,6 +9,7 @@
 #include "AmdExtD3DDeviceApi.h"
 #include "Flow.h"
 #include "UNet.h"
+#include "Matrix.h"
 #ifdef __MINGW32__
 __CRT_UUID_DECL(IAmdExtD3DFactory,0x014937EC,0x9288,0x446F,0xA9,0xAC,0xD7,0x5A,0x8E,0x3A,0x98,0x4F)
 __CRT_UUID_DECL(IAmdExtD3DDevice5,0xBDC14598,0xB7D2,0x4A8D,0x9C,0xA5,0x67,0x84,0x8E,0x2A,0xF7,0x45)
@@ -18,26 +19,6 @@ namespace Aco22
 {
     using Microsoft::WRL::ComPtr;
     static_assert(sizeof(AmdExtD3DPipelineElfInfo)==48 && upload[48]==0x37);
-    // Only the real kernel PCI IDs are eligible, never an adapter name or an override.
-    struct Target { const unsigned char* object = nullptr; const char* name = nullptr; };
-    constexpr Target Select(UINT ids)
-    {
-        if ((ids >> 16) != 0x1002) return {};
-        switch (ids & 0xffff)
-        {
-        case 0x73a1: case 0x73a2: case 0x73a3: case 0x73a5:
-        case 0x73ab: case 0x73ae: case 0x73af: case 0x73bf: return {gfx1030,"gfx1030"};
-        case 0x73c3: case 0x73ce: case 0x73df: return {upload,"gfx1031"};
-        case 0x73e0: case 0x73e1: case 0x73e3: case 0x73ef: case 0x73ff: return {gfx1032,"gfx1032"};
-        case 0x163f: case 0x1435: return {gfx1033,"gfx1033"};
-        case 0x7421: case 0x7422: case 0x7423: case 0x7424: case 0x743f: return {gfx1034,"gfx1034"};
-        case 0x1681: return {gfx1035,"gfx1035"};
-        case 0x164e: case 0x13c0: case 0x1506: return {gfx1036,"gfx1036"};
-        default: return {};
-        }
-    }
-    static_assert(Select(0x100273df).object==upload && Select(0x100273bf).object==gfx1030);
-    static_assert(!Select(0x100273f0).object && !Select(0x10de73df).object && !Select(0).object);
     inline bool Native() { return !GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"wine_get_version"); }
 
     struct Pipeline
@@ -117,7 +98,7 @@ namespace Aco22
 
         HRESULT Init(ID3D12Device* device, Target target, const Args& values, ComPtr<ID3D12Resource> buffer, Grid dispatch)
         {
-            if (!target.object) return DXGI_ERROR_UNSUPPORTED;
+            if (!target.machine) return DXGI_ERROR_UNSUPPORTED;
             if (!buffer) return E_OUTOFMEMORY;
             if (!dispatch.spatial || dispatch.spatial != values.words[12]) return E_INVALIDARG;
             grid = dispatch;
@@ -136,7 +117,7 @@ namespace Aco22
 
             // Patch the address and distinguish pipelines bound to different immutable tables.
             Binary object;
-            if (!(grid.image ? object.Load(*grid.image, target.object[48]) : object.Load(grid.kind, target.object)))
+            if (!(grid.image ? object.Load(*grid.image, target.machine) : object.Load(grid.kind, target.object)))
                 return DXGI_ERROR_UNSUPPORTED;
             object.Bind(addr);
             return pipeline.Create(device, object.bytes, object.size, grid.threads);

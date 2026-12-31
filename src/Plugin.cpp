@@ -280,7 +280,8 @@ namespace
 			if (model.ownKernels)
 			{
 				line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
-				if (current.waveMatrix == WaveMatrix::Path::DotProduct && Plugin::options.UseDedicatedAco() &&
+				if (current.waveMatrix == (Plugin::options.acoDxMatrices ? WaveMatrix::Path::AmdIntrinsics : WaveMatrix::Path::DotProduct) &&
+					Plugin::options.UseDedicatedAco() &&
 					(Plugin::options.acoDxStatus == 1 || ((Plugin::acoStatus | Plugin::acoUNet) & 3u)))
 					line += " ACO";
 				// XeFG's own shaders run the other parts, all of them until the kernels are compiled
@@ -616,20 +617,23 @@ namespace
 
 		if (o.acoDxAvailable)
 		{
-			const bool canAco = o.fastNetworks && offers.fastNetworks && !o.acoDxWrong;
+			const bool matrices = o.acoDxMatrices;
+			auto& enabled = matrices ? o.acoMatricesEnabled : o.acoEnabled;
+			const bool canAco = (matrices || (o.fastNetworks && offers.fastNetworks)) && !o.acoDxWrong;
 			api->Disabled(!canAco);
-			bool aco = canAco && o.acoEnabled;
+			bool aco = canAco && enabled;
 			if (api->Checkbox("ACO", &aco))
 			{
-				o.acoEnabled = aco;
+				enabled = aco;
 				o.acoDxStatus = 0;
 				Plugin::acoStatus = 0;
 				Plugin::acoUNet = 0;
 				NetworkPort::ResetReuse();
 				Timing::ResetWindow();
-				api->SetBool(self, "AdvancedACO", aco);
+				api->SetBool(self, matrices ? "AdvancedACOMatrices" : "AdvancedACO", aco);
 			}
-			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated RDNA 2 kernels don't give the same result as the regular ones. Another driver version may. The log has the details." :
+			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated kernels don't give the same result as the regular ones. Another driver version may. The log has the details." : matrices ?
+				"Runs the networks' matrix kernels as machine code made with ACO, Mesa's compiler, where it is faster than the driver's and gives the same result. New on RDNA 3 and 4, so it starts off: if the game freezes with it, leave it off. There may be some stutter for the first seconds after it turns on, about 30: it is comparing both." :
 				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. The regular ones take over if they don't. There may be some stutter for the first seconds after it turns on, about 30, also when the game starts: it is comparing both.");
 			api->Disabled(false);
 			if (o.acoDxWrong)
@@ -803,7 +807,7 @@ void Plugin::LogOptions(uint32_t generatedFrames)
 	const std::pair<const char*, int32_t> now[] = { { "generated frames", int32_t(generatedFrames) }, { "model", o.model },
 		{ "variant", int32_t(o.waveMatrices.load()) }, { "UI interpolation", o.uiInterpolation },
 		{ "sharper motion", o.sharpBlend }, { "cleaner UI", o.cleanUi }, { "direct output", o.directOutput }, { "MFG copies", o.mfgCopies },
-		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO chosen", o.acoEnabled }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
+		{ "optical warp", o.opticalCompose }, { "rewritten warp", o.fastWarp }, { "faster networks", o.fastNetworks }, { "ACO chosen", o.acoDxMatrices ? o.acoMatricesEnabled.load() : o.acoEnabled.load() }, { "ACO on DX12", o.UseDedicatedAco() }, { "skip waits", o.skipWaits },
 		{ "faster splat", o.columnSplat }, { "shared flows", o.shareFlows }, { "reuse deep", o.deepReuse }, { "coarse", o.coarseReuse },
 		{ "refinement", o.refineReuse }, { "staggered", o.reuseStagger }, { "U-Net scale", o.unetScale }, { "side frames at 1/2", o.unetSideHalf },
 		{ "reduced inputs", o.halfInputs }, { "driver optimization", o.driverOptimizes }, { "debug lines", o.debugLines }, { "show cleaner UI", o.cleanUiOverlay } };
@@ -1080,6 +1084,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// Always on, as in FakeMichau's build: the menu has no switch for them, so QualityTweaks, PerformanceTweaks and Tweaks, which older
 	// builds saved, aren't read, or whoever had them off couldn't turn them on again. DLSSG_TO_XEFG_TWEAKS=0 turns them off to compare
 	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);
+	Plugin::options.acoMatricesEnabled = api->GetBool(self, "AdvancedACOMatrices", false);
 	Plugin::options.sharpBlend = Plugin::options.sharpBlend && api->GetBool(self, "AdvancedSharperMotion", true);
 	Plugin::options.cleanUi = Plugin::options.cleanUi && api->GetBool(self, "AdvancedCleanerUI", true);
 	return api->RegisterTab(self, "dlssg-to-xefg (Valarck)", "XeFG replacing DLSS Frame Generation", DrawTab, nullptr);

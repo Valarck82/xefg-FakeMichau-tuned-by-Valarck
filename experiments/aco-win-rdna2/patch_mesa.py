@@ -34,6 +34,15 @@ replace('radv_shader_args.c', '         uint32_t mask = info->desc_set_used_mask
          uint32_t mask = info->desc_set_used_mask;
 ''')
 
+# The null device's RDNA 3 and 4 chips that Mesa's own list doesn't have, for matrix_objects.py
+replace('winsys/null/radv_null_winsys.c', '   [CHIP_GFX1201] = {0x7550, 16, true},\n', '''\
+   [CHIP_GFX1201] = {0x7550, 16, true},
+   [CHIP_NAVI32] = {0x747E, 16, true},
+   [CHIP_NAVI33] = {0x7480, 8, true},
+   [CHIP_PHOENIX] = {0x15BF, 4, false},
+   [CHIP_GFX1200] = {0x7590, 8, true},
+''')
+
 # dump.inc for this version: no symbols in the binary, and WGP mode and memory order only in RSRC1
 dump = (Path(__file__).resolve().parent / 'dump.inc').read_text()
 for old, new in [('bin->symbols_size', '0u'), ('c->wgp_mode,c->mem_ordered', '(c->rsrc1>>29)&1,(c->rsrc1>>30)&1')]:

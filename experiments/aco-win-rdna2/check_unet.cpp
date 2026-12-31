@@ -53,6 +53,12 @@ struct Op
     function<void(struct Wave&, const Op&)> run;
 };
 
+// What check_matrix.cpp has for other GPUs: more instructions, a descriptor's last word, the registers that a wave starts with
+function<function<void(struct Wave&, const Op&)>(Op&)> More;
+function<void(struct Wave&, U wave, U gx, U gy)> Start;
+U LastWord = 0x31016FAC;
+string Cpu = "gfx1031";
+
 struct Wave
 {
     U s[128]{};
@@ -214,12 +220,13 @@ Descriptor Described(const Wave& w, const Op& op, const Operand& o)
     if (o.kind != Operand::Scalar || o.count != 4) Fail("descriptor of " + op.text);
     const U* d = w.s + o.value;
     // A raw buffer: no stride, no swizzle, bounds in bytes
-    if (d[3] != 0x31016FAC || d[1] >> 16) Fail("not a descriptor in " + op.text);
+    if (d[3] != LastWord || d[1] >> 16) Fail("not a descriptor in " + op.text);
     return { uint64_t(d[1]) << 32 | d[0], d[2] };
 }
 
 function<void(Wave&, const Op&)> Compile(Op& op)
 {
+    if (More) if (auto run = More(op)) return run;
     string n = op.name;
     const auto ends = [&](const char* e) { return n.ends_with(e); };
     const bool sdwa = ends("_sdwa");
@@ -298,7 +305,7 @@ function<void(Wave&, const Op&)> Compile(Op& op)
                 for (U l = 0; l < Lanes; l++)
                 {
                     if (!(w.s[Exec] >> l & 1)) continue;
-                    const uint64_t offset = uint64_t(Read(w, o.args[1], l)) + more;
+                    const uint64_t offset = U(Read(w, o.args[1], l) + more); // wraps: ACO's optimizer relies on it for raw buffers (vaddr_prevent_overflow)
                     if ((offset + base) & 3) Fail("misaligned " + o.text);
                     for (U i = 0; i < count; i++)
                     {
@@ -481,7 +488,7 @@ struct Line { U address; string text; };
 vector<Line> Disassemble(const string& file)
 {
     vector<Line> lines;
-    FILE* p = popen(("llvm-objdump -d --mcpu=gfx1031 " + file).c_str(), "r");
+    FILE* p = popen(("llvm-objdump -d --mcpu=" + Cpu + " " + file).c_str(), "r");
     if (!p) Fail("llvm-objdump");
     char buffer[1024];
     while (fgets(buffer, sizeof(buffer), p))
@@ -602,6 +609,7 @@ void Group(const Program& p, Memory& memory, U gx, U gy, mt19937& random)
         for (U l = 0; l < Lanes; l++) w.v[0][l] = i * Lanes + l;
         w.memory = &memory;
         w.lds = &lds;
+        if (Start) Start(w, i, gx, gy);
     }
     for (U left = U(waves.size()); left;)
     {
@@ -697,6 +705,7 @@ struct Reference
     }
 };
 
+#ifndef CHECK_MATRIX
 int main(int argc, char** argv)
 {
     using namespace Aco22;
@@ -823,3 +832,4 @@ int main(int argc, char** argv)
     }
     printf("PASS %u runs, %llu output bytes, %.0f%% of them not clamped.\n", tests, (unsigned long long)compared, 100.0 * varied / compared);
 }
+#endif

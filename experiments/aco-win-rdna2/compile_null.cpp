@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -16,7 +17,13 @@ int main(int c,char**v){
  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};f13.shaderIntegerDotProduct=f13.subgroupSizeControl=f13.computeFullSubgroups=f13.maintenance4=1;
  float p=1;VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,0,1,&p};
  VkPhysicalDeviceFeatures f0{};f0.shaderInt16=1;
- VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&f13,0,1,&q,0,0,0,0,&f0};VkDevice D;CK(vkCreateDevice(g,&dc,0,&D));
+ // The matrix kernels' (matrix_objects.py). The chips before RDNA 3 don't have the extension
+ VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};f12.shaderInt8=f12.vulkanMemoryModel=f12.storageBuffer8BitAccess=1;
+ VkPhysicalDeviceCooperativeMatrixFeaturesKHR fm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,&f12,1};
+ uint32_t en=0;vkEnumerateDeviceExtensionProperties(g,0,&en,0);vector<VkExtensionProperties> ex(en);vkEnumerateDeviceExtensionProperties(g,0,&en,ex.data());
+ bool cm=false;for(auto&e:ex)cm|=!strcmp(e.extensionName,VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+ const char*names[]={VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME};if(cm)f13.pNext=&fm;
+ VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&f13,0,1,&q,0,0,uint32_t(cm),names,&f0};VkDevice D;CK(vkCreateDevice(g,&dc,0,&D));
  vector<VkDescriptorSetLayoutBinding> b;for(uint32_t i=0;i<8;i++)b.push_back({i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0});
  VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,8,b.data()};VkDescriptorSetLayout L;CK(vkCreateDescriptorSetLayout(D,&lc,0,&L));
  VkPushConstantRange r{VK_SHADER_STAGE_COMPUTE_BIT,0,48};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,0,0,1,&L,1,&r};VkPipelineLayout PL;CK(vkCreatePipelineLayout(D,&pl,0,&PL));

@@ -1828,14 +1828,21 @@ namespace
 		// Allow comparison with the v20 kernels, without changing any quality settings.
 		char oldAco[8]{};
 		port.newAco = !(GetEnvironmentVariableA("DLSSG_TO_XEFG_ACO_V20", oldAco, sizeof(oldAco)) == 1 && oldAco[0] == '1');
-		if (port.wave32 && Aco22::Native())
+		// RDNA 3's and 4's objects take the place of the AMD intrinsics' kernels
+		const auto layout = WaveMatrix::Layout();
+		const auto matrices = layout == WaveMatrix::AmdLayout::Rdna3 ? Aco22::Matrices::Rdna3 :
+			layout == WaveMatrix::AmdLayout::Rdna4 ? Aco22::Matrices::Rdna4 : Aco22::Matrices::None;
+		if ((port.wave32 || (port.dxilDots && matrices != Aco22::Matrices::None)) && Aco22::Native())
 		{
 			const auto pci = RealVendor::KernelPciIds(device->GetAdapterLuid());
 			port.acoTarget = Aco22::Select(pci);
+			if (port.acoTarget.matrices != (port.wave32 ? Aco22::Matrices::None : matrices))
+				port.acoTarget = {};
 			Log::Info("ACO auto DX12: PCI {:04X}:{:04X}, {}, driver {}", pci >> 16, pci & 0xffff,
-				port.acoTarget.object ? port.acoTarget.name : "no matching object, keeping DXIL", DriverVersion(device));
+				port.acoTarget.machine ? port.acoTarget.name : "no matching object, keeping DXIL", DriverVersion(device));
 		}
-		Plugin::options.acoDxAvailable = port.acoTarget.object != nullptr;
+		Plugin::options.acoDxMatrices = port.acoTarget.matrices != Aco22::Matrices::None;
+		Plugin::options.acoDxAvailable = port.acoTarget.machine != 0;
 		Plugin::options.acoDxWrong = false;
 		Plugin::options.acoDxStatus = 0;
 		if (port.dxilDots)
@@ -2046,7 +2053,7 @@ namespace
 		constexpr double SlowMs = 20.0;
 		constexpr uint32_t SlowLines = 20;
 		auto& made = port.acoMade;
-		const char* const net = grid.image ? "U-Net" : "flow net";
+		const char* const net = grid.image && grid.kind != Aco22::Flow::Matrix ? "U-Net" : "flow net";
 		if (!made.count)
 			Log::Info("ACO direct {}: creating its pipelines, first {} layer {}", port.acoTarget.name, net, layer);
 
@@ -2072,10 +2079,13 @@ namespace
 		const Aco22::Buffers& buffers)
 	{
 		const UINT groups = grid.spatial;
-		if (entry && !entry->grid.image && entry->grid.kind == grid.kind && entry->Matches(words, groups, buffers))
+		if (entry && entry->grid.image == grid.image && entry->grid.kind == grid.kind && entry->Matches(words, groups, buffers))
 			return NativeState::Ready;
 
 		Aco22::Args args{};
+		args.format = port.acoTarget.Format();
+		if (grid.image)
+			Aco22::UNetWords(args, words, groups); // Set has the first twelve again
 		args.words[12] = groups;
 		if (!groups || groups > 65535 || !args.Set(words, buffers[0], buffers[1], buffers[2], buffers[3]) ||
 			((args.words[25] | args.words[29]) & 0x4000u))
@@ -2100,6 +2110,9 @@ namespace
 
 	bool AcoRejected(Aco22::Flow kind) { return port.acoRejected & 1u << unsigned(kind); }
 
+	// Whether ACO's kernels are the matrix ones, for path
+	bool AcoMatrices(Path path) { return path == Path::AmdIntrinsics && port.acoTarget.matrices != Aco22::Matrices::None; }
+
 	// The constants of a flow net's layer i, for PrepareDirect
 	std::array<UINT, 12> FlowWords(const Part& part, const std::vector<uint32_t>* const k[Layers], const std::vector<Capture>& c, uint32_t i)
 	{
@@ -2117,13 +2130,22 @@ namespace
 			return false;
 		const auto& t = part.tensors;
 		const uint32_t base = &part == &port.coarse ? 6 : kind == Aco22::Flow::Legacy ? 12 : 0;
-		const auto grid = Aco22::DispatchGrid(kind, t[1].width, t[1].height);
+		const bool matrices = kind == Aco22::Flow::Matrix;
+		const auto kernel = !matrices ? Aco22::MatrixKernel{} : Aco22::MatrixConv(port.acoTarget.matrices, base == 6,
+			base == 6 ? CoarseSizeClass(t[1].width) : RefineSizeClass(t[1].width));
+		if (matrices && !kernel.blob)
+			return false;
+		const uint32_t unitsX = matrices ? Aco22::MatrixUnitsX(kernel, t[1].width) : 0;
+		const auto grid = matrices ? Aco22::MatrixGrid(port.acoTarget, kernel, uint64_t(unitsX) * t[1].height, kind) :
+			Aco22::DispatchGrid(kind, t[1].width, t[1].height);
 		if (!grid.spatial || t[1].channels != (base == 6 ? 224u : 64u))
 			return false;
 		for (uint32_t i = 2; i < 8; ++i)
 		{
 			UINT words[12];
 			std::ranges::copy(FlowWords(part, k, c, i), words);
+			if (matrices) // as RecordConv's
+				words[5] = unitsX, words[9] = words[10] = words[11] = 0;
 			const Aco22::Buffers buffers{ t[i - 1].buffer.Get(), part.weights[i].Get(), part.params[i].Get(), t[i].buffer.Get(), nullptr };
 			const auto state = PrepareDirect(port.aco[base + i - 2], i, words, grid, buffers);
 			if (state == NativeState::Later)
@@ -3076,9 +3098,11 @@ namespace
 		// 11764 and 12068 x6: 3x3 convs on wave matrices, dot products or CUDA kernels
 		if (cuda && !RecordCudaFlow(list, part, *pickDown, *pickConv, 112, k, c))
 			return CudaOff("a launch");
-		const auto kind = sizeClass == 0 ? Aco22::Flow::Small : sizeClass == 1 ? Aco22::Flow::Medium : Aco22::Flow::Large;
+		const bool matrices = AcoMatrices(r.path);
+		const auto kind = matrices ? Aco22::Flow::Matrix : sizeClass == 0 ? Aco22::Flow::Small : sizeClass == 1 ? Aco22::Flow::Medium : Aco22::Flow::Large;
 		const auto& test = port.coarseTest.trial;
-		const bool offered = r.allowAco && port.newAco && port.acoTarget.object && port.dxilDots && port.fastCoarse && !AcoRejected(kind);
+		const bool offered = r.allowAco && port.newAco && (matrices || (port.acoTarget.object && port.dxilDots && port.fastCoarse)) &&
+			!AcoRejected(kind);
 		// Neither measured nor used until it has written the same bytes here
 		const bool checked = offered && port.acoChecks.nets[AcoCoarseNet].Configure(
 			uint64_t(w1) << 32 | uint64_t(h1) << 8 | (uint64_t(kind) + 1), 6 * AcoRounds);
@@ -3272,23 +3296,27 @@ namespace
 		if (cuda && !RecordCudaFlow(list, part, *pickDown, *pickConv, 32, k, c, reuse))
 			return CudaOff("a launch");
 		// Use the same decision for all six layers. Only replace a ready DXIL path.
-		const bool requested = r.allowAco && port.acoTarget.object != nullptr;
-		const bool eligible = requested && !reuse && port.fastRefine && port.dxilDots && conv.data == TunedRefineConvDxil;
+		const bool matrices = AcoMatrices(r.path);
+		const bool requested = r.allowAco && (matrices || port.acoTarget.object != nullptr);
+		const bool eligible = requested && !reuse && (matrices || (port.fastRefine && port.dxilDots && conv.data == TunedRefineConvDxil));
 		auto& test = port.refineTest.trial;
 		const bool settled = test.Settled(w1, h1);
-		// Neither is measured nor used until both have written the same bytes here. Steps: ACO64's six layers, then ACO256's
+		// Neither is measured nor used until both have written the same bytes here. Steps: ACO64's six layers, then ACO256's. The
+		// matrix kernels are one set
+		const uint32_t steps = matrices ? 6 : 12;
 		auto& check = port.acoChecks.nets[AcoRefineNet];
 		const auto offers = [](Aco22::Flow kind) { return !AcoRejected(kind) && (kind != Aco22::Flow::Refine || port.newAco); };
-		const bool checked = eligible && check.Configure(uint64_t(w1) << 32 | uint64_t(h1) << 8 | 1, 12 * AcoRounds);
-		const auto checking = [&] { return check.Step() % 12 < 6 ? Aco22::Flow::Refine : Aco22::Flow::Legacy; };
-		for (uint32_t n = 0; eligible && !check.Passed() && n < 12 * AcoRounds && !offers(checking()); n++)
+		const bool checked = eligible && check.Configure(uint64_t(w1) << 32 | uint64_t(h1) << 8 | 1, steps * AcoRounds);
+		const auto checking = [&]
+			{ return matrices ? Aco22::Flow::Matrix : check.Step() % 12 < 6 ? Aco22::Flow::Refine : Aco22::Flow::Legacy; };
+		for (uint32_t n = 0; eligible && !matrices && !check.Passed() && n < steps * AcoRounds && !offers(checking()); n++)
 			if (check.Skip(); check.Passed())
 				LogAcoPassed(AcoRefineNet);
 		// Separate immutable sets. After calibration, only refresh the selected tables.
 		bool later = false;
 		bool tuned = checked && port.newAco && (!settled || test.selected == 1) &&
-			PrepareFlow(Aco22::Flow::Refine, part, k, c, later);
-		bool wide = checked && !later && (!settled || test.selected == 2 || (test.selected == 1 && !tuned)) &&
+			PrepareFlow(matrices ? Aco22::Flow::Matrix : Aco22::Flow::Refine, part, k, c, later);
+		bool wide = checked && !matrices && !later && (!settled || test.selected == 2 || (test.selected == 1 && !tuned)) &&
 			PrepareFlow(Aco22::Flow::Legacy, part, k, c, later);
 		if (later)
 			tuned = wide = false;
@@ -3297,7 +3325,7 @@ namespace
 		{
 			if (i == 2 && (tuned || wide))
 				pick = !tuned ? 2 : settled ? 1 : port.refineTest.Begin(port.device, list, w1, h1, r.slot, "refinement", "DXIL",
-					"ACO64", wide ? "ACO256" : nullptr);
+					matrices ? "ACO" : "ACO64", wide ? "ACO256" : nullptr);
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : aco ? aco->conv.blob : conv.data),
 				i != 1 && aco ? AcoConfig(*aco) : Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
 				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp,
@@ -3308,7 +3336,7 @@ namespace
 		if (requested && !reuse)
 		{
 			const bool active = tuned ? port.refineTest.trial.selected != 0 : wide;
-			Plugin::options.acoDxStatus = active || (port.acoCoarse && port.fastRefine) ? 1 :
+			Plugin::options.acoDxStatus = active || (port.acoCoarse && (matrices || port.fastRefine)) ? 1 :
 				eligible && !settled && !tuned && !wide ? 3 : 0;
 		}
 
@@ -3332,7 +3360,7 @@ namespace
 		if (eligible && !check.Passed() && !cuda)
 			RehearseFlow(list, AcoRefineNet, 2 + check.Step() % 6, checking() == Aco22::Flow::Legacy ? 12 : 0, checking(), part, k, c);
 		else if (pick)
-			WatchFlow(list, AcoRefineNet, pick == 2 ? Aco22::Flow::Legacy : Aco22::Flow::Refine, part, r.path, K(conv.data),
+			WatchFlow(list, AcoRefineNet, matrices ? Aco22::Flow::Matrix : pick == 2 ? Aco22::Flow::Legacy : Aco22::Flow::Refine, part, r.path, K(conv.data),
 				Config(r.path, ConvKind::In64, sizeClass), k, c);
 		if (radv)
 		{
@@ -3775,6 +3803,7 @@ namespace
 
 		// The biases follow the scales
 		Aco22::Args args{};
+		args.format = port.acoTarget.Format();
 		Aco22::UNetWords(args, constants, grid.spatial);
 		if (!args.Add(1, buffers[0]) || !args.Add(2, buffers[1]) || !args.Add(3, buffers[2]) ||
 			!args.Add(4, buffers[2], UNetDefs[layer].cout * 4) || !args.Add(5, buffers[3]) ||
@@ -4078,7 +4107,7 @@ namespace
 			};
 		const auto outputOf = [&](uint32_t i) { return i < UNetLayers - 1 ? tensorAt(i) : scaled ? &reduced[2] : nullptr; };
 
-		// RDNA 2 on D3D12: the layers on ACO's machine code (aco/UNet.h), timed against the DXIL ones, which run until it
+		// On D3D12: the layers on ACO's machine code (aco/UNet.h for RDNA 2, aco/Matrix.h for RDNA 3 and 4), timed against the DXIL ones, which run until it
 		// has measured faster. All that has an object, or only the deep layers, whose kernels were made for RDNA 2.
 		// The layers that write or read the deep output have an object for each of its slots
 		auto& directs = port.acoUNet[side];
@@ -4086,26 +4115,52 @@ namespace
 			{ return directs[slots > 1 && (i == DeepLast || i == DeepLast + 1) ? slot + 1 : 0][i]; };
 		const uint64_t nativeKey = 1u | (fast ? 2u : 0u) | (scaled ? 4u : 0u);
 		const uint64_t workload = uint64_t(W) << 32 | uint64_t(H) << 8 | nativeKey;
-		bool native = r.allowAco && dot && port.dxilDots && !port.dotTable && port.newAco && port.acoTarget.object &&
-			FastNetworks() && port.acoUNetRejected[side] != workload;
+		const bool matrices = AcoMatrices(r.path);
+		const auto nativeMatrix = [&](uint32_t i)
+			{ return Aco22::MatrixUNet(port.acoTarget.matrices, i, sizeClass, UNetSizeClass(XW, XH), scaled); };
+		struct NativeLayer { bool there, fused; };
+		const auto nativeLayer = [&](uint32_t i) -> NativeLayer
+			{
+				if (matrices)
+				{
+					const auto kernel = nativeMatrix(i);
+					return { kernel.blob != nullptr, kernel.fused };
+				}
+				const auto* v = Aco22::UNetVariant(i, sizeClass, scaled);
+				return { v != nullptr, v && v->fused };
+			};
+		bool native = r.allowAco && port.newAco && port.acoUNetRejected[side] != workload &&
+			(matrices || (dot && port.dxilDots && !port.dotTable && port.acoTarget.object && FastNetworks()));
 		const bool settled = test.trial.Settled(W, H, nativeKey);
 		if (!native || (settled && !test.trial.selected)) // measured slower: made again if it's measured again
 			RetireNativeUNet(side);
 		// target: a buffer that takes the layer's output instead of its own
 		const auto prepareNative = [&](uint32_t i, std::shared_ptr<Aco22::Direct>& entry, ID3D12Resource* target)
 			{
-				const auto* v = Aco22::UNetVariant(i, sizeClass, scaled);
-				const bool separate = UNetDefs[i].kind == UNetKind::Up && !v->fused;
+				const bool separate = UNetDefs[i].kind == UNetKind::Up && !nativeLayer(i).fused;
 				const Tensor *in = separate ? &ups[i] : inputOf(i), *out = outputOf(i), *skip = separate ? nullptr : skipOf(i);
 				auto state = NativeState::Failed;
 				// The up pass only has its output where the DXIL kernels need it
 				if (in && out && in->buffer && !(separate && fused(i)))
 				{
 					UINT words[12];
-					std::ranges::copy(constantsOf(i, in, out, skip, 0, 0), words);
+					Aco22::Grid grid;
+					Aco22::MatrixUnits units{};
+					if (matrices)
+					{
+						const auto kernel = nativeMatrix(i);
+						units = Aco22::UNetMatrixUnits(kernel, UNetDefs[i].kind == UNetKind::Pool, widths[i], heights[i]);
+						grid = Aco22::MatrixGrid(port.acoTarget, kernel, uint64_t(units.x) * units.y);
+					}
+					else
+					{
+						const auto* v = Aco22::UNetVariant(i, sizeClass, scaled);
+						grid = Aco22::UNetGrid(*v, UNetDotGroups(*v, widths[i], heights[i]));
+					}
+					std::ranges::copy(constantsOf(i, in, out, skip, units.x, units.y), words);
 					const Aco22::Buffers buffers{ in->buffer.Get(), part.weights[i].Get(), part.params[i].Get(),
 						target ? target : out->buffer.Get(), skip ? skip->buffer.Get() : nullptr };
-					state = PrepareUNetLayer(entry, i, words, Aco22::UNetGrid(*v, UNetDotGroups(*v, widths[i], heights[i])), buffers);
+					state = PrepareUNetLayer(entry, i, words, grid, buffers);
 				}
 				if (state == NativeState::Failed)
 				{
@@ -4119,14 +4174,14 @@ namespace
 		const AcoNet checkNet = side ? AcoSideUNetNet : AcoUNetNet;
 		auto& check = port.acoChecks.nets[checkNet];
 		const bool checking = native && !check.Configure(workload, UNetLayers);
-		for (uint32_t i = check.Step(); checking && i < UNetLayers && !Aco22::UNetVariant(i, sizeClass, scaled); i++)
+		for (uint32_t i = check.Step(); checking && i < UNetLayers && !nativeLayer(i).there; i++)
 		{
 			check.Skip();
 			LogAcoPassed(checkNet);
 		}
 		native = native && !checking && (!settled || test.trial.selected);
 		for (uint32_t i = 0; i < UNetLayers && native; i++)
-			if (Aco22::UNetVariant(i, sizeClass, scaled))
+			if (nativeLayer(i).there)
 				native = prepareNative(i, directOf(i), nullptr) == NativeState::Ready;
 		const uint32_t nativeRoute = native ? test.Begin(port.device, list, W, H, r.slot, side ? "side U-Net" : "U-Net", "DXIL", "ACO",
 			"ACO deep layers", nativeKey, reuse) : 0;
@@ -4161,7 +4216,7 @@ namespace
 			const Tensor* in = inputOf(i);
 			const Tensor* skip = skipOf(i);
 
-			if (d.kind == UNetKind::Up && !(direct ? Aco22::UNetVariant(i, sizeClass, scaled)->fused : fused(i)))
+			if (d.kind == UNetKind::Up && !(direct ? nativeLayer(i).fused : fused(i)))
 			{
 				// skip + upsampled previous output -> the conv's input
 				const Tensor& up = ups[i];
@@ -4254,7 +4309,7 @@ namespace
 			const Tensor* out = outputOf(i);
 			record(i, nativeOf(i), out);
 
-			if (checking && out && Aco22::UNetVariant(i, sizeClass, scaled) && port.acoUNetRejected[side] != workload && check.Due(i) &&
+			if (checking && out && nativeLayer(i).there && port.acoUNetRejected[side] != workload && check.Due(i) &&
 				AcoCheckReady())
 				if (auto* target = secondOutput(); target && prepareNative(i, port.acoChecks.direct, target) == NativeState::Ready)
 					RecordAcoCheck(list, checkNet, i, "ACO", *out);
@@ -5741,7 +5796,7 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 
 	auto& r = current;
 	r = Recording{ list, path, time };
-	r.allowAco = path == Path::DotProduct && Plugin::options.UseDedicatedAco();
+	r.allowAco = (path == Path::DotProduct || path == Path::AmdIntrinsics) && Plugin::options.UseDedicatedAco();
 	r.slot = pair.index, r.slots = (std::max)(pair.count, 1u);
 	r.stock = stock && path == Path::None;
 	r.sharp = sharp;

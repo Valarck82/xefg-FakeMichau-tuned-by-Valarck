@@ -8,12 +8,12 @@
 
 namespace Aco22
 {
-    enum class Flow : unsigned { Legacy, Refine, Small, Medium, Large };
+    enum class Flow : unsigned { Legacy, Refine, Small, Medium, Large, Matrix }; // Matrix: RDNA 3's and 4's (Matrix.h)
     struct Grid
     {
         Flow kind = Flow::Legacy;
         unsigned threads = 0, spatial = 0, x = 0, y = 0;
-        const FlowImage* image = nullptr; // the U-Net's kernels (UNet.h), kind isn't used then
+        const FlowImage* image = nullptr; // the U-Net's kernels (UNet.h) and the matrix ones (Matrix.h), kind doesn't say which then
     };
 
     constexpr Grid DispatchGrid(Flow kind, unsigned width, unsigned height)
@@ -35,6 +35,8 @@ namespace Aco22
     struct Table
     {
         uint32_t words[48]{};
+        // A descriptor's last word. GFX10.3 raw buffer: XYZW, 32_FLOAT, RESOURCE_LEVEL, OOB_SELECT_RAW
+        uint32_t format = 0x31016FACu;
         bool Add(unsigned slot, uint64_t va, uint64_t bytes)
         {
             if (!va || (va >> 48) || (va & 3) || !bytes || bytes > UINT32_MAX || slot >= 8)
@@ -43,8 +45,7 @@ namespace Aco22
             p[0] = uint32_t(va);
             p[1] = uint32_t(va >> 32);
             p[2] = uint32_t(bytes);
-            // GFX10.3 raw buffer: XYZW, 32_FLOAT, RESOURCE_LEVEL, OOB_SELECT_RAW.
-            p[3] = 0x31016FACu;
+            p[3] = format;
             return true;
         }
     };
