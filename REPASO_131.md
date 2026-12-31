@@ -13,11 +13,14 @@ It's a simulation that runs Cleaner UI's kernels on captured frames of the games
 | Rows of the list | Capture | Result |
 |---|---|---|
 | 8, 20 | Borderlands 4 | Same |
-| 9 | Stellar Blade, two outputs | Same, 0 pixels unlike v23.1 |
-| 9 | NTE, two outputs | Same, 0 pixels unlike v23.1 |
+| 9 | Stellar Blade and NTE, six outputs | Same, 0 pixels unlike v23.1 |
 | 9 | Four short captures of other scenes | Three the same. The fourth had 726 pixels unlike v23.1 in v25's check and 0 now: it varies between runs of the same code |
-| 4, 7 | NTE and Stellar Blade with the HUDless image half a frame off | Same |
+| 4 | NTE, interface also in the HUDless image | Same: error 0.041, 0.163 with Cleaner UI off |
+| 5, 6 | Stellar Blade, a large sight added | Lines 16, text and box 2, no part missing. In v25's check this step ran out of memory, and its figures from the later run alone weren't kept. v24 BETA 2 had 14 and 2 |
+| 7, 17 | Stellar Blade, interface also in the HUDless image | Same: error 13.1 on it and 45.2 next to it |
+| 1, 2, 3, 16 | STALKER 2 with the binoculars open, slow and fast turns | Same |
+| 1, 10, 15 | STALKER 2, the "^" in its other shapes and colors, 13 so far | Same |
 
 ## Still running
 
-Rows 1, 2, 3, 5, 6, 10 to 19 and 21: STALKER 2, Cyberpunk 2077, the long take of NTE, and the interface put into the image.
+Rows 11, 12, 13, 14, 18, 19 and 21: STALKER 2's black rim and its opening, Cyberpunk 2077, the long take of NTE; and the "^" of the remaining takes.
