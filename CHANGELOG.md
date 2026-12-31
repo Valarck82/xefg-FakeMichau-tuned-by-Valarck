@@ -3,6 +3,20 @@
 The first entry is the next release: pushing it to `valarck` publishes the zip that was built from the same source in
 `testing`, with these notes.
 
+## Build 37+vlck v25 test 2 (build 130)
+
+Only to be tried, not published.
+
+- **ACO on RDNA 3 and RDNA 4** (Windows, DX12), off by default in **Advanced → ACO**: the networks run on the kernels of
+  [Overclockers' XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO), compiled from their source. All credit for them goes to
+  Overclockers. Their project is derived from FakeMichau's dlssg-to-xefg. The plugin still compares them with the regular shaders, and keeps
+  the faster. Cleaner UI and the lossy options work with it. No tester has measured it yet.
+- The menu says when ACO isn't faster on your GPU and the regular shaders run.
+- **3X and up on DX12**: every generated frame now goes through the plugin's own textures and is copied. It's meant for a frozen image that
+  alternated with the game in Wuthering Waves on an RX 9070. Not confirmed yet.
+- **NVIDIA on DX12**: **Keep driver optimization on** is now off by default. If you used the switch before, your choice stays. The warp's
+  network weights are now declared constant, so the driver can optimize it without that option. Not measured yet.
+
 ## Build 37+vlck v25 (build 127)
 
 - **Scopes and binoculars**: when one opens, Cleaner UI learns its marks and thin lines a little sooner, up to about one rendered frame in

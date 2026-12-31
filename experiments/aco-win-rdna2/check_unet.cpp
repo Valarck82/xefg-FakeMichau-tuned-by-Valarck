@@ -53,7 +53,7 @@ struct Op
     function<void(struct Wave&, const Op&)> run;
 };
 
-// What check_matrix.cpp has for other GPUs: more instructions, a descriptor's last word, the registers that a wave starts with
+// What check_overclockers.cpp has for other GPUs: more instructions, a descriptor's last word, the registers that a wave starts with
 function<function<void(struct Wave&, const Op&)>(Op&)> More;
 function<void(struct Wave&, U wave, U gx, U gy)> Start;
 U LastWord = 0x31016FAC;

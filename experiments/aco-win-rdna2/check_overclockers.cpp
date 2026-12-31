@@ -52,6 +52,25 @@ function<void(Wave&, const Op&)> MoreOps(Op& op, bool gfx12)
                     else if (mask >> c & 1) w.v.at(o.args[0].value + popcount(mask & ((1u << c) - 1)))[l] = in ? t.data[(y * t.width + x) * 4 + c] : 0;
             }
         };
+    if (n == "v_swap_b32") return [](Wave& w, const Op& o)
+        {
+            for (U l = 0; l < Lanes; l++)
+                if (w.s[Exec] >> l & 1) std::swap(w.v.at(o.args[0].value)[l], w.v.at(o.args[1].value)[l]);
+        };
+    // v_swap_b16, which this LLVM doesn't know: bit 7 of a register's number is its high half
+    if (n == ".long")
+        if (const U code = U(std::stoul(op.text.substr(op.text.find("0x")), nullptr, 16)); code >> 25 == 0x3F && (code >> 9 & 0xFF) == 0x66 && code >> 8 & 1)
+            return [a = code >> 17 & 0xFF, b = code & 0xFF](Wave& w, const Op&)
+                {
+                    for (U l = 0; l < Lanes; l++)
+                    {
+                        if (!(w.s[Exec] >> l & 1)) continue;
+                        U &x = w.v.at(a & 127)[l], &y = w.v.at(b & 127)[l];
+                        const U sx = a >> 7 << 4, sy = b >> 7 << 4, hx = x >> sx & 0xFFFF, hy = y >> sy & 0xFFFF;
+                        x = (x & ~(0xFFFFu << sx)) | hy << sx;
+                        y = (y & ~(0xFFFFu << sy)) | hx << sy;
+                    }
+                };
     if (n == "s_getpc_b64") return [](Wave& w, const Op& o)
         {
             Scalar(w, o.args[0], U(VaCode) + o.address + 4);

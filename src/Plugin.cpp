@@ -634,7 +634,7 @@ namespace
 				api->SetBool(self, matrices ? "AdvancedACOMatrices" : "AdvancedACO", aco);
 			}
 			api->ItemTooltip(o.acoDxWrong ? "Off: on this graphics driver the dedicated kernels don't give the same result as the regular ones. Another driver version may. The log has the details." : matrices ?
-				"Runs the networks' matrix kernels as machine code made with ACO, Mesa's compiler, where it is faster than the driver's and gives the same result. New on RDNA 3 and 4, so it starts off: if the game freezes with it, leave it off. There may be some stutter for the first seconds after it turns on, about 30: it is comparing both." :
+				"Runs the networks on Overclockers' kernels (XeFG-Native-ACO), made with ACO, Mesa's compiler, where they are faster than the regular ones and give the same result. New on RDNA 3 and 4, so it starts off: if the game freezes with it, leave it off. There may be some stutter for the first seconds after it turns on, about 30: it is comparing both." :
 				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. The regular ones take over if they don't. There may be some stutter for the first seconds after it turns on, about 30, also when the game starts: it is comparing both.");
 			api->Disabled(false);
 			if (aco && o.acoDxSlower)

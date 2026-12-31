@@ -77,32 +77,21 @@ At XeFG's resolution layers 0 and 11 stay on DXIL, since they use XeFG's texture
 
 ## RDNA 3 and RDNA 4
 
-`src/aco/MatrixObjects.h` has the networks' cooperative matrix kernels, FakeMichau's, which the port runs on Vulkan: the same tensors, weights
-and constants as the `WMMA (AMD)` ones on DX12. `src/aco/Matrix.h` says which kernel each layer takes, and which GPUs have them.
+The kernels are those of [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) (GPLv3, derived from FakeMichau's
+dlssg-to-xefg), compiled here from their source, `src/aco/overclockers`, into `src/aco/OverclockersObjects.h`. `src/aco/Overclockers.h` has the
+arguments and the dispatch of each, `src/aco/OverclockersDirect.h` how D3D12 gets them, and `src/aco/Matrix.h` which GPUs have them.
 
 ```bash
 python3 patch_mesa.py /path/to/mesa-25.2.8
-python3 matrix_objects.py /path/to/mesa-25.2.8 ../../obj/aco/matrix
-g++ -O2 -std=c++23 check_matrix.cpp -o ../../obj/aco/check_matrix
-../../obj/aco/check_matrix
-```
-
-A kernel has one object for all the chips of a generation whose code is the same, or two. The registers a group starts with on GFX11 and
-GFX12 and the metadata of their objects follow Overclockers/XeFG-Native-ACO v14-preview. `check_matrix.cpp` runs every object, on all six
-machines, on the emulator of `check_unet.cpp` and compares every output byte. It doesn't see waits, hazards, the driver's import or the speed.
-The coarse net at 4K on RDNA 4 takes the 1440p kernel, since its own needs more registers than there are.
-
-### Overclockers' kernels
-
-`src/aco/overclockers` has the kernels of [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) (GPLv3, derived from
-FakeMichau's dlssg-to-xefg), compiled here from their source into `src/aco/OverclockersObjects.h`. `src/aco/Overclockers.h` has the
-arguments and dispatches of each. **The port doesn't use them yet.** On the emulator they write the same bytes as the regular kernels.
-
-```bash
 python3 -I overclockers_objects.py /path/to/mesa-25.2.8 ../../obj/aco/overclockers
 g++ -O2 -std=c++23 check_overclockers.cpp -o ../../obj/aco/check_overclockers
 ../../obj/aco/check_overclockers 78
 ```
+
+`check_overclockers.cpp` runs the objects of one machine (78 is gfx1201, 65 gfx1100) on the emulator of `check_unet.cpp` and compares every
+output byte with the regular kernels'. It doesn't see waits, hazards, the driver's import or the speed. With the U-Net at a lower resolution,
+layers 0 and 11 stay on DXIL: these kernels have XeFG's textures there. In the game the flow nets' heads and the U-Net's last layer aren't
+compared, since they write XeFG's own resources.
 
 In the game the same comparisons and the same timing as on RDNA 2 decide whether they are used.
 

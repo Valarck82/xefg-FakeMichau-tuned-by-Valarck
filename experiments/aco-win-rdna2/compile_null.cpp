@@ -18,7 +18,7 @@ int main(int c,char**v){
  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};f13.shaderIntegerDotProduct=f13.subgroupSizeControl=f13.computeFullSubgroups=f13.maintenance4=1;
  float p=1;VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,0,1,&p};
  VkPhysicalDeviceFeatures f0{};f0.shaderInt16=1;
- // The matrix kernels' (matrix_objects.py). The chips before RDNA 3 don't have the extension
+ // The matrix kernels' (overclockers_objects.py). The chips before RDNA 3 don't have the extension
  VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};f12.shaderInt8=f12.vulkanMemoryModel=f12.storageBuffer8BitAccess=1;
  VkPhysicalDeviceCooperativeMatrixFeaturesKHR fm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,&f12,1};
  uint32_t en=0;vkEnumerateDeviceExtensionProperties(g,0,&en,0);vector<VkExtensionProperties> ex(en);vkEnumerateDeviceExtensionProperties(g,0,&en,ex.data());

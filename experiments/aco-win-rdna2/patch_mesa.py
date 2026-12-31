@@ -34,7 +34,7 @@ replace('radv_shader_args.c', '         uint32_t mask = info->desc_set_used_mask
          uint32_t mask = info->desc_set_used_mask;
 ''')
 
-# The null device's RDNA 3 and 4 chips that Mesa's own list doesn't have, for matrix_objects.py
+# The null device's RDNA 3 and 4 chips that Mesa's own list doesn't have, for overclockers_objects.py
 replace('winsys/null/radv_null_winsys.c', '   [CHIP_GFX1201] = {0x7550, 16, true},\n', '''\
    [CHIP_GFX1201] = {0x7550, 16, true},
    [CHIP_NAVI32] = {0x747E, 16, true},

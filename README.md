@@ -121,9 +121,10 @@ The tab shows whether XeFG is running and how much GPU time it takes. Settings a
   That can cause some stutter for the first seconds after it turns on, about 30, also at the start of a session.
   It can accelerate six coarse flow and six refinement passes, and the fusion U-Net. The plugin times them against
   the usual ones and keeps the faster. Linux doesn't need it: RADV already compiles with ACO.
-  On RDNA 3 (RX 7000, and the 740M to 780M) and RDNA 4 (RX 9000) it is new and off by default: turn it on in **Advanced → ACO**. It runs the matrix
-  kernels of `WMMA (AMD)`, FakeMichau's, as machine code. The method comes from
-  [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO). RDNA 3.5 doesn't have it.
+  On RDNA 3 (RX 7000, and the 740M to 780M) and RDNA 4 (RX 9000) it is new and off by default: turn it on in **Advanced → ACO**. It runs the
+  networks on the kernels of [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) (GPLv3), compiled from their
+  source. That project is derived from FakeMichau's dlssg-to-xefg. RDNA 3.5 doesn't have it. With the U-Net at a lower resolution
+  (**Lossy options**), its first and last layers stay on the regular kernels.
   To compare with the v20 dedicated kernels, set `DLSSG_TO_XEFG_ACO_V20=1` before launching the game and keep ACO on.
 - **Always on**, each where it's supported: Direct output, optimized MFG copies, both warp optimizations, faster networks, fewer waits, and
   motion vectors and depth at a lower resolution. Flow networks are shared at 3x and above on compatible models.
