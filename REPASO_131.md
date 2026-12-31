@@ -22,7 +22,14 @@ It's a simulation that runs Cleaner UI's kernels on captured frames of the games
 | 1, 10, 15 | STALKER 2, the "^" in its other shapes and colors, 14 variants, and other colors in all four takes | Same |
 | 11, 18 | STALKER 2's black rim, 125 and 300 pixels per frame | Same |
 | 9 | NTE and Stellar Blade, 59 pairs in a row | Same error in the two NTE outputs (8.632 and 11.461), and the same figures in Stellar Blade |
+| 12, 19, 21 | STALKER 2's opening, three takes | Same. Two takes were asked for one output more or another one, so they aren't the same run: where they can be compared, the error on the lines is within 0.2 of 1023 (44.4, 30.5 and 23.0, against 44.3, 30.2 and 22.9) |
+| 13 | Cyberpunk 2077, loose pixels around the see-through sight, 18 moments | Same |
+| 14 | NTE, the long take: places wrongly taken for marks | Same as v24.1 in each of the 59 pairs: at most 24 of 14400 halfway, 0 at the end |
+| new | A cockpit and a gun that stay on the screen (drawn by hand, not from a game), three cases | Same |
 
-## Still running
+## Result
 
-Rows 12, 13, 14, 19 and 21: STALKER 2's opening, Cyberpunk 2077, and the count of wrongly taken places in NTE's long take.
+- **All 21 rows were run, and none is worse than in v25.** What differs is in captures that also vary between runs of the same code.
+- **Rows 5 and 6** have no valid v25 figures to be set against, only v24 BETA 2's. All the parts of the sight are there.
+- **What was already visible in v25 still is:** double lines for a moment when STALKER 2's binoculars open, among others. This check says that nothing got worse, not that those are fixed.
+- **Not checked by this:** everything that build 131 adds (see above), its speed, and any real GPU. Those need the review of the code and a test in a game.
