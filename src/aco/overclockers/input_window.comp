@@ -1,0 +1,106 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+#ifdef REFINE_LAYOUT
+#extension GL_GOOGLE_include_directive : require
+#include "refine_layout.glsl"
+#endif
+
+// Wave matrices cover square 4x4 output patches. The workgroup stages each
+// sample in the shared stride-two footprint once, including its padding.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Dispatch { uint c[16]; };
+#ifdef REFINE
+layout(set=1,binding=0,std430) readonly buffer FlowInput { uint halfWords[]; };
+layout(set=2,binding=0,std430) readonly buffer FeatureInput { uint featurePair[]; };
+const uint tileWidth=8, windowWidth=17, wordsPerTap=2, weightPitch=20, steps=5;
+#else
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set=1,binding=0) uniform itexture2D coarseFeatures;
+const uint tileWidth=4, windowWidth=9, wordsPerTap=1, weightPitch=9, steps=3;
+#endif
+layout(set=0,binding=0,std430) readonly buffer Filters { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { ivec2 activation[]; };
+layout(set=0,binding=2,std430) writeonly buffer Destination { uvec2 values[]; };
+shared uvec2 window[windowWidth*9];
+#define Weights coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Samples coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define Accum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+#ifdef REFINE
+uvec2 fetchSample(ivec2 p) {
+    if(p.x<0 || uint(p.x)>=c[2] || p.y<1 || uint(p.y)>c[3]) return uvec2(0);
+    uint at=uint(p.y)*c[0]+uint(p.x);
+    uint base=(at*c[8])/2;
+    // SDK flow pixels have a whole number of packed half pairs.
+    vec4 f=vec4(unpackHalf2x16(halfWords[base]),unpackHalf2x16(halfWords[base+1]));
+    uvec4 b=uvec4(ivec4(clamp(f,-128.0,127.0)))&255;
+    uint fifth=uint(int(clamp(unpackHalf2x16(halfWords[base+2]).x,-128.0,127.0)))&255;
+    return uvec2((featurePair[at]&65535)|(b.x<<16)|(b.y<<24), b.z|(b.w<<8)|(fifth<<16)|(c[11]<<24));
+}
+#else
+uvec2 fetchSample(ivec2 p) {
+    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(uvec2(p),uvec2(c[5],c[6])))) return uvec2(0);
+    uvec2 f=uvec2(texelFetch(coarseFeatures,p,0).xy)&255;
+    return uvec2(f.x|(f.y<<8)|((c[9]&255)<<16),0);
+}
+#endif
+
+int scaled(int value,int scale,uint shift) {
+    return int(uint(value)*uint(scale)+(1u<<((shift-1)&31)))>>shift;
+}
+
+void main() {
+    uint wave=gl_SubgroupID, lane=gl_SubgroupInvocationID;
+    uvec2 origin=gl_WorkGroupID.xy*uvec2(tileWidth,4);
+#ifdef REFINE
+    uint block=wave%2, offset=4*(wave/2);
+    uint width=c[4],height=c[5],pitch=c[12],shift=c[10],positive=c[9],limit=131072;
+    ivec2 start=ivec2(2*origin)-ivec2(int(c[6])+1,int(c[7]));
+#else
+    uint block=4*gl_WorkGroupID.z+wave, offset=0;
+    uint width=c[0],height=c[1],pitch=c[2],shift=c[4],positive=c[3],limit=c[10];
+    ivec2 start=ivec2(2*origin)-ivec2(c[7],c[8])-1;
+#endif
+    for(uint n=gl_LocalInvocationIndex;n<windowWidth*9;n+=128)
+        window[n]=fetchSample(start+ivec2(n%windowWidth,n/windowWidth));
+    barrier();
+    uvec2 local=uvec2(offset+lane%4,(lane%16)/4);
+    uint at=2*(local.y*windowWidth+local.x);
+    Accum total=Accum(0);
+    [[unroll]] for(uint step=0;step<steps;step++) {
+        Weights a; Samples b;
+        [[unroll]] for(uint dw=0;dw<2;dw++) {
+            uint k=4*step+2*(lane/16)+dw;
+            uint tap=k/wordsPerTap;
+            uint w=0, v=0;
+            if(tap<9) {
+                w=weights[(16*block+lane%16)*weightPitch+k];
+                v=window[at+windowWidth*(tap/3)+tap%3][k%wordsPerTap];
+            }
+            [[unroll]] for(uint j=0;j<4;j++) {
+                a[4*dw+j]=int8_t(w>>(8*j));
+                b[4*dw+j]=int8_t(v>>(8*j));
+            }
+        }
+        total=coopMatMulAdd(a,b,total);
+    }
+    uvec2 xy=origin+local;
+    if(xy.x>=width || xy.y>=height) return;
+    uvec2 result=uvec2(0);
+    [[unroll]] for(uint j=0;j<8;j++) {
+        ivec2 p=activation[block*16+(lane/16)*8+j];
+        int v=clamp(total[j]+p.x,-int(limit),int(limit)-1);
+        int q=scaled(max(v,0),int(positive),shift&31)+scaled(min(v,0),p.y,(shift>>8)&31);
+        result[j/4]|=(uint(clamp(q,-128,127))&255)<<(8*(j%4));
+    }
+#ifdef REFINE_LAYOUT
+    values[2*activationIndex(block,2,xy.x+1,xy.y+1,pitch)+lane/16]=result;
+#else
+    values[2*((block*(height+2)+xy.y+1)*pitch+xy.x+1)+lane/16]=result;
+#endif
+}

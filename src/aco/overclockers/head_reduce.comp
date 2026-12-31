@@ -1,0 +1,67 @@
+#version 460
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Four lanes split the input-channel reduction for one shuffled output cell.
+// Adjacent quads consume the same pair of feature vectors at each input pixel.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape { uint c[16]; };
+layout(set=0,binding=0,std430) readonly buffer Last { uint last[]; };
+layout(set=0,binding=1,std430) readonly buffer Skip { uint skip[]; };
+#ifdef REFINE
+layout(set=1,binding=0,std430) readonly buffer Weights { uint filters[]; };
+layout(set=2,binding=0,std430) readonly buffer Bias { ivec4 initial[]; };
+layout(set=4,binding=0,std430) writeonly buffer Result { uint cells[]; };
+const uint blocks=4, components=4;
+#else
+layout(set=0,binding=2,std430) readonly buffer Weights { uint filters[]; };
+layout(set=0,binding=3,std430) readonly buffer Bias { ivec4 initial[]; };
+layout(set=4,binding=0,std430) writeonly buffer Result { uvec2 cells[]; };
+const uint blocks=14, components=5;
+#endif
+void main() {
+    uint id=gl_GlobalInvocationID.x, word=id%4, sub=id/4%4, pixel=id/16;
+#ifdef REFINE
+    uint width=c[15]&65535, rows=min(c[5]/2,c[15]>>16), storageRows=c[14]+2;
+    uint pitchA=c[12],pitchB=c[13],outPitch=c[2],scale=c[7],shift=c[8]&31,limit=131072;
+#else
+    uint width=c[2]/2, rows=c[1], storageRows=rows+2;
+    uint pitchA=c[5],pitchB=c[6],outPitch=c[2],scale=c[3],shift=c[4]&31,limit=c[7];
+#endif
+    if(pixel>=width*rows) return;
+    uint x=pixel%width, y=pixel/width;
+    int sums[components];
+    [[unroll]] for(uint j=0;j<components;j++) sums[j]=0;
+    [[unroll]] for(uint b=0;b<blocks;b++) {
+        uint row=b*storageRows+y+1;
+        uint a=last[4*(row*pitchA+x+1)+word];
+        uint v=skip[4*(row*pitchB+x+1)+word];
+        [[unroll]] for(uint j=0;j<components;j++) {
+            uint channel=j*4+sub;
+#ifdef REFINE
+            uint coeff=filters[(b*4+word)*20+channel];
+#else
+            uint coeff=filters[channel*56+b*4+word];
+#endif
+            sums[j]+=dotPacked4x8EXT(int(a),int(coeff))+dotPacked4x8EXT(int(v),int(coeff));
+        }
+    }
+    uvec2 packed=uvec2(0);
+    [[unroll]] for(uint j=0;j<components;j++) {
+        int s=sums[j];
+        s+=subgroupShuffleXor(s,1);
+        s+=subgroupShuffleXor(s,2);
+        s=clamp(s+initial[j][sub],-int(limit),int(limit)-1);
+        s=int(uint(s)*scale+(1u<<((shift-1)&31)))>>shift;
+        packed[j/4]|=(uint(clamp(s,-128,127))&255)<<(8*(j%4));
+    }
+    if(word==0) {
+        uint at=(2*y+sub/2)*outPitch+2*x+sub%2;
+#ifdef REFINE
+        cells[at]=packed.x;
+#else
+        cells[at]=packed;
+#endif
+    }
+}

@@ -5822,6 +5822,10 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 		for (auto* test : { &port.coarseTest, &port.refineTest, &port.unetTest[0], &port.unetTest[1] })
 			test->Restart();
 	}
+	{
+		const auto regular = [](const AcoTest& test) { return test.trial.done && !test.trial.selected; };
+		Plugin::options.acoDxSlower = r.allowAco && regular(port.coarseTest) && regular(port.refineTest) && regular(port.unetTest[0]);
+	}
 	if (time > 0.0f && !shareOff)
 	{
 		r.pair = pair.key;

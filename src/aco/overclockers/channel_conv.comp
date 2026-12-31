@@ -1,0 +1,173 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#ifdef FUSE_HEAD
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
+#extension GL_EXT_control_flow_attributes : require
+
+#ifdef REFINE_LAYOUT
+#extension GL_GOOGLE_include_directive : require
+#include "refine_layout.glsl"
+#endif
+
+// A wave computes several 16-channel output fragments from the same activations.
+// Adjacent columns exchange input octets. Only the ends of a wave row fetch
+// the missing neighbour directly.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape {
+    uint width,height,pitch,rows,positive,shifts,limit;
+#ifdef FUSE_HEAD
+    uint outputPitch,outputScale,outputShift,skipPitch,skipRows,writeIntermediate;
+#endif
+#if STEP == 2
+    uint inputWidth,inputHeight,sourcePitch,sourceRows;
+#endif
+};
+layout(set=0,binding=0,std430) readonly buffer Weights { uint coefficients[]; };
+layout(set=0,binding=1,std430) readonly buffer Params { ivec2 affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uvec2 outputData[]; };
+layout(set=0,binding=3,std430) readonly buffer Input { uvec2 inputData[]; };
+#ifdef FUSE_HEAD
+layout(set=0,binding=4,std430) readonly buffer Residual { uvec2 skipData[]; };
+layout(set=1,binding=0,std430) readonly buffer HeadWeights { uint projection[]; };
+layout(set=2,binding=0,std430) readonly buffer HeadBias { ivec4 headBias[]; };
+layout(set=4,binding=0,std430) writeonly buffer Flow { uint outputCells[]; };
+#endif
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+B fragment(uvec2 v) {
+    B b;
+#ifdef UNPACK_BYTES
+    [[unroll]] for(uint j=0;j<8;j++) b[j]=unpack8(int(v[j/4]))[j%4];
+#else
+    [[unroll]] for(uint j=0;j<8;j++) b[j]=int8_t(v[j/4]>>(8*(j%4)));
+#endif
+    return b;
+}
+#ifdef FUSE_HEAD
+#ifdef HALF_HEAD
+#define HA coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define HB coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define HC coopmat<float32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+#else
+#define HC C
+#endif
+uint outputByte(int acc,int bias) {
+    uint shift=outputShift&31;
+    int v=clamp(acc+bias,-131072,131071);
+    return uint(clamp(int(uint(v)*outputScale+(1u<<((shift-1u)&31)))>>shift,-128,127))&255;
+}
+#endif
+int scaled(int x,int s,uint shift) {return int(uint(x)*uint(s)+(1u<<((shift-1)&31)))>>shift;}
+void main() {
+#if STEP == 1
+    uint inputWidth=width,inputHeight=height,sourcePitch=pitch,sourceRows=rows;
+#endif
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16,col=lane%16;
+    uint x=gl_WorkGroupID.x*16+col,top=(4*gl_WorkGroupID.y+gl_SubgroupID)*ROWS;
+    uint firstBlock=gl_WorkGroupID.z*PACK;
+    C sums[PACK][ROWS];
+    [[unroll]] for(uint o=0;o<PACK;o++)
+        [[unroll]] for(uint r=0;r<ROWS;r++) sums[o][r]=C(0);
+    for(uint b=0;b<CIN/16;b++) {
+        [[unroll]] for(uint dy=0;dy<3;dy++) {
+            B pixels[ROWS][3];
+            [[unroll]] for(uint r=0;r<ROWS;r++) {
+                uint y=min(STEP*(top+r)+dy,inputHeight+1),sx=min(STEP*x,inputWidth+1);
+                #ifdef REFINE_LAYOUT
+#define SRC(x) activationIndex(b,CIN/16,(x),y,sourcePitch)
+#else
+#define SRC(x) ((b*sourceRows+y)*sourcePitch+(x))
+#endif
+#ifdef COLUMN_LOAD
+                [[unroll]] for(uint dx=0;dx<3;dx++)
+                    coopMatLoad(pixels[r][dx],inputData,2*SRC(gl_WorkGroupID.x*16+dx),2,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+                uvec2 mid=inputData[2*SRC(min(sx+1,inputWidth+1))+halfWave];
+#if STEP == 1
+                uvec2 left=subgroupShuffleUp(mid,1),right=subgroupShuffleDown(mid,1);
+                if(col==0) left=inputData[2*SRC(sx)+halfWave];
+#else
+                uvec2 left=inputData[2*SRC(sx)+halfWave],right=subgroupShuffleDown(left,1);
+#endif
+                if(col==15) right=inputData[2*SRC(min(sx+2,inputWidth+1))+halfWave];
+                pixels[r][0]=fragment(left);pixels[r][1]=fragment(mid);pixels[r][2]=fragment(right);
+#endif
+            }
+            [[unroll]] for(uint dx=0;dx<3;dx++) {
+                [[unroll]] for(uint o=0;o<PACK;o++) {
+                    A w;
+                    coopMatLoad(w,coefficients,(((firstBlock+o)*9+dy*3+dx)*(CIN/16)+b)*64,
+                                4,gl_CooperativeMatrixLayoutRowMajor);
+                    [[unroll]] for(uint r=0;r<ROWS;r++) sums[o][r]=coopMatMulAdd(w,pixels[r][dx],sums[o][r]);
+                }
+            }
+        }
+    }
+#ifdef FUSE_HEAD
+    HC headSum=HC(0);
+#endif
+    [[unroll]] for(uint o=0;o<PACK;o++) {
+        [[unroll]] for(uint r=0;r<ROWS;r++) {
+            uvec2 q=uvec2(0);
+            [[unroll]] for(uint j=0;j<8;j++) {
+                ivec2 p=affine[(firstBlock+o)*16+halfWave*8+j];
+                int v=clamp(sums[o][r][j]+p.x,-int(limit),int(limit)-1);
+                int z=scaled(max(v,0),int(positive),shifts&31)+scaled(min(v,0),p.y,(shifts>>8)&31);
+                q[j/4]|=(uint(clamp(z,-128,127))&255)<<(8*(j%4));
+            }
+#ifdef FUSE_HEAD
+            // Quantization is a required boundary. Feed the exact rounded bytes
+            // into the head while this wave still owns all four channel blocks.
+#ifdef REFINE_LAYOUT
+            uint skipAt=activationIndex(o,COUT/16,min(x,width-1)+1,min(top,height-1)+1,skipPitch);
+#else
+            uint skipAt=((o*skipRows+min(top,height-1)+1)*skipPitch+min(x,width-1)+1);
+#endif
+            uvec2 skip=skipData[2*skipAt+halfWave];
+            uint coeff=(o*4+halfWave*2)*20+col;
+            uvec2 coeffWords=uvec2(projection[coeff],projection[coeff+20]);
+#ifdef HALF_HEAD
+            HA h; HB added;
+            [[unroll]] for(uint j=0;j<8;j++) {
+                h[j]=float16_t(int8_t(coeffWords[j/4]>>(8*(j%4))));
+                added[j]=float16_t(int(int8_t(q[j/4]>>(8*(j%4))))+int(int8_t(skip[j/4]>>(8*(j%4)))));
+            }
+            headSum=coopMatMulAdd(h,added,headSum);
+#else
+            A h;
+            [[unroll]] for(uint j=0;j<8;j++) h[j]=int8_t(coeffWords[j/4]>>(8*(j%4)));
+            headSum=coopMatMulAdd(h,fragment(q),headSum);
+            headSum=coopMatMulAdd(h,fragment(skip),headSum);
+#endif
+            if(writeIntermediate!=0)
+#endif
+            if(x<width && top+r<height) {
+#ifdef REFINE_LAYOUT
+                uint index=activationIndex(firstBlock+o,COUT/16,x+1,top+r+1,pitch);
+#else
+                uint index=((firstBlock+o)*rows+top+r+1)*pitch+x+1;
+#endif
+                outputData[2*index+halfWave]=q;
+            }
+        }
+    }
+#ifdef FUSE_HEAD
+    uvec4 octets;
+    [[unroll]] for(uint j=0;j<4;j++)
+        octets[j]=outputByte(int(headSum[j]),headBias[2*halfWave][j]) |
+                  (outputByte(int(headSum[j+4]),headBias[2*halfWave+1][j])<<8);
+    uvec4 upper=subgroupShuffleXor(octets,16);
+    if(halfWave==0 && x<width && top<height) {
+        uvec4 cell=octets|(upper<<16);
+        uint at=2*top*outputPitch+2*x;
+        outputCells[at]=cell.x;outputCells[at+1]=cell.y;
+        outputCells[at+outputPitch]=cell.z;outputCells[at+outputPitch+1]=cell.w;
+    }
+#endif
+}

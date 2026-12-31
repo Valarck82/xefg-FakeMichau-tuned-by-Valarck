@@ -494,7 +494,7 @@ vector<Line> Disassemble(const string& file)
     while (fgets(buffer, sizeof(buffer), p))
     {
         string l = buffer;
-        const auto at = l.find("//");
+        const auto at = l.rfind("// ");
         if (l[0] != '\t' || at == string::npos) continue;
         string text = l.substr(1, at - 1);
         while (!text.empty() && isspace(text.back())) text.pop_back();

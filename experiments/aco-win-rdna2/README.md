@@ -92,6 +92,18 @@ GFX12 and the metadata of their objects follow Overclockers/XeFG-Native-ACO v14-
 machines, on the emulator of `check_unet.cpp` and compares every output byte. It doesn't see waits, hazards, the driver's import or the speed.
 The coarse net at 4K on RDNA 4 takes the 1440p kernel, since its own needs more registers than there are.
 
+### Overclockers' kernels
+
+`src/aco/overclockers` has the kernels of [Overclockers/XeFG-Native-ACO](https://github.com/Overclockers/XeFG-Native-ACO) (GPLv3, derived from
+FakeMichau's dlssg-to-xefg), compiled here from their source into `src/aco/OverclockersObjects.h`. `src/aco/Overclockers.h` has the
+arguments and dispatches of each. **The port doesn't use them yet.** On the emulator they write the same bytes as the regular kernels.
+
+```bash
+python3 -I overclockers_objects.py /path/to/mesa-25.2.8 ../../obj/aco/overclockers
+g++ -O2 -std=c++23 check_overclockers.cpp -o ../../obj/aco/check_overclockers
+../../obj/aco/check_overclockers 78
+```
+
 In the game the same comparisons and the same timing as on RDNA 2 decide whether they are used.
 
 The PAL argument layout and network root signature come from

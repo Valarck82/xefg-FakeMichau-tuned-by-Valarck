@@ -1,0 +1,84 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_control_flow_attributes : require
+
+#ifdef REFINE_LAYOUT
+#extension GL_GOOGLE_include_directive : require
+#include "refine_layout.glsl"
+#endif
+
+// One matrix column is a spatial pixel. Sixteen output channels are reconstructed
+// as four shuffled cells without inter-wave reductions. The half variant adds
+// the two signed inputs before multiplication; 64*256*128 fits exactly in f32.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry { uint c[16]; };
+layout(set=0,binding=0,std430) readonly buffer Last { uvec2 last[]; };
+layout(set=0,binding=1,std430) readonly buffer Skip { uvec2 skip[]; };
+layout(set=1,binding=0,std430) readonly buffer SDKWeights { uint weights[]; };
+layout(set=2,binding=0,std430) readonly buffer SDKBias { ivec4 bias[]; };
+layout(set=4,binding=0,std430) writeonly buffer Destination { uint cells[]; };
+#ifdef HALF
+#define Element float16_t
+#define Total float32_t
+#else
+#define Element int8_t
+#define Total int32_t
+#endif
+#define A coopmat<Element,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<Element,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<Total,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+int byteOf(uvec2 words,uint k) { return bitfieldExtract(int(words[k/4]),int(k%4)*8,8); }
+uint quant(int sum,int offset) {
+    int v=clamp(sum+offset,-131072,131071);
+    uint shift=c[8]&31;
+    return uint(clamp(int(uint(v)*c[7]+(1u<<((shift-1u)&31)))>>shift,-128,127))&255;
+}
+void main() {
+    uint gridWidth=c[15]&65535,gridHeight=min(c[5]/2,c[15]>>16);
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16;
+    uvec2 p=uvec2(16*gl_WorkGroupID.x+lane%16,4*gl_WorkGroupID.y+gl_SubgroupID);
+    uvec2 pos=min(p,uvec2(gridWidth-1,gridHeight-1))+1;
+    C sums=C(0);
+    [[unroll]] for(uint block=0;block<4;block++) {
+#ifdef REFINE_LAYOUT
+        uvec2 v=last[2*activationIndex(block,4,pos.x,pos.y,c[12])+halfWave];
+        uvec2 s=skip[2*activationIndex(block,4,pos.x,pos.y,c[13])+halfWave];
+#else
+        uint row=block*(c[14]+2)+pos.y;
+        uvec2 v=last[2*(row*c[12]+pos.x)+halfWave],s=skip[2*(row*c[13]+pos.x)+halfWave];
+#endif
+        uint coeff=(block*4+halfWave*2)*20+lane%16;
+        uvec2 w=uvec2(weights[coeff],weights[coeff+20]);
+        A filterTile; B inputTile;
+#ifndef HALF
+        B skipTile;
+#endif
+        [[unroll]] for(uint i=0;i<8;i++) {
+            filterTile[i]=Element(byteOf(w,i));
+#ifdef HALF
+            inputTile[i]=Element(byteOf(v,i)+byteOf(s,i));
+#else
+            inputTile[i]=Element(byteOf(v,i));
+            skipTile[i]=Element(byteOf(s,i));
+#endif
+        }
+        sums=coopMatMulAdd(filterTile,inputTile,sums);
+#ifndef HALF
+        sums=coopMatMulAdd(filterTile,skipTile,sums);
+#endif
+    }
+    uvec4 octets;
+    [[unroll]] for(uint j=0;j<4;j++) octets[j]=quant(int(sums[j]),bias[2*halfWave][j]) |
+        (quant(int(sums[4+j]),bias[2*halfWave+1][j])<<8);
+    uvec4 other=subgroupShuffleXor(octets,16);
+    if(halfWave==0 && p.x<gridWidth && p.y<gridHeight) {
+        uvec4 packed=octets|(other<<16);
+        uint at=2*p.y*c[2]+2*p.x;
+        cells[at]=packed.x;cells[at+1]=packed.y;
+        cells[at+c[2]]=packed.z;cells[at+c[2]+1]=packed.w;
+    }
+}

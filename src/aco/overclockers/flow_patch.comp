@@ -1,0 +1,126 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Four waves share the input footprint across four output channel blocks.
+// Columns of the feature matrix enumerate a square of 4x4 output pixels.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Dispatch {
+    uint width, height, pitch, rows, positiveScale, shiftPair, limit;
+#if STRIDE == 2
+    uint inputWidth, inputHeight, inputPitch, inputRows;
+#endif
+};
+layout(set=0,binding=0,std430) readonly buffer Weights { uint filters[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { ivec2 affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { uvec2 outputBytes[]; };
+layout(set=0,binding=3,std430) readonly buffer Input { uvec4 inputBytes[]; };
+
+#ifndef INPUT_BLOCKS
+#define INPUT_BLOCKS 14
+#endif
+#ifndef OUTPUT_BLOCKS
+#define OUTPUT_BLOCKS 14
+#endif
+#ifndef STRIDE
+#define STRIDE 1
+#endif
+const uint blocks=INPUT_BLOCKS;
+const uint span=3*STRIDE+3;
+#ifdef COLUMN_PATCH
+// Pack each horizontal tap separately so four successive rows of four
+// spatial positions form all 16 columns of one wave matrix.
+const uint band=4*6;
+shared uvec4 pixelBands[3*blocks*band];
+#else
+shared uvec2 windowData[2][blocks*span*span];
+#endif
+#define Weights16 coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Pixels16 coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define Totals16 coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+int roundedProduct(int v, int factor, uint shift) {
+    uint bits=uint(v)*uint(factor)+(1u<<((shift-1u)&31u));
+    return int(bits)>>shift;
+}
+
+void main() {
+    uvec2 origin=4u*gl_WorkGroupID.xy;
+#ifdef COLUMN_PATCH
+#ifdef SCATTER_INPUT
+    // Each of the 36 input pixels has one loading lane per channel block.
+    // Place it in every horizontal tap band that consumes that pixel.
+    for(uint n=gl_LocalInvocationIndex;n<36*blocks;n+=128) {
+        uint block=n/36, offset=n%36, x=offset%6, y=offset/6;
+        uvec2 xy=origin+uvec2(x,y);
+        uvec4 value=uvec4(0);
+        if(xy.x<=width+1 && xy.y<=height+1)
+            value=inputBytes[(block*rows+xy.y)*pitch+xy.x];
+        [[unroll]] for(uint tapX=0;tapX<3;tapX++) {
+            if(x>=tapX && x<tapX+4)
+                pixelBands[(tapX*blocks+block)*band+4*y+x-tapX]=value;
+        }
+    }
+#else
+    for(uint n=gl_LocalInvocationIndex;n<3*blocks*band;n+=128) {
+        uint plane=n/band, index=n%band;
+        uvec2 xy=origin+uvec2(index%4+plane/blocks,index/4);
+        uvec4 value=uvec4(0);
+        if(xy.x<=width+1 && xy.y<=height+1)
+            value=inputBytes[((plane%blocks)*rows+xy.y)*pitch+xy.x];
+        pixelBands[n]=value;
+    }
+#endif
+#else
+    for(uint n=gl_LocalInvocationIndex;n<blocks*span*span;n+=128) {
+        uint block=n/(span*span), texel=n%(span*span);
+        uvec2 xy=STRIDE*origin+uvec2(texel%span,texel/span);
+        uvec4 bytes=uvec4(0);
+#if STRIDE == 2
+        if(xy.x<=inputWidth+1 && xy.y<=inputHeight+1)
+            bytes=inputBytes[(block*inputRows+xy.y)*inputPitch+xy.x];
+#else
+        if(xy.x<=width+1 && xy.y<=height+1)
+            bytes=inputBytes[(block*rows+xy.y)*pitch+xy.x];
+#endif
+        windowData[0][n]=bytes.xy;
+        windowData[1][n]=bytes.zw;
+    }
+#endif
+    barrier();
+    uint group=4*gl_WorkGroupID.z+gl_SubgroupID;
+    if(group>=OUTPUT_BLOCKS) return;
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    uvec2 local=uvec2(lane%4,(lane%16)/4);
+    Totals16 total=Totals16(0);
+    for(uint tap=0;tap<9;tap++) {
+        uint corner=span*(STRIDE*local.y+tap/3)+STRIDE*local.x+tap%3;
+        [[unroll]] for(uint b=0;b<blocks;b++) {
+            Pixels16 pixels;
+#ifdef COLUMN_PATCH
+            coopMatLoad(pixels,pixelBands,((tap%3)*blocks+b)*band+4*(tap/3),1,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+            uvec2 bytes=windowData[halfWave][span*span*b+corner];
+            [[unroll]] for(uint i=0;i<8;i++)
+                pixels[i]=int8_t(bytes[i/4]>>(8*(i%4)));
+#endif
+            Weights16 weights;
+            coopMatLoad(weights,filters,64*((group*9+tap)*blocks+b),4,gl_CooperativeMatrixLayoutRowMajor);
+            total=coopMatMulAdd(weights,pixels,total);
+        }
+    }
+    uvec2 xy=origin+local;
+    if(xy.x>=width || xy.y>=height) return;
+    uvec2 bytes=uvec2(0);
+    [[unroll]] for(uint i=0;i<8;i++) {
+        ivec2 p=affine[group*16+8*halfWave+i];
+        int v=clamp(total[i]+p.x,-int(limit),int(limit)-1);
+        int q=roundedProduct(max(0,v),int(positiveScale),shiftPair&31)
+             +roundedProduct(min(0,v),p.y,(shiftPair>>8)&31);
+        bytes[i/4]|=(uint(clamp(q,-128,127))&255u)<<(8*(i%4));
+    }
+    outputBytes[2*((group*rows+xy.y+1)*pitch+xy.x+1)+halfWave]=bytes;
+}

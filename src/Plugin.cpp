@@ -609,9 +609,9 @@ namespace
 				Timing::ResetWindow();
 				api->SetBool(self, "AdvancedDriverOptimization", optimizes);
 			}
-			api->ItemTooltip("Asks NVIDIA's driver to keep optimizing shaders while frame generation runs. Without it, frame generation can\n"
-				"take more GPU time on some RTX cards. It's for the game's shaders too and may lower its frame rate: if you get\n"
-				"fewer FPS than you should, try with it off. Give it a minute after each change. Same image.");
+			api->ItemTooltip("Asks NVIDIA's driver to keep optimizing shaders while frame generation runs. It can lower frame\n"
+				"generation's GPU time on some RTX cards. It's for the game's shaders too and may lower its frame rate, so it's off by\n"
+				"default: turn it on if frame generation takes more GPU time than it should. Give it a minute after each change. Same image.");
 			api->Disabled(false);
 		}
 
@@ -626,6 +626,7 @@ namespace
 			{
 				enabled = aco;
 				o.acoDxStatus = 0;
+				o.acoDxSlower = false;
 				Plugin::acoStatus = 0;
 				Plugin::acoUNet = 0;
 				NetworkPort::ResetReuse();
@@ -636,6 +637,8 @@ namespace
 				"Runs the networks' matrix kernels as machine code made with ACO, Mesa's compiler, where it is faster than the driver's and gives the same result. New on RDNA 3 and 4, so it starts off: if the game freezes with it, leave it off. There may be some stutter for the first seconds after it turns on, about 30: it is comparing both." :
 				"Uses dedicated RDNA 2 kernels with DP4a where they are faster and give the same result as the regular ones. The regular ones take over if they don't. There may be some stutter for the first seconds after it turns on, about 30, also when the game starts: it is comparing both.");
 			api->Disabled(false);
+			if (aco && o.acoDxSlower)
+				api->TextDisabled("ACO: not faster on this GPU, using the regular shaders");
 			if (o.acoDxWrong)
 			{
 				std::string found;
@@ -1079,8 +1082,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	// The Variant isn't read: WaveMatrices, Wmma and NetworkPort are what earlier versions saved of it, and one that is picked once and
 	// forgotten would keep the slower kernels for good
 
-	// Not DriverOptimizes, which a test build before v18.1 also saved as false without being asked to
-	Plugin::options.driverOptimizes = api->GetBool(self, "AdvancedDriverOptimization", true);
+	// Off unless it was turned on by hand, as the key is only written when the switch is used. Not DriverOptimizes, which a test build before v18.1 also saved as false without being asked to
+	Plugin::options.driverOptimizes = api->GetBool(self, "AdvancedDriverOptimization", false);
 	// Always on, as in FakeMichau's build: the menu has no switch for them, so QualityTweaks, PerformanceTweaks and Tweaks, which older
 	// builds saved, aren't read, or whoever had them off couldn't turn them on again. DLSSG_TO_XEFG_TWEAKS=0 turns them off to compare
 	Plugin::options.acoEnabled = api->GetBool(self, "AdvancedACO", true);

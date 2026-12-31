@@ -116,7 +116,7 @@ namespace Plugin
 		// With the rewritten warp on, NVIDIA's driver is asked to keep optimizing the shaders, whatever the CPU is doing
 		// (FrameGenerator.cpp). It's for the whole device, and NVIDIA says that it may cost frame rate, which the dll's GPU
 		// time doesn't show: Advanced has a switch for it
-		std::atomic_bool driverOptimizes = true;
+		std::atomic_bool driverOptimizes = false;
 
 		// Some of the fusion U-Net's and the refinement net's kernels rewritten or regrouped for RDNA 2, measured at 1440p
 		// (TunedNetworks.h), the same bytes, and seven layers of the fusion U-Net with fewer products, by XeFG's weights
@@ -132,6 +132,8 @@ namespace Plugin
 		// Native path. Pending, active or DXIL fallback.
 		std::atomic_int acoDxStatus = 0;
 		std::atomic_bool acoDxAvailable = false;
+		// Measured, and the regular kernels stay in every net: they were at least as fast
+		std::atomic_bool acoDxSlower = false;
 		// This GPU's driver doesn't run the native kernels right (NetworkPort's CollectAcoCheck), they stay off
 		std::atomic_bool acoDxWrong = false;
 		// Not on Linux: RADV compiles with ACO anyway, and the dedicated SPIR-V kernels gained some 0.5 % there.
